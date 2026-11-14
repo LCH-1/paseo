@@ -4,6 +4,7 @@ import React from "react";
 import { act, render, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RetainedPanelActivity } from "@/components/retained-panel";
+import { setScreenLocked } from "@/utils/screen-lock";
 import type { StreamItem } from "@/types/stream";
 import { createStreamPresentation } from "./presentation";
 import {
@@ -67,7 +68,10 @@ function renderStream(initialTail: StreamItem[], panelActive = true) {
 }
 
 afterEach(() => {
-  act(() => setDocumentVisibility("visible"));
+  act(() => {
+    setDocumentVisibility("visible");
+    setScreenLocked(false);
+  });
 });
 
 describe("stream presentation liveness", () => {
@@ -105,6 +109,25 @@ describe("stream presentation liveness", () => {
     expect(result.current.presentation.tail.map((item) => item.id)).toEqual(["t1"]);
 
     act(() => setDocumentVisibility("visible"));
+
+    expect(result.current.live).toBe(true);
+    expect(result.current.presentations).toBe(2);
+    expect(result.current.presentation.tail).toEqual(latest);
+  });
+
+  it("stops reprojecting on a locked desktop session and catches up once it is unlocked", () => {
+    const first = [toolCall("card", "line 1")];
+    const { result, rerender } = renderStream(first);
+
+    // A window opened on a locked session: its page still reports visible.
+    act(() => setScreenLocked(true));
+    expect(result.current.live).toBe(false);
+    const latest = [toolCall("card", "line 9")];
+    rerender({ tail: [toolCall("card", "line 2")] });
+    rerender({ tail: latest });
+    expect(result.current.presentations).toBe(1);
+
+    act(() => setScreenLocked(false));
 
     expect(result.current.live).toBe(true);
     expect(result.current.presentations).toBe(2);

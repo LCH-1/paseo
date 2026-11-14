@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import { getIsAppActivelyVisible, getIsAppVisible } from "@/utils/app-visibility";
+import { subscribeToScreenLock } from "@/utils/screen-lock";
 import { isWeb } from "@/constants/platform";
 
 let visible = getIsAppVisible();
@@ -28,15 +29,21 @@ function notify(): void {
 // AppState needs no environment guard of its own — react-native-web's implementation already
 // no-ops when there is no DOM, unlike the raw document/window listeners below.
 AppState.addEventListener("change", notify);
+subscribeToScreenLock(notify);
 if (isWeb && typeof document !== "undefined") {
   document.addEventListener("visibilitychange", notify);
   window.addEventListener("focus", notify);
   window.addEventListener("blur", notify);
 }
 
-function subscribeToVisibility(listener: () => void): () => void {
+/** The app-visibility store for code outside React; `useAppVisible` reads the same snapshot. */
+export function subscribeToAppVisibility(listener: () => void): () => void {
   visibilityListeners.add(listener);
   return () => visibilityListeners.delete(listener);
+}
+
+export function getAppVisibleSnapshot(): boolean {
+  return visible;
 }
 
 function subscribeToActiveVisibility(listener: () => void): () => void {
@@ -44,16 +51,16 @@ function subscribeToActiveVisibility(listener: () => void): () => void {
   return () => activeVisibilityListeners.delete(listener);
 }
 
-function getVisibilitySnapshot(): boolean {
-  return visible;
-}
-
 function getActiveVisibilitySnapshot(): boolean {
   return activelyVisible;
 }
 
 export function useAppVisible(): boolean {
-  return useSyncExternalStore(subscribeToVisibility, getVisibilitySnapshot, getVisibilitySnapshot);
+  return useSyncExternalStore(
+    subscribeToAppVisibility,
+    getAppVisibleSnapshot,
+    getAppVisibleSnapshot,
+  );
 }
 
 export function useAppActivelyVisible(): boolean {

@@ -1,10 +1,16 @@
 import { AppState } from "react-native";
 import { isNative } from "@/constants/platform";
+import { getIsScreenLocked } from "@/utils/screen-lock";
 
 interface AppVisibilityInput {
   appState: string;
   native: boolean;
   documentVisible: boolean;
+  /**
+   * The desktop session is locked. Chromium misses a lock that began before the app started and
+   * keeps such a window visible until the first unlock; the desktop app reports it instead.
+   */
+  screenLocked?: boolean;
 }
 
 interface ActiveAppVisibilityInput extends AppVisibilityInput {
@@ -12,7 +18,11 @@ interface ActiveAppVisibilityInput extends AppVisibilityInput {
 }
 
 export function isAppVisible(input: AppVisibilityInput): boolean {
-  return input.appState === "active" && (input.native || input.documentVisible);
+  return (
+    input.appState === "active" &&
+    (input.native || input.documentVisible) &&
+    input.screenLocked !== true
+  );
 }
 
 export function isAppActivelyVisible(input: ActiveAppVisibilityInput): boolean {
@@ -36,6 +46,7 @@ export function getIsAppVisible(appState: string = AppState.currentState): boole
     appState,
     native: isNative,
     documentVisible: getDocumentVisible(),
+    screenLocked: getIsScreenLocked(),
   });
 }
 
@@ -44,6 +55,7 @@ export function getIsAppActivelyVisible(appState: string = AppState.currentState
     appState,
     native: isNative,
     documentVisible: getDocumentVisible(),
+    screenLocked: getIsScreenLocked(),
     windowFocused: getWindowFocused(),
   });
 }

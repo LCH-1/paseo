@@ -12,8 +12,8 @@ beforeEach(() => vi.stubGlobal("React", React));
 
 /**
  * The real menu engine, in a real browser, because both things under test only exist there: the
- * panel's dismissal runs through `selectItem`, and the running mark is a Web Animations rotation
- * that jsdom cannot report.
+ * panel's dismissal runs through `selectItem`, and the running mark's turning ring, its colours and
+ * its placement are styles and layout that jsdom cannot compute.
  */
 
 interface Mounted {
@@ -170,6 +170,22 @@ describe("composer track panel", () => {
   });
 });
 
+/**
+ * The ring's rotator: the shared running-indicator ticker turns it 30° a step by writing the
+ * rotation inline, so it is the one element under a mark carrying an inline rotate().
+ */
+function rotators(root: Element): HTMLElement[] {
+  return [...root.querySelectorAll("*")].filter(
+    (element): element is HTMLElement =>
+      element instanceof HTMLElement && element.style.transform.startsWith("rotate("),
+  );
+}
+
+/** Elements with a running Web Animation or CSS animation, which would draw every display frame. */
+function animated(root: Element): Element[] {
+  return [...root.querySelectorAll("*")].filter((element) => element.getAnimations().length > 0);
+}
+
 describe("composer track pill status mark", () => {
   /** The mark is the glyph itself: the dot for a still state, the ring's carrier for running. */
   function mountMark(bucket: "running" | "failed"): { mark: HTMLElement; body: HTMLElement } {
@@ -190,15 +206,21 @@ describe("composer track pill status mark", () => {
     return { mark: segment.firstElementChild, body };
   }
 
-  it("spins the shared ring while a child is running", () => {
+  it("turns the shared ring while a child is running", async () => {
     const { mark } = mountMark("running");
-    const animated = [...mark.querySelectorAll("*")].filter(
-      (element) => element.getAnimations().length > 0,
-    );
+    const turning = rotators(mark);
 
-    expect(animated).toHaveLength(1);
+    expect(turning).toHaveLength(1);
+    // Stepped by the shared ticker rather than a compositor animation that draws every frame.
+    expect(animated(mark)).toHaveLength(0);
+    const rotator = turning[0] as HTMLElement;
+    const firstStep = rotator.style.transform;
+    await vi.waitFor(() => expect(rotator.style.transform).not.toBe(firstStep), {
+      timeout: 2000,
+      interval: 20,
+    });
     // The rotation is on the carrier; the quarter arc it turns is the coloured top border inside.
-    const arc = animated[0]?.firstElementChild as HTMLElement;
+    const arc = rotator.firstElementChild as HTMLElement;
     const arcStyle = getComputedStyle(arc);
     expect(arcStyle.borderTopColor).toBe("rgb(38, 138, 224)");
     expect(arcStyle.borderLeftColor).toBe("rgba(0, 0, 0, 0)");
@@ -206,11 +228,9 @@ describe("composer track pill status mark", () => {
 
   it("draws a still dot for every other state", () => {
     const { mark } = mountMark("failed");
-    const animated = [...mark.querySelectorAll("*")].filter(
-      (element) => element.getAnimations().length > 0,
-    );
 
-    expect(animated).toHaveLength(0);
+    expect(rotators(mark)).toHaveLength(0);
+    expect(animated(mark)).toHaveLength(0);
     expect(getComputedStyle(mark).backgroundColor).toBe("rgb(241, 46, 47)");
   });
 
@@ -250,8 +270,9 @@ describe("composer track pill status mark", () => {
 
     const segments = [...container.querySelectorAll('[data-testid^="pill-segment-"]')];
     expect(segments.map((segment) => segment.textContent)).toEqual(["1 failed", "1 working"]);
-    // The ring is the only mark that animates, so its presence proves the second state survived.
-    const animated = segments[1]?.querySelectorAll("*") ?? [];
-    expect([...animated].filter((element) => element.getAnimations().length > 0)).toHaveLength(1);
+    // The ring is the only mark that turns, so its presence proves the second state survived.
+    const [failed, running] = segments as [Element, Element];
+    expect(rotators(failed)).toHaveLength(0);
+    expect(rotators(running)).toHaveLength(1);
   });
 });

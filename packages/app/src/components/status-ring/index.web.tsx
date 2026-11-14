@@ -9,8 +9,8 @@ import {
 import { useStatusRingAnimationRef } from "@/components/status-ring/clock.web";
 
 /**
- * Web running indicator. A sidebar full of agents can hold dozens of these at once, so the browser
- * drives the rotation from one absolute document-timeline epoch rather than from mount time — see
+ * Web running indicator. A sidebar full of agents can hold dozens of these at once, so one shared
+ * wall-clock ticker turns them all together rather than one animation per mount — see
  * `clock.web.ts`.
  */
 export const StatusRing = memo(function StatusRing({ backdrop }: StatusRingProps) {

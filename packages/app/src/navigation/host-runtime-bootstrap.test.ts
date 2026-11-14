@@ -466,6 +466,38 @@ describe("host runtime app lifecycle", () => {
     },
   );
 
+  it("treats a locked desktop session as hidden and shows the window again on unlock", () => {
+    const visibility: boolean[] = [];
+    let locked = true;
+    const lockListeners = new Set<() => void>();
+    const setLocked = (next: boolean) => {
+      locked = next;
+      for (const listener of lockListeners) listener();
+    };
+    const dispose = bindHostRuntimeAppState(
+      { setAppVisible: (visible) => visibility.push(visible) },
+      { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
+      null,
+      {
+        isLocked: () => locked,
+        subscribe: (listener) => {
+          lockListeners.add(listener);
+          return () => lockListeners.delete(listener);
+        },
+      },
+    );
+    // Chromium calls a window opened on a locked session visible; the lock still hides it.
+    expect(visibility).toEqual([false]);
+
+    setLocked(false);
+    setLocked(true);
+    setLocked(false);
+    expect(visibility).toEqual([false, true, false, true]);
+
+    dispose();
+    expect(lockListeners.size).toBe(0);
+  });
+
   it("treats a closing page as hidden so pending writes start at once", () => {
     const visibility: boolean[] = [];
     const page = new EventTarget();

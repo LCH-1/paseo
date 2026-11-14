@@ -12,8 +12,10 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import {
   SYNCED_LOADER_DOT_COUNT,
   getSyncedLoaderDotOpacity,
+  getSyncedLoaderMsUntilNextStep,
   getSyncedLoaderStep,
 } from "@/components/synced-loader-state";
+import { useAppVisible } from "@/hooks/use-app-visible";
 
 const GRID_COLUMNS = 2;
 const DOT_KEYS = Array.from({ length: SYNCED_LOADER_DOT_COUNT }, (_, i) => `dot-${i}`);
@@ -29,11 +31,14 @@ function advanceSharedStep(): void {
     return;
   }
 
-  const nextStep = getSyncedLoaderStep(Date.now());
+  const nowMs = Date.now();
+  const nextStep = getSyncedLoaderStep(nowMs);
   if (sharedStep.value !== nextStep) {
     sharedStep.value = nextStep;
   }
-  requestAnimationFrame(advanceSharedStep);
+  // Sleep until the next step instead of re-arming every display frame: the dots change about
+  // six times a second, and a frame loop kept a 165Hz desktop drawing for as long as an agent ran.
+  setTimeout(advanceSharedStep, getSyncedLoaderMsUntilNextStep(nowMs));
 }
 
 function registerStepListener(
@@ -56,7 +61,7 @@ function registerStepListener(
   if (!clockRunning.value) {
     clockRunning.value = true;
     sharedStep.value = step.value;
-    requestAnimationFrame(advanceSharedStep);
+    setTimeout(advanceSharedStep, getSyncedLoaderMsUntilNextStep(Date.now()));
   }
 }
 
@@ -71,7 +76,7 @@ function unregisterStepListener(registered: SharedValue<boolean>, listenerId: nu
   activeLoaderCount.value -= 1;
 }
 
-function useSyncedLoaderStep(active: boolean, reduceMotion: boolean): SharedValue<number> {
+export function useSyncedLoaderStep(active: boolean, reduceMotion: boolean): SharedValue<number> {
   // The local value lets retained loaders detach from the app-wide clock without
   // unmounting their animated views or leaving hidden style worklets subscribed.
   const step = useSharedValue(reduceMotion ? 0 : getSyncedLoaderStep(Date.now()));
@@ -93,9 +98,11 @@ function useSyncedLoaderStep(active: boolean, reduceMotion: boolean): SharedValu
 }
 
 export function SyncedLoader({ size = 10, color }: { size?: number; color: string }) {
-  const active = useRetainedPanelActive();
+  const panelActive = useRetainedPanelActive();
+  // A hidden or locked window paints nothing, so its loaders leave the clock until it is shown.
+  const appVisible = useAppVisible();
   const reduceMotion = useReducedMotion();
-  const step = useSyncedLoaderStep(active, reduceMotion);
+  const step = useSyncedLoaderStep(panelActive && appVisible, reduceMotion);
 
   // The 2x3 grid fills `size` exactly on its long axis: the dot is whatever is left after
   // the two gaps, not a floored integer. Flooring cost the grid up to a third of a dot per
