@@ -2416,6 +2416,68 @@ test("a closed timeline is answered before its provider subagents are read, with
   }
 });
 
+/** A closed agent's subagent list, or its child's timeline without the epoch. */
+async function readStoredSubagentRequest(
+  manager: AgentManager,
+  record: StoredAgentRecord,
+  request: "subagent list" | "subagent timeline",
+): Promise<unknown> {
+  if (request === "subagent list") return manager.readStoredProviderSubagents(record);
+  const read = await manager.readStoredProviderSubagentTimeline(record, "child", {
+    direction: "tail",
+    limit: 0,
+  });
+  return read && { descriptor: read.descriptor, timeline: withoutEpoch(read.timeline) };
+}
+
+test.each(["subagent list", "subagent timeline"] as const)(
+  "a closed agent whose first read is its %s waits for the subagent history the split defers",
+  async (request) => {
+    const record = closedHistoryRecord({ id: "00000000-0000-4000-8000-000000000308" });
+    const wholeClient = new TestAgentClient();
+    vi.spyOn(wholeClient, "resumeSession").mockResolvedValue(closedHistorySession(record));
+    const wholeManager = new AgentManager({ clients: { codex: wholeClient }, logger });
+    const whole = await readStoredSubagentRequest(wholeManager, record, request);
+    const wholeTimeline = await wholeManager.readStoredTimeline(record, {
+      direction: "tail",
+      limit: 0,
+    });
+    // Both answers exist only once the subagent history is read.
+    expect(whole).toEqual(
+      request === "subagent list"
+        ? [expect.objectContaining({ id: "child" })]
+        : expect.objectContaining({ descriptor: expect.objectContaining({ id: "child" }) }),
+    );
+
+    const restRead = deferred<void>();
+    const historySession = timelineFirstHistorySession(record, { restRead: restRead.promise });
+    const close = vi.spyOn(historySession, "close");
+    const client = new TestAgentClient();
+    const resume = vi.spyOn(client, "resumeSession").mockResolvedValue(historySession);
+    const manager = new AgentManager({ clients: { codex: client }, logger });
+
+    // After a restart a restored subagent tab can ask before any page of its parent is read.
+    // The timeline is in by now, but settling here would answer with no subagents.
+    let settled = false;
+    const read = readStoredSubagentRequest(manager, record, request).then((value) => {
+      settled = true;
+      return value;
+    });
+    await settleMicrotasks();
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(false);
+    expect(close).not.toHaveBeenCalled();
+
+    restRead.resolve();
+    expect(await read).toEqual(whole);
+    expect(close).toHaveBeenCalledTimes(1);
+    // The parent's page then comes from the same read.
+    const timeline = await manager.readStoredTimeline(record, { direction: "tail", limit: 0 });
+    expect(withoutEpoch(timeline)).toEqual(withoutEpoch(wholeTimeline));
+    expect(resume).toHaveBeenCalledTimes(1);
+  },
+);
+
 test("a resume waits for a closed read's subagent history and keeps its rows and subagents", async () => {
   const record = closedHistoryRecord({ id: "00000000-0000-4000-8000-000000000305" });
   const expected = await readClosedHistoryWithoutSplit(record);
@@ -2505,6 +2567,63 @@ test("a closed read whose split timeline is empty still reports unavailable hist
     "Provider history is unavailable",
   );
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+test("a closed read whose rest adds timeline rows fails rather than keep the rows it answered", async () => {
+  const record = closedHistoryRecord({ id: "00000000-0000-4000-8000-000000000309" });
+  const expected = await readClosedHistoryWithoutSplit(record);
+  const session = new TestAgentSession({ provider: "codex", cwd: record.cwd });
+  session.streamHistoryTimelineFirst = () => ({
+    timeline: (async function* () {
+      yield CLOSED_HISTORY[0]!;
+    })(),
+    // A row after the answered page would shift every seq the page gave.
+    rest: (async function* () {
+      yield* CLOSED_HISTORY.slice(1);
+    })(),
+  });
+  const client = new TestAgentClient();
+  const resume = vi
+    .spyOn(client, "resumeSession")
+    .mockResolvedValueOnce(session)
+    .mockResolvedValue(closedHistorySession(record));
+  const manager = new AgentManager({ clients: { codex: client }, logger });
+
+  await expect(manager.readStoredProviderSubagents(record)).rejects.toThrow(
+    "added rows after its timeline",
+  );
+  // Nothing of it stays seeded: the next read starts over.
+  const all = await manager.readStoredTimeline(record, { direction: "tail", limit: 0 });
+  expect(resume).toHaveBeenCalledTimes(2);
+  expect(withoutEpoch(all)).toEqual(withoutEpoch(expected.all));
+  expect(await manager.readStoredProviderSubagents(record)).toEqual(expected.subagents);
+});
+
+test("a closed read over a timeline that already exists is not split", async () => {
+  const record = closedHistoryRecord({ id: "00000000-0000-4000-8000-000000000310" });
+  const expected = await readClosedHistoryWithoutSplit(record);
+  const session = closedHistorySession(record);
+  const split = vi.fn(() => {
+    throw new Error("an existing timeline must not be seeded early");
+  });
+  session.streamHistoryTimelineFirst = split;
+  const client = new TestAgentClient();
+  const resume = vi.spyOn(client, "resumeSession").mockResolvedValue(session);
+  const manager = new AgentManager({ clients: { codex: client }, logger });
+  // An agent read before it had history leaves an empty timeline behind.
+  const before = await manager.readStoredTimeline({
+    ...record,
+    persistence: null,
+    lastUserMessageAt: null,
+  });
+  expect(before.rows).toEqual([]);
+
+  // A read that failed after seeding early would discard that timeline, not leave it.
+  const all = await manager.readStoredTimeline(record, { direction: "tail", limit: 0 });
+  expect(split).not.toHaveBeenCalled();
+  expect(resume).toHaveBeenCalledTimes(1);
+  expect(withoutEpoch(all)).toEqual(withoutEpoch(expected.all));
+  expect(await manager.readStoredProviderSubagents(record)).toEqual(expected.subagents);
 });
 
 test("marking a closed agent read updates its record without resuming it", async () => {

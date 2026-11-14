@@ -515,6 +515,34 @@ describe("Codex closed-thread history handed over timeline first", () => {
     expect(server.threadReads).toEqual([ROLLOUT_FIXTURE_THREADS.root]);
     expect(server.appServers()).toBe(1);
   });
+
+  test("a sub-agent whose rollout is gone starts no app-server once the session closes", async () => {
+    const threads = ROLLOUT_FIXTURE_THREADS;
+    rmSync(fixtureRolloutPath(codexHome, threads.child));
+    // Left open, the rest reads that sub-agent through an app-server.
+    const openServer = threadReadServer();
+    const open = await readStaged(threads.root, codexHome, openServer);
+    expect(open.readsAfterTimeline).toEqual([]);
+    expect(openServer.threadReads).toEqual([threads.child]);
+
+    const server = threadReadServer();
+    const session = historySession(threads.root, codexHome, server);
+    await session.connect();
+    const stages = session.streamHistoryTimelineFirst();
+    for await (const _event of stages.timeline) {
+      // The root's own rollout gives its timeline.
+    }
+    const rest = (async () => {
+      for await (const _event of stages.rest) {
+        // The child is looked for before anything is handed over.
+      }
+    })();
+    // Closed while the rest is looking for the child's rollout.
+    await session.close();
+
+    await expect(rest).rejects.toThrow("Codex app-server session is closed");
+    expect(server.appServers()).toBe(0);
+  });
 });
 
 describe("Codex closed-thread history pacing", () => {

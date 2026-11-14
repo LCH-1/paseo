@@ -44,11 +44,28 @@ function withoutEpoch(result: AgentTimelineFetchResult) {
   return rest;
 }
 
-/** Reads a closed agent the way a reopened tab does, optionally without the split. */
+async function readSubagents(manager: AgentManager, record: StoredAgentRecord) {
+  const subagents = await manager.readStoredProviderSubagents(record);
+  const subagentTimelines = [];
+  for (const subagent of subagents) {
+    const read = await manager.readStoredProviderSubagentTimeline(record, subagent.id, {
+      direction: "tail",
+      limit: 0,
+    });
+    subagentTimelines.push(read && withoutEpoch(read.timeline));
+  }
+  return { subagents, subagentTimelines };
+}
+
+/**
+ * Reads a closed agent the way a reopened tab does, optionally without the split. After a
+ * restart a restored subagent tab can ask before its parent's page does: `first` reads the
+ * subagent list, or one subagent's timeline, before anything else.
+ */
 async function readClosedAgent(
   client: AgentClient,
   record: StoredAgentRecord,
-  options: { split: boolean },
+  options: { split: boolean; first?: "subagent list" | { subagentTimeline: string } },
 ) {
   let splitReads = 0;
   const resume = client.resumeSession.bind(client);
@@ -65,6 +82,15 @@ async function readClosedAgent(
     return session;
   });
   const manager = new AgentManager({ clients: { [record.provider]: client }, logger });
+  const firstTimeline =
+    typeof options.first === "object"
+      ? await manager.readStoredProviderSubagentTimeline(record, options.first.subagentTimeline, {
+          direction: "tail",
+          limit: 0,
+        })
+      : undefined;
+  const firstSubagents =
+    options.first === "subagent list" ? await readSubagents(manager, record) : undefined;
   const page = await manager.readStoredTimeline(record, { direction: "tail", limit: 3 });
   const older = await manager.readStoredTimeline(record, {
     direction: "before",
@@ -72,18 +98,11 @@ async function readClosedAgent(
     limit: 3,
   });
   const all = await manager.readStoredTimeline(record, { direction: "tail", limit: 0 });
-  const subagents = await manager.readStoredProviderSubagents(record);
-  const subagentTimelines = [];
-  for (const subagent of subagents) {
-    const read = await manager.readStoredProviderSubagentTimeline(record, subagent.id, {
-      direction: "tail",
-      limit: 0,
-    });
-    subagentTimelines.push(read && withoutEpoch(read.timeline));
-  }
+  const { subagents, subagentTimelines } = firstSubagents ?? (await readSubagents(manager, record));
   await manager.flushForShutdown();
   return {
     splitReads,
+    firstSubagentTimeline: firstTimeline && withoutEpoch(firstTimeline.timeline),
     page,
     older,
     all,
@@ -116,6 +135,30 @@ function expectSameReads(
   expect(seqs).toEqual([...seqs].sort((left, right) => left - right));
 }
 
+/**
+ * A split read whose first request is the subagent list or a subagent's timeline answers it
+ * only once the subagents are read, with what the read without the split gives.
+ */
+async function expectSubagentFirstReadsMatch(
+  client: () => AgentClient,
+  record: StoredAgentRecord,
+  whole: Awaited<ReturnType<typeof readClosedAgent>>,
+): Promise<void> {
+  expectSameReads(
+    await readClosedAgent(client(), record, { split: true, first: "subagent list" }),
+    whole,
+  );
+  for (const [index, subagent] of whole.subagents.entries()) {
+    const timelineFirst = await readClosedAgent(client(), record, {
+      split: true,
+      first: { subagentTimeline: subagent.id },
+    });
+    expect(whole.subagentTimelines[index]).toBeTruthy();
+    expect(timelineFirst.firstSubagentTimeline).toEqual(whole.subagentTimelines[index]);
+    expectSameReads(timelineFirst, whole);
+  }
+}
+
 describe("closed agents read through their providers' history readers", () => {
   let workdir: string;
 
@@ -128,7 +171,7 @@ describe("closed agents read through their providers' history readers", () => {
     rmSync(workdir, { recursive: true, force: true });
   });
 
-  test("a Claude agent's early page and later reads match reading its whole history first", async () => {
+  test("a Claude agent's reads match reading its whole history first, whichever comes first", async () => {
     const cwd = join(workdir, "repo");
     const configDir = join(workdir, "claude");
     mkdirSync(cwd, { recursive: true });
@@ -217,9 +260,10 @@ describe("closed agents read through their providers' history readers", () => {
 
     expectSameReads(split, whole);
     expect(split.subagentTimelines.some((timeline) => timeline?.rows.length)).toBe(true);
+    await expectSubagentFirstReadsMatch(client, record, whole);
   });
 
-  test("a Codex agent's early page and later reads match reading its whole history first", async () => {
+  test("a Codex agent's reads match reading its whole history first, whichever comes first", async () => {
     const codexHome = join(workdir, "codex");
     mkdirSync(codexHome, { recursive: true });
     writeCodexRolloutFixture(codexHome);
@@ -253,5 +297,6 @@ describe("closed agents read through their providers' history readers", () => {
     const whole = await readClosedAgent(client(), record, { split: false });
 
     expectSameReads(split, whole);
+    await expectSubagentFirstReadsMatch(client, record, whole);
   });
 });
