@@ -105,7 +105,7 @@ import {
 } from "./provider-subagents/store.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import { extractAttention, toAgentPersistenceHandle } from "../persistence-hooks.js";
-import { AgentNotFoundError } from "./agent-loading.js";
+import { AgentNotFoundError, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 2_000;
@@ -1023,8 +1023,31 @@ export class AgentManager {
           return !!agent && !agent.internal && this.hasNothingInFlight(agent);
         },
         runExclusive: (agentId, action) => this.runLifecycleMutation(agentId, action),
+        loadAgent: (agentId) => this.loadAgentForRuntimePrewarm(agentId),
       },
     });
+  }
+
+  /**
+   * A stored agent is loaded only once something needs it, and loading it starts no process:
+   * Claude starts on the first send. Load the agent a client looks at, so its process can start
+   * before that send. Only a conversation to resume qualifies: stored, not archived or internal,
+   * with a provider handle, on a provider whose sessions prewarm. Resolves whether it is loaded.
+   */
+  private async loadAgentForRuntimePrewarm(agentId: string): Promise<boolean> {
+    if (this.agents.has(agentId)) return true;
+    const registry = this.registry;
+    if (!registry || !this.acceptingAgentRegistrations) return false;
+    const record = await registry.get(agentId);
+    if (!record || record.archivedAt || record.internal) return false;
+    if (!this.clients.get(record.provider)?.prewarmsRuntime) return false;
+    if (!toAgentPersistenceHandle(this.clients.keys(), record.persistence)) return false;
+    await ensureUnarchivedAgentLoaded(agentId, {
+      agentManager: this,
+      agentStorage: registry,
+      logger: this.logger,
+    });
+    return this.agents.has(agentId);
   }
 
   /**

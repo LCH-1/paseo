@@ -775,6 +775,11 @@ export interface ResolveAgentDefaultModeInput {
 export interface AgentClient {
   readonly provider: AgentProvider;
   readonly capabilities: AgentCapabilityFlags;
+  /**
+   * Sessions of this client implement prewarmRuntime. A stored agent a client looks at is loaded
+   * for it only then, so agents whose sessions start nothing ahead of a send are never loaded.
+   */
+  readonly prewarmsRuntime?: boolean;
   createSession(
     config: AgentSessionConfig,
     launchContext?: AgentLaunchContext,

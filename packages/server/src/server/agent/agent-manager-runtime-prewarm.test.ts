@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
+import type { AgentSessionConfig } from "./agent-sdk-types.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
@@ -24,6 +25,11 @@ class AvailableClaudeClient extends ClaudeAgentClient {
   override async isAvailable(): Promise<boolean> {
     return true;
   }
+}
+
+/** A provider whose sessions start nothing ahead of a send. */
+class NonPrewarmingClaudeClient extends AvailableClaudeClient {
+  override readonly prewarmsRuntime = false;
 }
 
 // Each query answers one turn after its first message and then stays open, as Claude does.
@@ -97,10 +103,13 @@ afterEach(async () => {
   rmSync(workdir, { recursive: true, force: true });
 });
 
-function createManager(queryFactory: (input: ClaudeQueryInput) => Query): AgentManager {
+function createManager(
+  queryFactory: (input: ClaudeQueryInput) => Query,
+  Client: typeof AvailableClaudeClient = AvailableClaudeClient,
+): AgentManager {
   return new AgentManager({
     clients: {
-      claude: new AvailableClaudeClient({
+      claude: new Client({
         logger,
         queryFactory,
         resolveBinary: async () => "/test/claude/bin",
@@ -199,4 +208,70 @@ test("a hidden app or an internal agent starts nothing", async () => {
   await new Promise((resolve) => setTimeout(resolve, 50));
 
   expect(queryFactory).not.toHaveBeenCalled();
+});
+
+/** An agent with a conversation, stored and not loaded, as every agent is after a daemon restart. */
+async function createStoredAgent(
+  config: Partial<AgentSessionConfig> = {},
+  options: { archive?: boolean } = {},
+): Promise<string> {
+  const agent = await manager.createAgent(
+    { provider: "claude", cwd: workdir, ...config },
+    undefined,
+    { workspaceId: undefined },
+  );
+  await drain(manager.streamAgent(agent.id, "list the open issues"));
+  if (options.archive) await manager.archiveAgent(agent.id);
+  else await manager.closeAgent(agent.id);
+  expect(manager.getAgent(agent.id)).toBeNull();
+  return agent.id;
+}
+
+test("a client looking at a stored Claude agent loads it and starts its process, and the first send goes to that process", async () => {
+  const { queryFactory, launched } = createQueryFactory();
+  manager = createManager(queryFactory);
+  const agentId = await createStoredAgent();
+  expect(queryFactory).toHaveBeenCalledTimes(1);
+
+  manager.observeClientFocus({}, agentId);
+  await vi.waitFor(() => expect(queryFactory).toHaveBeenCalledTimes(2));
+  expect(manager.getAgent(agentId)?.lifecycle).toBe("idle");
+  expect(launched[1]!.sent).toEqual([]);
+
+  await drain(manager.streamAgent(agentId, "summarize the release notes"));
+
+  expect(queryFactory).toHaveBeenCalledTimes(2);
+  expect(launched[1]!.sent).toHaveLength(1);
+});
+
+test("a look loads no archived agent, no internal agent and no agent without a conversation", async () => {
+  const { queryFactory } = createQueryFactory();
+  manager = createManager(queryFactory);
+  const archived = await createStoredAgent({}, { archive: true });
+  const internal = await createStoredAgent({ internal: true });
+  const fresh = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  await manager.closeAgent(fresh.id);
+  const launches = queryFactory.mock.calls.length;
+
+  for (const agentId of [archived, internal, fresh.id]) manager.observeClientFocus({}, agentId);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  expect(queryFactory).toHaveBeenCalledTimes(launches);
+  for (const agentId of [archived, internal, fresh.id]) {
+    expect(manager.getAgent(agentId)).toBeNull();
+  }
+});
+
+test("a look loads no agent of a provider whose sessions start nothing ahead of a send", async () => {
+  const { queryFactory } = createQueryFactory();
+  manager = createManager(queryFactory, NonPrewarmingClaudeClient);
+  const agentId = await createStoredAgent();
+
+  manager.observeClientFocus({}, agentId);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  expect(manager.getAgent(agentId)).toBeNull();
+  expect(queryFactory).toHaveBeenCalledTimes(1);
 });

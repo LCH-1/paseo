@@ -504,6 +504,7 @@ function wrapClientProvider(
     get capabilities() {
       return inner.capabilities;
     },
+    prewarmsRuntime: inner.prewarmsRuntime,
     shutdown: inner.shutdown?.bind(inner),
     createSession: async (config, launchContext, options) =>
       wrapSessionProvider(

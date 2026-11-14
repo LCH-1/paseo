@@ -16,6 +16,11 @@ export interface AgentRuntimePrewarmHost {
   isQuiet(agentId: string): boolean;
   /** Runs `action` while the agent's lifecycle changes wait. */
   runExclusive(agentId: string, action: () => Promise<void>): Promise<void>;
+  /**
+   * Loads a stored agent that is not loaded, when it is one whose process could be prewarmed.
+   * Resolves whether the agent is loaded now. Without it only loaded agents are prewarmed.
+   */
+  loadAgent?(agentId: string): Promise<boolean>;
 }
 
 interface PrewarmTimers {
@@ -64,6 +69,8 @@ export class AgentRuntimePrewarmer {
   private readonly focusBySource = new Map<object, string | null>();
   private readonly dwellTimers = new Map<object, ReturnType<typeof setTimeout>>();
   private readonly entries = new Map<string, PrewarmEntry>();
+  /** Agents being loaded to prewarm them. */
+  private readonly loading = new Set<string>();
   private disposed = false;
 
   constructor(options: AgentRuntimePrewarmerOptions) {
@@ -120,9 +127,15 @@ export class AgentRuntimePrewarmer {
   }
 
   async prewarm(agentId: string): Promise<void> {
-    if (!this.enabled || this.entries.has(agentId)) return;
-    const session = this.host.currentSession(agentId);
-    if (!session?.prewarmRuntime || !this.host.isQuiet(agentId)) return;
+    if (!this.enabled || this.entries.has(agentId) || this.loading.has(agentId)) return;
+    let session = this.host.currentSession(agentId);
+    if (!session) {
+      // A stored agent is loaded only once something needs it, and a send to it would wait for
+      // both the load and the start.
+      session = await this.loadForPrewarm(agentId);
+      if (!session || !this.enabled || this.entries.has(agentId)) return;
+    }
+    if (!session.prewarmRuntime || !this.host.isQuiet(agentId)) return;
     this.dropUsedEntries();
     if (this.entries.size >= this.maxUnused && !this.evictOldestUnused()) {
       this.logger.debug({ agentId }, "Skipped agent runtime prewarm: limit reached");
@@ -173,6 +186,39 @@ export class AgentRuntimePrewarmer {
       { agentId, provider: session.provider, waitsForMs: this.unusedReleaseMs },
       "Prewarmed agent runtime",
     );
+  }
+
+  /**
+   * Loads the agent so it has a session to prewarm, only while a start could go ahead: the agent
+   * stays loaded afterwards, as it does after a send.
+   */
+  private async loadForPrewarm(agentId: string): Promise<AgentSession | null> {
+    if (!this.host.loadAgent) return null;
+    if (!this.couldStart()) {
+      this.logger.debug({ agentId }, "Skipped loading agent for runtime prewarm");
+      return null;
+    }
+    this.loading.add(agentId);
+    try {
+      if (!(await this.host.loadAgent(agentId))) return null;
+    } catch (error) {
+      // A send loads the agent itself.
+      this.logger.warn({ err: error, agentId }, "Failed to load agent for runtime prewarm");
+      return null;
+    } finally {
+      this.loading.delete(agentId);
+    }
+    this.logger.info({ agentId }, "Loaded agent for runtime prewarm");
+    return this.host.currentSession(agentId);
+  }
+
+  /** Whether a start could go ahead now: room under the limit, or room to make, and memory. */
+  private couldStart(): boolean {
+    this.dropUsedEntries();
+    const room =
+      this.entries.size < this.maxUnused ||
+      [...this.entries.values()].some((entry) => entry.state === "unused");
+    return room && this.freeMemoryBytes() >= this.minFreeMemoryBytes;
   }
 
   private cancelDwell(source: object): void {

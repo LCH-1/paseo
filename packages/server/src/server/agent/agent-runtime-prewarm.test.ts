@@ -54,6 +54,11 @@ function createFakeSession(provider = "claude", canPrewarm = true): FakeSession 
 interface Fixture {
   prewarmer: AgentRuntimePrewarmer;
   sessions: Map<string, FakeSession>;
+  /** Agents stored but not loaded: loadAgent gives them a session. */
+  stored: Set<string>;
+  loads: string[];
+  /** Rejects the next load with this error. */
+  loadFailure: { next: Error | null };
   busy: Set<string>;
   exclusive: string[];
   logs: Array<{ msg: string; [key: string]: unknown }>;
@@ -64,8 +69,12 @@ interface Fixture {
 function createFixture(
   agentIds: string[],
   options: Partial<AgentRuntimePrewarmerOptions> = {},
+  storedIds: string[] = [],
 ): Fixture {
   const sessions = new Map(agentIds.map((id) => [id, createFakeSession()]));
+  const stored = new Set(storedIds);
+  const loads: string[] = [];
+  const loadFailure: Fixture["loadFailure"] = { next: null };
   const busy = new Set<string>();
   const exclusive: string[] = [];
   const logs: Fixture["logs"] = [];
@@ -76,6 +85,16 @@ function createFixture(
     runExclusive: async (agentId, action) => {
       exclusive.push(agentId);
       await action();
+    },
+    loadAgent: async (agentId) => {
+      loads.push(agentId);
+      const failure = loadFailure.next;
+      loadFailure.next = null;
+      if (failure) throw failure;
+      if (!stored.has(agentId)) return sessions.has(agentId);
+      stored.delete(agentId);
+      sessions.set(agentId, createFakeSession());
+      return true;
     },
   };
   const logger = pino(
@@ -94,7 +113,18 @@ function createFixture(
     freeMemoryBytes: () => freeMemory.bytes,
     ...options,
   });
-  return { prewarmer, sessions, busy, exclusive, logs, freeMemory, source: {} };
+  return {
+    prewarmer,
+    sessions,
+    stored,
+    loads,
+    loadFailure,
+    busy,
+    exclusive,
+    logs,
+    freeMemory,
+    source: {},
+  };
 }
 
 function prewarms(fixture: Fixture): Record<string, number> {
@@ -313,6 +343,58 @@ describe("AgentRuntimePrewarmer", () => {
     const off = createFixture(["a"], { unusedReleaseMs: 0 });
     await focus(off, "a");
     expect(prewarms(off)).toEqual({ a: 0 });
+  });
+
+  test("loads a stored agent the client stays on, then starts its process", async () => {
+    const fixture = createFixture([], {}, ["a"]);
+
+    await focus(fixture, "a");
+
+    expect(fixture.loads).toEqual(["a"]);
+    expect(prewarms(fixture)).toEqual({ a: 1 });
+    const messages = fixture.logs.map((line) => line.msg);
+    expect(messages).toContain("Loaded agent for runtime prewarm");
+    expect(messages).toContain("Prewarmed agent runtime");
+  });
+
+  test("loads no stored agent while no start could go ahead: low memory, or the limit full of starts", async () => {
+    const lowMemory = createFixture([], {}, ["a"]);
+    lowMemory.freeMemory.bytes = 512 * 1024 * 1024;
+    await focus(lowMemory, "a");
+    expect(lowMemory.loads).toEqual([]);
+
+    const full = createFixture(["a"], { maxUnused: 1 }, ["b"]);
+    // a's start never finishes, so it cannot be stopped to make room.
+    (full.sessions.get("a")!.session as { prewarmRuntime: () => Promise<boolean> }).prewarmRuntime =
+      () => new Promise<boolean>(() => undefined);
+    await focus(full, "a");
+    await focus(full, "b");
+    expect(full.loads).toEqual([]);
+  });
+
+  test("a failed load is only logged, and a later look tries again", async () => {
+    const fixture = createFixture([], {}, ["a"]);
+    fixture.loadFailure.next = new Error("Provider 'claude' is not available");
+
+    await focus(fixture, "a");
+    expect(fixture.logs).toContainEqual(
+      expect.objectContaining({ msg: "Failed to load agent for runtime prewarm", agentId: "a" }),
+    );
+    expect(prewarms(fixture)).toEqual({});
+
+    await focus(fixture, null);
+    await focus(fixture, "a");
+    expect(fixture.loads).toEqual(["a", "a"]);
+    expect(prewarms(fixture)).toEqual({ a: 1 });
+  });
+
+  test("an agent the host does not load, such as an archived one, starts nothing", async () => {
+    const fixture = createFixture([]);
+
+    await focus(fixture, "a");
+
+    expect(fixture.loads).toEqual(["a"]);
+    expect(fixture.logs.map((line) => line.msg)).not.toContain("Loaded agent for runtime prewarm");
   });
 
   test("a disconnected client or a shut-down daemon starts nothing more", async () => {
