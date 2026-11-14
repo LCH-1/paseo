@@ -421,6 +421,15 @@ describe("AgentRuntimePrewarmer", () => {
     expect(fixture.logs.map((line) => line.msg)).toContain("Prewarmed agent runtime");
   });
 
+  test("a failed start still uses up the start rate, since Claude may have started before it failed", async () => {
+    const fixture = createFixture(["a", "b"], { maxStartsPerMinute: 1 });
+    fixture.sessions.get("a")!.failNext = new Error("Claude refused the flag settings");
+
+    for (const agentId of ["a", "b"]) await focus(fixture, agentId);
+
+    expect(prewarms(fixture)).toEqual({ a: 1, b: 0 });
+  });
+
   test("an agent whose process got used leaves the limit without an attempt to stop it", async () => {
     const fixture = createFixture(["a", "b"], { maxUnused: 1 });
     await focus(fixture, "a");
