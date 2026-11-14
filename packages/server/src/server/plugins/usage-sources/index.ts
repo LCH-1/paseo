@@ -94,8 +94,8 @@ interface RunningFetch {
 
 /**
  * A source call longer than this is named in the log: inside its renewal's line when a host group
- * renewal made it, on a line of its own otherwise. A renewal that fetched nothing is logged at info
- * only when one of its discoveries was this slow.
+ * renewal made it, on a line of its own otherwise. A renewal is logged at info only when one of its
+ * calls was this slow or failed.
  */
 const SLOW_USAGE_CALL_MS = 500;
 
@@ -108,8 +108,42 @@ interface UsageSourceCall {
   ok: boolean;
 }
 
-/** Where a slow call is reported: a renewal collects its own into its one line. */
-type SlowCallReport = (call: UsageSourceCall) => void;
+/**
+ * Where a finished source call is reported: a renewal collects its own into its one line. Without
+ * one, only a slow call is logged, on a line of its own.
+ */
+type SourceCallReport = (call: UsageSourceCall) => void;
+
+/**
+ * A renewal with no slow or failed call is the cache doing its job every few minutes for each
+ * group. Its own line goes to debug, and the info log sums these renewals up once per window.
+ */
+const QUIET_RENEWAL_SUMMARY_WINDOW_MS = 3_600_000;
+
+/** One renewal, as logged. */
+interface RenewalLine {
+  group: string;
+  reason: RenewalReason;
+  discoveryMs: number;
+  fetchMs: number;
+  reports: number;
+  slowCalls?: UsageSourceCall[];
+  failed?: number;
+}
+
+/** A group's quiet renewals in the current summary window. */
+interface QuietRenewalGroup {
+  renewals: number;
+  reports: number;
+  discoveryMaxMs: number;
+  fetchMaxMs: number;
+}
+
+interface QuietRenewalWindow {
+  from: number;
+  reasons: Partial<Record<RenewalReason, number>>;
+  groups: Map<string, QuietRenewalGroup>;
+}
 
 /**
  * A report renewed behind a query's answer, such as an agent's report while the app polls the
@@ -137,6 +171,8 @@ export class UsageSourceRegistry {
   private readonly backgroundSlowCalls = new RepeatDigest<BackgroundSlowCall>();
   /** When the current window of `backgroundSlowCalls` opened; unset until a call is noted. */
   private backgroundSlowCallsFrom: number | undefined;
+  /** Quiet renewals since the last summary; unset until one is noted. */
+  private quietRenewals: QuietRenewalWindow | undefined;
 
   constructor(
     private readonly now: () => number = Date.now,
@@ -190,6 +226,7 @@ export class UsageSourceRegistry {
     // a token that the login change behind the force replaced.
     const askedAfter = this.fetchSeq;
     this.flushBackgroundSlowCalls();
+    this.flushQuietRenewals();
     this.pruneAgents();
     let ids: string[];
     let reports = this.known;
@@ -317,8 +354,8 @@ export class UsageSourceRegistry {
     reason: RenewalReason,
   ): Promise<unknown> {
     const renew = async () => {
-      const slowCalls: UsageSourceCall[] = [];
-      const report: SlowCallReport = (call) => slowCalls.push(call);
+      const calls: UsageSourceCall[] = [];
+      const report: SourceCallReport = (call) => calls.push(call);
       // Asked before the discovery renews the windows of the sources that answer it.
       const discoveryEnding = this.hostDiscoveryEnding(sources);
       const startedAt = this.now();
@@ -342,14 +379,7 @@ export class UsageSourceRegistry {
         ),
       );
       if (sources.length > 0)
-        void this.logRenewal(
-          group,
-          reason,
-          discoveredAt - startedAt,
-          discoveredAt,
-          fetches,
-          slowCalls,
-        );
+        void this.logRenewal(group, reason, discoveredAt - startedAt, discoveredAt, fetches, calls);
     };
     const started: RunningHostDiscovery = {
       // Settles after the entry is gone, so a discovery chained on it starts a new one.
@@ -365,7 +395,7 @@ export class UsageSourceRegistry {
   /** Whether the source answered. One that failed or was replaced keeps what it said before. */
   private async rediscoverHostSource(
     source: UsageSource,
-    report: SlowCallReport,
+    report: SourceCallReport,
   ): Promise<boolean> {
     const reports = await this.discoverSource(source, { kind: "global" }, report);
     if (this.sources.get(source.id) !== source) return false;
@@ -391,7 +421,7 @@ export class UsageSourceRegistry {
     source: UsageSource,
     every: boolean,
     startedAfter: number,
-    report: SlowCallReport,
+    report: SourceCallReport,
   ): Promise<UsageReportEntry>[] {
     const found = this.defaults.get(source);
     if (!found || this.sources.get(source.id) !== source) return [];
@@ -478,9 +508,9 @@ export class UsageSourceRegistry {
   /**
    * One line per renewal, so the time spent discovering and fetching can be read from the log.
    * Its slow source calls, in the order they finished, ride on the same line rather than adding a
-   * line each every five minutes. Most sources list no account on a host, and their quick
-   * discoveries would fill the info log; they are logged at debug, and a slow one is still logged
-   * at info.
+   * line each every five minutes, and its failed calls are counted there (each failure has its own
+   * warning). A renewal with neither is logged at debug and summed up at info; see
+   * QUIET_RENEWAL_SUMMARY_WINDOW_MS.
    */
   private async logRenewal(
     group: HostGroup,
@@ -488,32 +518,85 @@ export class UsageSourceRegistry {
     discoveryMs: number,
     discoveredAt: number,
     fetches: Promise<UsageReportEntry>[],
-    slowCalls: UsageSourceCall[],
+    calls: UsageSourceCall[],
   ): Promise<void> {
     if (!this.logger.info && !this.logger.debug) return;
     await Promise.allSettled(fetches);
-    const line = {
+    const slowCalls = calls.filter((call) => call.durationMs > SLOW_USAGE_CALL_MS);
+    const failed = calls.filter((call) => !call.ok).length;
+    const line: RenewalLine = {
       group: groupName(group),
       reason,
       discoveryMs,
       fetchMs: this.now() - discoveredAt,
       reports: fetches.length,
       ...(slowCalls.length > 0 ? { slowCalls } : {}),
+      ...(failed > 0 ? { failed } : {}),
     };
-    if (fetches.length === 0 && slowCalls.length === 0)
-      this.logger.debug?.(line, "Usage source group renewed");
-    else this.logger.info?.(line, "Usage source group renewed");
+    if (slowCalls.length > 0 || failed > 0) {
+      this.logger.info?.(line, "Usage source group renewed");
+      return;
+    }
+    this.logger.debug?.(line, "Usage source group renewed");
+    this.noteQuietRenewal(line);
   }
 
-  /** Reports a source call longer than SLOW_USAGE_CALL_MS; see UsageSourceCall. */
-  private noteSourceCall(call: UsageSourceCall, report?: SlowCallReport): void {
-    if (call.durationMs <= SLOW_USAGE_CALL_MS) return;
+  private noteQuietRenewal(line: RenewalLine): void {
+    const window = (this.quietRenewals ??= { from: this.now(), reasons: {}, groups: new Map() });
+    window.reasons[line.reason] = (window.reasons[line.reason] ?? 0) + 1;
+    const group = window.groups.get(line.group) ?? {
+      renewals: 0,
+      reports: 0,
+      discoveryMaxMs: 0,
+      fetchMaxMs: 0,
+    };
+    group.renewals += 1;
+    group.reports += line.reports;
+    group.discoveryMaxMs = Math.max(group.discoveryMaxMs, line.discoveryMs);
+    group.fetchMaxMs = Math.max(group.fetchMaxMs, line.fetchMs);
+    window.groups.set(line.group, group);
+  }
+
+  /**
+   * Sums up the quiet renewals of a window that has ended, on the query after it: how many each
+   * group had, how many reports they fetched, and their longest discovery and fetch. A count of
+   * zero is left out of a group.
+   */
+  private flushQuietRenewals(): void {
+    const window = this.quietRenewals;
+    const now = this.now();
+    if (!window || now - window.from < QUIET_RENEWAL_SUMMARY_WINDOW_MS) return;
+    this.quietRenewals = undefined;
+    const groups = [...window.groups.values()];
+    const sum = (field: keyof QuietRenewalGroup) =>
+      groups.reduce((total, group) => total + group[field], 0);
+    this.logger.info?.(
+      {
+        windowMs: now - window.from,
+        renewals: sum("renewals"),
+        reports: sum("reports"),
+        reasons: window.reasons,
+        groups: Object.fromEntries(
+          [...window.groups].map(([name, group]) => [
+            name,
+            Object.fromEntries(Object.entries(group).filter(([, value]) => value !== 0)),
+          ]),
+        ),
+      },
+      "Usage source group renewals summary",
+    );
+  }
+
+  /** Reports a finished source call to `report`, or a slow one on a line of its own. */
+  private noteSourceCall(call: UsageSourceCall, report?: SourceCallReport): void {
     if (report) report(call);
-    else this.logger.info?.(call, "Usage source call slow");
+    else if (call.durationMs > SLOW_USAGE_CALL_MS)
+      this.logger.info?.(call, "Usage source call slow");
   }
 
   /** Collects a slow call nobody waited for; see BACKGROUND_SLOW_CALL_WINDOW_MS. */
-  private readonly noteBackgroundSlowCall: SlowCallReport = (call) => {
+  private readonly noteBackgroundSlowCall: SourceCallReport = (call) => {
+    if (call.durationMs <= SLOW_USAGE_CALL_MS) return;
     this.backgroundSlowCallsFrom ??= this.now();
     const kind: BackgroundSlowCall = { sourceId: call.sourceId, phase: call.phase, ok: call.ok };
     const key = JSON.stringify([kind.sourceId, kind.phase, kind.ok]);
@@ -615,7 +698,7 @@ export class UsageSourceRegistry {
   private async discoverSource(
     source: UsageSource,
     scope: UsageScope,
-    report?: SlowCallReport,
+    report?: SourceCallReport,
   ): Promise<Map<string, KnownReport> | null> {
     const startedAt = this.now();
     const reports = await this.readSourceAccounts(source, scope);
@@ -700,7 +783,7 @@ export class UsageSourceRegistry {
     mode: FetchMode = "cached",
     renewAhead = false,
     startedAfter = -1,
-    report?: SlowCallReport,
+    report?: SourceCallReport,
   ): Promise<UsageReportEntry> {
     // Account identity groups cards; the ordered login set identifies a fetch result.
     const cacheKey = cacheIdentity(id, known);

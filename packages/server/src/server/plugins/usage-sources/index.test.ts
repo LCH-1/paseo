@@ -1261,12 +1261,16 @@ test("an agent's report is renewed behind its answer near the end of the cache w
   expect(await usedPct()).toBe(2);
 });
 
-test("each renewal logs one line with how long discovery and fetching took", async () => {
+test("each renewal logs one debug line with how long discovery and fetching took", async () => {
   let now = 0;
   const lines: unknown[][] = [];
+  const info: unknown[][] = [];
   const registry = new UsageSourceRegistry(() => now, 300_000, {
     warn: () => {},
     info: (...args: unknown[]) => {
+      info.push(args);
+    },
+    debug: (...args: unknown[]) => {
       lines.push(args);
     },
   });
@@ -1302,6 +1306,101 @@ test("each renewal logs one line with how long discovery and fetching took", asy
     ],
     [
       { group: "group", reason: "forced", discoveryMs: 400, fetchMs: 500, reports: 2 },
+      "Usage source group renewed",
+    ],
+  ]);
+  // Nothing was slow or failed: the hour's summary carries these renewals instead.
+  expect(info).toEqual([]);
+});
+
+test("renewals with no slow or failed call are summed up in one info line per hour", async () => {
+  let now = 0;
+  const info: unknown[][] = [];
+  const debug: unknown[][] = [];
+  const registry = new UsageSourceRegistry(() => now, 300_000, {
+    warn: () => {},
+    info: (...args: unknown[]) => {
+      info.push(args);
+    },
+    debug: (...args: unknown[]) => {
+      debug.push(args);
+    },
+  });
+  registry.register({
+    ...source({
+      id: "source",
+      discover: async () => {
+        now += 40;
+        return [{ key: "a", input: "a" }];
+      },
+      fetch: async () => {
+        now += 25;
+        return { status: "available", windows: [] };
+      },
+    }),
+    cacheGroup: "group",
+  });
+
+  // An app polling every 250 seconds keeps the group renewed behind its answers.
+  for (let query = 0; query * 250_000 < 3_600_000; query++) {
+    now = query * 250_000;
+    await registry.listReports();
+    await settle();
+  }
+  const renewed = debug.filter(([, msg]) => msg === "Usage source group renewed");
+  expect(renewed).toHaveLength(15);
+  expect(info).toEqual([]);
+
+  now = 3_750_000;
+  await registry.listReports();
+  await settle();
+
+  expect(info).toEqual([
+    [
+      {
+        windowMs: 3_749_935,
+        renewals: 15,
+        reports: 15,
+        reasons: { expired: 1, due: 14 },
+        groups: { group: { renewals: 15, reports: 15, discoveryMaxMs: 40, fetchMaxMs: 25 } },
+      },
+      "Usage source group renewals summary",
+    ],
+  ]);
+});
+
+test("a renewal with a failed call keeps an info line of its own", async () => {
+  let now = 0;
+  let fails = false;
+  const info: unknown[][] = [];
+  const registry = new UsageSourceRegistry(() => now, 300_000, {
+    warn: () => {},
+    info: (...args: unknown[]) => {
+      info.push(args);
+    },
+    debug: () => {},
+  });
+  registry.register(
+    source({
+      id: "source",
+      discover: async () => [{ key: "a", input: "a" }],
+      fetch: async () => {
+        if (fails) throw new Error("vendor said no");
+        return { status: "available", windows: [] };
+      },
+    }),
+  );
+  await registry.listReports();
+  await settle();
+  expect(info).toEqual([]);
+
+  fails = true;
+  await registry.listReports({ forceRefresh: true });
+  await settle();
+
+  expect(info).toEqual([
+    [
+      { group: "source", reason: "forced", discoveryMs: 0, fetchMs: 0, reports: 1, failed: 1 },
       "Usage source group renewed",
     ],
   ]);
@@ -1355,6 +1454,24 @@ test("a renewal that lists no account is logged at debug unless a discovery took
     ],
   ]);
   expect(debug).toHaveLength(1);
+  // An hour on, the quiet renewal is summed up; the slow one already had its own line. A count
+  // of zero is left out of its group.
+  discoveryMs = 30;
+  now = 3_600_030;
+  await registry.listReports();
+  await settle();
+  expect(info.slice(1)).toEqual([
+    [
+      {
+        windowMs: 3_600_000,
+        renewals: 1,
+        reports: 0,
+        reasons: { expired: 1 },
+        groups: { unused: { renewals: 1, discoveryMaxMs: 30 } },
+      },
+      "Usage source group renewals summary",
+    ],
+  ]);
 });
 
 test("a renewal names the source and phase of each call that took over 500ms", async () => {
@@ -1535,7 +1652,12 @@ test("slow renewals of an agent's report behind the host's polls are folded into
 
   const fetch = { sourceId: "claude", phase: "fetch", ok: true };
   expect(agentFetches).toBe(26);
-  expect(lines.filter(([, msg]) => msg !== "Usage source group renewed")).toEqual([
+  // The host group renewals and their hourly summaries are another test's subject.
+  const renewalLines = new Set([
+    "Usage source group renewed",
+    "Usage source group renewals summary",
+  ]);
+  expect(lines.filter(([, msg]) => !renewalLines.has(msg as string))).toEqual([
     // The query that first asked for the agent's report waited for it.
     [{ ...fetch, durationMs: 700 }, "Usage source call slow"],
     // Nobody waited for a renewal behind an answer: the first is named, then an hour at a time.
