@@ -63,7 +63,11 @@ import { WorkspaceRefreshAdmission } from "./workspace-refresh-admission.js";
 import { branchNameFromRef } from "../utils/worktree-metadata.js";
 import { listPaseoWorktrees, type PaseoWorktreeInfo } from "../utils/worktree.js";
 import { READ_ONLY_GIT_ENV } from "./checkout-git-utils.js";
-import { classifyGitMetadataPath, getPrunedGitMetadataPaths } from "./git-metadata-event-rules.js";
+import {
+  classifyGitMetadataPath,
+  getGitMetadataBaselinePaths,
+  getPrunedGitMetadataPaths,
+} from "./git-metadata-event-rules.js";
 import {
   fetchWorkspaceGitRemote,
   type WorkspaceGitFetchResult,
@@ -2366,6 +2370,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const ignore = getPrunedGitMetadataPaths("common").map((path) =>
       join(target.repoGitRoot, path),
     );
+    // The refreshes this watch drives start from what the workspace reads, so a report that
+    // moves nothing about these paths has nothing to refresh, the first one included.
+    const signatureBaseline = getGitMetadataBaselinePaths().map((path) =>
+      join(target.repoGitRoot, path),
+    );
     const matchesRepoGitRoot = createRealpathAwarePathMatcher(target.repoGitRoot);
     const canary = this.deps.createWatcherLivenessCanary(target.repoGitRoot);
     let openedSubscription: FileObserverSubscription | null = null;
@@ -2431,7 +2440,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             }
           }
         },
-        { ignore },
+        { ignore, signatureBaseline },
         markSubscribeSettled,
       );
       openedSubscription = subscription;

@@ -23,6 +23,7 @@ interface WatchRecord {
   directory: string;
   callback: (error: Error | null, events: WatchEvent[]) => void;
   ignore: Array<string | RegExp>;
+  signatureBaseline: string[];
   updateIgnore: ReturnType<typeof vi.fn>;
   unsubscribe: ReturnType<typeof vi.fn>;
 }
@@ -33,7 +34,7 @@ function createWatcherHarness(harnessOptions?: { failDirectories?: Set<string> }
     async (
       directory: string,
       callback: WatchRecord["callback"],
-      options?: { ignore?: Array<string | RegExp> },
+      options?: { ignore?: Array<string | RegExp>; signatureBaseline?: string[] },
     ) => {
       if (harnessOptions?.failDirectories?.has(directory)) {
         throw new Error(`watch failed: ${directory}`);
@@ -47,6 +48,7 @@ function createWatcherHarness(harnessOptions?: { failDirectories?: Set<string> }
         directory,
         callback,
         ignore: options?.ignore ?? [],
+        signatureBaseline: options?.signatureBaseline ?? [],
         updateIgnore,
         unsubscribe,
       });
@@ -1536,6 +1538,37 @@ describe("WorkspaceGitService checkout observation", () => {
     first.unsubscribe();
     second.unsubscribe();
     service.dispose();
+  });
+
+  test("the repository metadata watch starts from a signature baseline of every path it routes", async () => {
+    const watcher = createWatcherHarness();
+    const service = createService(watcher);
+    const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    try {
+      await vi.waitFor(() => {
+        expect(getWatcherRecordsForDirectory(watcher, GIT_DIR)).toHaveLength(1);
+      });
+      const [repoWatcher] = getWatcherRecordsForDirectory(watcher, GIT_DIR);
+      expect([...(repoWatcher?.signatureBaseline ?? [])].sort()).toEqual(
+        [
+          "HEAD",
+          "config",
+          "index",
+          "packed-refs",
+          "refs/heads",
+          "refs/remotes",
+          "reftable",
+          "worktrees",
+        ]
+          .map((relative) => path.join(GIT_DIR, relative))
+          .sort(),
+      );
+      // A working tree has no state a subscriber read up front; its watch takes no baseline.
+      expect(getWatcherRecordsForDirectory(watcher, REPO_CWD)[0]?.signatureBaseline).toEqual([]);
+    } finally {
+      subscription.unsubscribe();
+      await service.dispose();
+    }
   });
 
   test("repository metadata observation ignores root and pruned-directory noise", async () => {

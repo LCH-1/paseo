@@ -184,6 +184,8 @@ class NativeRecursiveBackend implements ObservationBackend {
   }
 
   async start(): Promise<void> {
+    // Before the watch: whatever changes after this has to come back different.
+    await this.takeSignatureBaseline();
     this.watcher = this.openRootWatch(true);
     this.fullAuditRequested = true;
     this.auditQueued = true;
@@ -1048,6 +1050,41 @@ class NativeRecursiveBackend implements ObservationBackend {
     }
     this.rememberSignature(path, signature);
     this.acceptChange(path, scope, knownDirectory);
+  }
+
+  /**
+   * Takes the stat signature of every baseline path (and what is below a baseline directory),
+   * bounded by the signature memory. Missing or unreadable paths have no state to know; their
+   * first report goes through as before.
+   */
+  private async takeSignatureBaseline(): Promise<void> {
+    if (!this.filterUnchangedChanges) return;
+    const pending = [...(this.host.signatureBaseline ?? [])];
+    let taken = 0;
+    while (pending.length > 0 && taken < this.maxChangeSignatures && this.host.isActive()) {
+      const batch = pending.splice(0, MAX_CONCURRENT_CLASSIFICATIONS);
+      const found = await Promise.all(batch.map((path) => this.statForBaseline(path)));
+      for (const entry of found) {
+        if (!entry || taken >= this.maxChangeSignatures) continue;
+        this.rememberSignature(entry.path, this.signatureOf(entry.stats));
+        taken += 1;
+        for (const child of entry.children) pending.push(join(entry.path, child));
+      }
+    }
+  }
+
+  private async statForBaseline(
+    path: string,
+  ): Promise<{ path: string; stats: Stats; children: string[] } | null> {
+    if (this.host.isIgnored(path)) return null;
+    try {
+      const stats = await stat(path);
+      // Listed after the stat: an entry added in between has moved the directory past it.
+      const children = stats.isDirectory() ? await readdir(path) : [];
+      return { path, stats, children };
+    } catch {
+      return null;
+    }
   }
 
   private signatureOf(stats: Stats): ChangeSignature {

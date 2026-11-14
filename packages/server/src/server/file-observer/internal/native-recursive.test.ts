@@ -509,6 +509,8 @@ async function createSignatureFixture(options: {
   platform?: NodeJS.Platform;
   now?: () => number;
   maxChangeSignatures?: number;
+  /** Names HEAD and refs/ as the subscriber's signature baseline. */
+  baseline?: boolean;
 }) {
   const root = await mkdtemp(join(tmpdir(), "native-signature-"));
   const directory = join(root, "refs");
@@ -526,6 +528,7 @@ async function createSignatureFixture(options: {
     {
       root,
       metrics,
+      signatureBaseline: options.baseline ? [file, directory] : [],
       isActive: () => active,
       isIgnored: () => false,
       isPathInside: paths.isInside,
@@ -737,6 +740,61 @@ test("the signature memory is bounded and forgets the least recently reported pa
     fixture.emitChange(fixture.file);
     await expect.poll(() => fixture.metrics.nativeUnchangedChangeEventCount).toBe(1);
     expect(fixture.updates(fixture.file)).toBe(2);
+  } finally {
+    await fixture.close();
+  }
+});
+
+// A subscriber that already reflects its baseline (Git metadata it is about to read) gets no
+// refresh for the first access-time report either: that one used to pass for want of a signature,
+// once per file in the first hour after every daemon start.
+test("a change that moves nothing about a baseline path is dropped from the first report on", async () => {
+  const fixture = await createSignatureFixture({
+    filterUnchangedChanges: true,
+    now: aMinuteLater,
+    baseline: true,
+  });
+  const ref = join(fixture.directory, "main");
+  try {
+    fixture.emitChange(fixture.file);
+    fixture.emitChange(ref);
+    fixture.emitChange(fixture.directory);
+    await expect.poll(() => fixture.metrics.nativeUnchangedChangeEventCount).toBe(3);
+    expect(fixture.updates(fixture.file) + fixture.updates(ref)).toBe(0);
+    expect(fixture.updates(fixture.directory)).toBe(0);
+
+    // A write after the watch started moves the signature and is announced.
+    await new Promise((done) => setTimeout(done, 50));
+    await writeFile(ref, "b".repeat(41));
+    fixture.emitChange(ref);
+    await expect.poll(() => fixture.updates(ref)).toBe(1);
+    expect(fixture.metrics.nativeUnchangedChangeEventCount).toBe(3);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("a baseline taken right after a write is not trusted to drop the first report", async () => {
+  // The real clock: the fixture wrote its files moments before the baseline.
+  const fixture = await createSignatureFixture({ filterUnchangedChanges: true, baseline: true });
+  try {
+    fixture.emitChange(fixture.file);
+    await expect.poll(() => fixture.updates(fixture.file)).toBe(1);
+    expect(fixture.metrics.nativeUnchangedChangeEventCount).toBe(0);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("without the signature filter a baseline drops nothing", async () => {
+  const fixture = await createSignatureFixture({
+    filterUnchangedChanges: false,
+    now: aMinuteLater,
+    baseline: true,
+  });
+  try {
+    fixture.emitChange(fixture.file);
+    expect(fixture.updates(fixture.file)).toBe(1);
   } finally {
     await fixture.close();
   }

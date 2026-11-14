@@ -32,6 +32,11 @@ export interface ObservationBackend {
 export interface ObservationHost {
   root: string;
   metrics: ObserverMetrics;
+  /**
+   * Paths below the root whose stat signature the backend takes before it starts watching, so a
+   * change that moves nothing about one of them is dropped from the first report on.
+   */
+  signatureBaseline?: readonly string[];
   isActive(): boolean;
   isIgnored(path: string): boolean;
   /** The ignored directory covering `path`, or null when the path is observed. */

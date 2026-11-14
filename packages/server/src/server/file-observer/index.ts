@@ -14,6 +14,13 @@ export interface FileChange {
 
 export interface FileObserverOptions {
   ignore?: string[];
+  /**
+   * Files and directories below the root (a directory covers what is below it) whose current state
+   * the subscriber already reflects. Their stat signature is taken before the watch starts, so a
+   * report that moves nothing about them (a Windows access-time commit) is dropped from the first
+   * one on instead of only from the second.
+   */
+  signatureBaseline?: string[];
 }
 
 export type FileObserverCallback = (error: Error | null, events: FileChange[]) => void;

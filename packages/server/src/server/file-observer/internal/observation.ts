@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import type {
   FileChange,
   FileChangeType,
@@ -49,6 +49,7 @@ export function createManagedObservation(input: {
 class Observation implements ManagedObservation, ObservationHost {
   readonly root: string;
   readonly metrics: ObserverMetrics;
+  readonly signatureBaseline: readonly string[];
   private ignoredRoots: string[];
   private ignoredEventCount = 0;
   private readonly ignoredEventsByDirectory = new Map<string, number>();
@@ -72,6 +73,9 @@ class Observation implements ManagedObservation, ObservationHost {
     this.root = input.root;
     this.metrics = input.metrics;
     this.ignoredRoots = input.paths.normalizeIgnoredRoots(input.root, input.options.ignore ?? []);
+    this.signatureBaseline = (input.options.signatureBaseline ?? [])
+      .map((path) => resolve(path))
+      .filter((path) => input.paths.isInside(input.root, path));
     this.backend = input.createBackend(this);
   }
 
