@@ -2436,6 +2436,8 @@ class ClaudeAgentSession implements AgentSession {
   private readonly queryControls = new Set<Promise<unknown>>();
   /** An unused prewarmed query a release left to the control requests in flight. */
   private releaseAfterControls: Query | null = null;
+  /** The permission mode each query was launched in. */
+  private readonly queryLaunchModes = new WeakMap<Query, PermissionMode>();
   private queryRestartNeeded = false;
   private pendingInterruptTurnId: string | null = null;
   /**
@@ -2807,8 +2809,14 @@ class ClaudeAgentSession implements AgentSession {
       try {
         await activeQuery.setPermissionMode(normalized);
       } catch (error) {
-        // The query was launched in the rejected mode; relaunch in the current mode next time.
-        if (activeQuery !== previousQuery) this.queryRestartNeeded = true;
+        // A query launched for this call runs in the rejected mode; relaunch in the current mode
+        // next time. One that another launch, such as a prewarm, started runs in the current one.
+        if (
+          activeQuery !== previousQuery &&
+          this.queryLaunchModes.get(activeQuery) === normalized
+        ) {
+          this.queryRestartNeeded = true;
+        }
         throw error;
       }
     });
@@ -3829,6 +3837,7 @@ class ClaudeAgentSession implements AgentSession {
       },
     );
     launch.lap("startQueryMs");
+    this.queryLaunchModes.set(this.query, launchMode);
     if (prewarm) this.prewarmLaunchQuery = this.query;
     const fastMode = this.resolveFastModeSetting();
     // Asking a launch that already carries the value only waits for Claude to start: the first

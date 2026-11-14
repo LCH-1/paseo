@@ -641,6 +641,46 @@ describe("Claude runtime prewarm", () => {
     }
   });
 
+  test("a mode change Claude refuses while the prewarm starts Claude keeps the prewarmed process, which runs in the current mode", async () => {
+    const { queryFactory, launched } = createQueryFactory({
+      onLaunch: (launchIndex, launch) => {
+        if (launchIndex !== 0) return;
+        (
+          launch.query.setPermissionMode as unknown as ReturnType<typeof vi.fn>
+        ).mockRejectedValueOnce(new Error("refused"));
+      },
+    });
+    let releaseBinary: (() => void) | null = null;
+    const session = await createSession(queryFactory, { model: "claude-opus-4-8" }, async () => {
+      // Only the prewarm's launch waits for the binary.
+      if (launched.length === 0 && !releaseBinary) {
+        await new Promise<void>((resolve) => {
+          releaseBinary = resolve;
+        });
+      }
+      return "/test/claude/bin";
+    });
+
+    try {
+      const prewarm = session.prewarmRuntime?.();
+      await vi.waitFor(() => expect(releaseBinary).not.toBeNull());
+      const mode = session.setMode?.("acceptEdits");
+      releaseBinary!();
+      await expect(prewarm).resolves.toBe(true);
+      await expect(mode).rejects.toThrow("refused");
+      await tick();
+
+      expect(queryFactory).toHaveBeenCalledTimes(1);
+      expect(launched[0]!.options.permissionMode).toBe("default");
+      expect(launched[0]!.close).not.toHaveBeenCalled();
+      await runTurn(session, "summarize the release notes");
+      expect(queryFactory).toHaveBeenCalledTimes(1);
+      expect(launched[0]!.sent).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  });
+
   test("stops an unused prewarmed process on request without reporting it, and the next send starts Claude again", async () => {
     const { queryFactory, launched } = createQueryFactory();
     const session = await createSession(queryFactory);
