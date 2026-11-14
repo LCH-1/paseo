@@ -188,6 +188,12 @@ describe("daemon-manager commands", () => {
     await expect(startBuiltInDaemonEarly()).resolves.toBeUndefined();
     expect(mocks.startDaemonInstance).not.toHaveBeenCalled();
     expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalled();
+    // Left alone, not tried and refused: nothing failed.
+    expect(mocks.logInfo).not.toHaveBeenCalledWith(
+      "[desktop daemon]",
+      "early start failed",
+      expect.anything(),
+    );
 
     mocks.settings = DEFAULT_DESKTOP_SETTINGS;
     await startBuiltInDaemonEarly();
