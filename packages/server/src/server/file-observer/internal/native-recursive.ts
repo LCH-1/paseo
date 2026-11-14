@@ -41,6 +41,12 @@ const MAX_CHANGE_SIGNATURES = 1_024;
 const SPLIT_WATCH_AFTER_IGNORED_EVENTS = 1_000;
 // Handles a split root may hold. A root with more kept directories goes back to one recursive watch.
 const MAX_SPLIT_WATCHES = 128;
+// A watch replaced by another stays open this long, and through two more polls of the event loop.
+// Windows hands a watch's reports over only when the loop polls, and closing the handle discards
+// what it had read but not handed over: a change made just before the replacement opened, which
+// only the old watch saw, would never be reported. A scan cannot make up for it: it finds new and
+// removed names, not a file changed in place.
+const WATCH_HANDOVER_MS = 100;
 
 interface DirectoryEntry {
   directories: Set<string>;
@@ -93,6 +99,8 @@ interface SubWatch {
   directory: string;
   handle: DirectoryWatch | null;
   closed: boolean;
+  /** Set once replaced: ends its handover and closes it. */
+  retired: (() => void) | null;
 }
 
 interface ChangeSignature {
@@ -127,6 +135,8 @@ class NativeRecursiveBackend implements ObservationBackend {
   private readonly subWatches = new Map<string, SubWatch>();
   // Kept directories the root reported renamed: their handle may follow a directory moved away.
   private readonly suspectSubWatches = new Set<string>();
+  // Replaced watches still reporting what they read before their replacements opened, by closer.
+  private readonly handovers = new Set<() => void>();
   private splitSyncTail: Promise<void> = Promise.resolve();
   private queuedSplitSync: Promise<void> | null = null;
   private readonly watchRegistry: NativeWatchRegistry;
@@ -231,7 +241,8 @@ class NativeRecursiveBackend implements ObservationBackend {
       nativeHandleCount:
         Number(this.watcher !== null) +
         Number(this.retiringWatcher !== null) +
-        this.subWatches.size,
+        this.subWatches.size +
+        this.handovers.size,
       nativeTrackedFileCount: this.files.size,
       pendingReconciliationWorkCount:
         this.localScopes.size +
@@ -244,6 +255,7 @@ class NativeRecursiveBackend implements ObservationBackend {
       pendingClassificationCount: this.classifications.size + this.classificationQueue.length,
       reconciliationInFlight: this.inFlight,
       splitWatch: this.splitWatch,
+      handingOverWatchCount: this.handovers.size,
     };
   }
 
@@ -254,6 +266,26 @@ class NativeRecursiveBackend implements ObservationBackend {
     this.retiringWatcher = null;
     for (const [key, subWatch] of this.subWatches) this.detachSubWatch(key, subWatch);
     this.suspectSubWatches.clear();
+    for (const close of this.handovers) close();
+  }
+
+  /**
+   * Closes a replaced watch once what it read before its replacement opened has come in. Returns
+   * what closes it sooner.
+   */
+  private handOver(close: () => void): () => void {
+    if (!this.host.isActive()) {
+      close();
+      return () => {};
+    }
+    const finish = (): void => {
+      if (this.handovers.delete(finish)) close();
+    };
+    this.handovers.add(finish);
+    // The timer fires before the loop polls; each immediate runs after one more poll.
+    const timer = setTimeout(() => setImmediate(() => setImmediate(finish)), WATCH_HANDOVER_MS);
+    timer.unref();
+    return finish;
   }
 
   private async finishClose(): Promise<void> {
@@ -272,19 +304,21 @@ class NativeRecursiveBackend implements ObservationBackend {
   /** Opens a watch on the root, recorded in the registry until it closes. */
   private openRootWatch(recursive: boolean): DirectoryWatch {
     const root = this.host.root;
-    let watcher: DirectoryWatch | null = null;
+    let closed = false;
     const handle = this.observe(
       root,
       (eventType, filename) => {
-        // A replaced root watch can still deliver what it read before it closed.
-        if (watcher !== this.watcher && watcher !== this.retiringWatcher) return;
+        // A replaced watch reports until it closes (see handOver), not what it read before that.
+        if (closed) return;
         this.onNativeEvent(root, eventType, filename);
       },
       { recursive },
     );
     const release = this.watchRegistry.hold(this, root);
-    watcher = {
+    const watcher: DirectoryWatch = {
       close: () => {
+        if (closed) return;
+        closed = true;
         handle.close();
         release();
       },
@@ -402,9 +436,11 @@ class NativeRecursiveBackend implements ObservationBackend {
     this.watcher = this.openRootWatch(false);
     await this.syncSplitWatches();
     // Every kept directory has a watch of its own now (or the split was given up, and the
-    // recursive watch took over again).
-    this.retiringWatcher?.close();
+    // recursive watch took over again). What only the recursive watch saw before then still has
+    // to come in.
+    const recursive = this.retiringWatcher;
     this.retiringWatcher = null;
+    if (recursive) this.handOver(() => recursive.close());
   }
 
   /**
@@ -434,9 +470,10 @@ class NativeRecursiveBackend implements ObservationBackend {
   }
 
   /**
-   * Back to one recursive watch: it opens before the split ones close, so nothing goes unwatched.
-   * For good when the split could not keep up with its directories (it is never worse than no
-   * split); otherwise counting starts over, for when another watch holds the root again.
+   * Back to one recursive watch: it opens before the split ones close, and they report until it has
+   * taken over, so nothing goes unwatched or unreported. For good when the split could not keep up
+   * with its directories (it is never worse than no split); otherwise counting starts over, for
+   * when another watch holds the root again.
    */
   private leaveSplitWatch(permanently: boolean): void {
     if (!this.splitWatch) return;
@@ -461,8 +498,8 @@ class NativeRecursiveBackend implements ObservationBackend {
       }
     }
     this.watcher = recursive;
-    split?.close();
-    for (const [key, subWatch] of this.subWatches) this.detachSubWatch(key, subWatch);
+    if (split) this.handOver(() => split.close());
+    for (const [key, subWatch] of this.subWatches) this.retireSubWatch(key, subWatch);
     this.suspectSubWatches.clear();
   }
 
@@ -544,9 +581,9 @@ class NativeRecursiveBackend implements ObservationBackend {
         return;
       }
       if (!subWatch) continue;
-      // The fresh handle is open before the old one closes: until now the old one was the only
-      // watch on this name, even if it may follow a directory moved elsewhere.
-      if (current) this.detachSubWatch(key, current);
+      // The fresh handle is open before the old one closes, and the old one reports until then:
+      // it was the only watch on this name, even if it may follow a directory moved elsewhere.
+      if (current) this.retireSubWatch(key, current);
       this.subWatches.set(key, subWatch);
       if (covered) continue;
       // Entries written before this watch opened went unreported: scan for them. This finds them
@@ -559,7 +596,7 @@ class NativeRecursiveBackend implements ObservationBackend {
   }
 
   private attachSubWatch(key: string, directory: string): SubWatch | null {
-    const subWatch: SubWatch = { directory, handle: null, closed: false };
+    const subWatch: SubWatch = { directory, handle: null, closed: false, retired: null };
     try {
       subWatch.handle = this.observe(
         directory,
@@ -573,6 +610,11 @@ class NativeRecursiveBackend implements ObservationBackend {
     }
     subWatch.handle.on("error", (error) => {
       if (subWatch.closed || !this.host.isActive()) return;
+      // On its way out anyway: its replacement covers everything since it opened.
+      if (subWatch.retired) {
+        subWatch.retired();
+        return;
+      }
       if (this.paths.isExpectedWatchDisappearance(error)) {
         this.dropSubWatch(key, subWatch);
         return;
@@ -593,7 +635,9 @@ class NativeRecursiveBackend implements ObservationBackend {
       // Windows names the watched directory itself, by its absolute path and over and over until
       // the handle closes, once that directory is deleted or moved away.
       this.host.metrics.nativeEventCount += 1;
-      this.dropSubWatch(key, subWatch);
+      // A replaced watch has nothing more to hand over.
+      if (subWatch.retired) subWatch.retired();
+      else this.dropSubWatch(key, subWatch);
       return;
     }
     this.onNativeEvent(subWatch.directory, eventType, filename);
@@ -607,9 +651,20 @@ class NativeRecursiveBackend implements ObservationBackend {
   }
 
   private detachSubWatch(key: string, subWatch: SubWatch): void {
+    this.closeSubWatch(subWatch);
+    if (this.subWatches.get(key) === subWatch) this.subWatches.delete(key);
+  }
+
+  /** Like detachSubWatch, but the watch reports until what it read so far has come in. */
+  private retireSubWatch(key: string, subWatch: SubWatch): void {
+    if (this.subWatches.get(key) === subWatch) this.subWatches.delete(key);
+    subWatch.retired = this.handOver(() => this.closeSubWatch(subWatch));
+  }
+
+  private closeSubWatch(subWatch: SubWatch): void {
+    if (subWatch.closed) return;
     subWatch.closed = true;
     subWatch.handle?.close();
-    if (this.subWatches.get(key) === subWatch) this.subWatches.delete(key);
   }
 
   private noteRootEntryRenamed(path: string): void {

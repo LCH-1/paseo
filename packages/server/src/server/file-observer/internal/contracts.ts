@@ -20,6 +20,8 @@ export interface BackendDiagnostics {
   reconciliationInFlight: boolean;
   /** The root is watched on its own and each kept directory directly below it recursively. */
   splitWatch?: boolean;
+  /** Replaced watches still open to report what they read before their replacements opened. */
+  handingOverWatchCount?: number;
 }
 
 export interface ObservationBackend {
