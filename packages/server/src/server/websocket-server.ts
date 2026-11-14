@@ -7,13 +7,16 @@ import type { IncomingMessage, Server as HTTPServer } from "http";
 import { join } from "path";
 import { getHostName } from "./host-name.js";
 import { randomUUID } from "node:crypto";
-import { monitorEventLoopDelay } from "node:perf_hooks";
 import type { AgentManager, AgentMetricsSnapshot } from "./agent/agent-manager.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import type pino from "pino";
-import type { ProjectRegistry, WorkspaceRegistry } from "./workspace-registry.js";
+import type {
+  PersistedWorkspaceRecord,
+  ProjectRegistry,
+  WorkspaceRegistry,
+} from "./workspace-registry.js";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import { startDurableRecordExpiry } from "./durable-record-expiry.js";
 import type { ScheduleService } from "./schedule/service.js";
@@ -91,16 +94,27 @@ import { resolveSessionAdmission } from "./session-admission-auth.js";
 import {
   compactRuntimeMetricsForLog,
   isNotableRuntimeMetricsWindow,
+  RUNTIME_METRICS_WINDOW_MS,
   WebSocketRuntimeMetricsWindow,
   type WebSocketRuntimeCounters,
   type WebSocketRuntimeDiagnosticSnapshot,
 } from "./websocket/runtime-metrics.js";
 import { RepeatDigest } from "./websocket/repeat-digest.js";
 import {
+  startEventLoopStallObservers,
+  type EventLoopStallObservers,
+} from "./websocket/event-loop-stalls.js";
+import {
   describeSlowRequestAgent,
   type KnownAgentLookup,
   type SlowRequestAgent,
 } from "./websocket/slow-request-agent.js";
+import {
+  describeSlowRequestWorkspace,
+  type KnownWorkspaceLookup,
+  type SlowRequestWorkspace,
+} from "./websocket/slow-request-workspace.js";
+import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
 import { getProcessMemoryDiagnostics, getProcessUptimeSeconds } from "./process-diagnostics.js";
 import {
   CLIENT_SHUTDOWN_RPC_REASON,
@@ -171,7 +185,8 @@ interface SocketLogState {
   attachLogDeferred: boolean;
 }
 
-interface SlowRequestKind extends SessionRequestDescription, SlowRequestAgent {
+interface SlowRequestKind
+  extends SessionRequestDescription, SlowRequestAgent, SlowRequestWorkspace {
   clientId: string;
 }
 
@@ -376,6 +391,12 @@ function createNoopWorkspaceRegistry(): WorkspaceRegistry {
   };
 }
 
+function knownWorkspaceRecord(
+  workspace: PersistedWorkspaceRecord | null,
+): { workspaceId: string; projectId: string } | null {
+  return workspace ? { workspaceId: workspace.workspaceId, projectId: workspace.projectId } : null;
+}
+
 function toServerCapabilityState(params: {
   state: SpeechReadinessSnapshot["dictation"];
   reason: string;
@@ -517,13 +538,14 @@ const WS_CLOSE_INVALID_HELLO = 4002;
 const WS_CLOSE_INCOMPATIBLE_PROTOCOL = 4003;
 const WS_CLOSE_SERVER_SHUTDOWN = 1001;
 const WS_PROTOCOL_VERSION = 1;
-const WS_RUNTIME_METRICS_FLUSH_MS = 30_000;
+const WS_RUNTIME_METRICS_FLUSH_MS = RUNTIME_METRICS_WINDOW_MS;
 // A metrics window without agent output or terminal frames looks like the one before it, so up to
 // this many are merged into one line (5 minutes). The merged line still counts the whole span.
 const WS_RUNTIME_METRICS_QUIET_WINDOWS = 10;
 // Standing state (sessions, memory, agents, Git service gauges) is logged with a notable window
-// and otherwise once per this many windows; each window still logs its own measurements.
-const WS_RUNTIME_METRICS_GAUGE_WINDOWS = 10;
+// and otherwise once per this many windows (30 minutes); each window still logs its own
+// measurements. Idle, every five-minute line carried the same state again (v1.0.14, measured).
+const WS_RUNTIME_METRICS_GAUGE_WINDOWS = 60;
 const LOG_DIGEST_FLUSH_MS = 60_000;
 const UNUSED_SOCKET_MAX_LIFETIME_MS = 5_000;
 const SLOW_REQUEST_METHOD_MAX_LENGTH = 120;
@@ -635,11 +657,27 @@ export class VoiceAssistantWebSocketServer {
         ...(await this.agentStorage.list()),
       ].map((agent) => ({ id: agent.id, provider: agent.provider })),
   };
+  // Names the workspace behind a slow request by its ids; read only when a request was slow.
+  private readonly knownWorkspaces: KnownWorkspaceLookup = {
+    get: async (id) => knownWorkspaceRecord(await this.workspaceRegistry.get(id)),
+    forDirectory: async (cwd) => {
+      const workspaces = await this.workspaceRegistry.list();
+      const workspaceId = resolveWorkspaceIdForPath(cwd, workspaces);
+      return knownWorkspaceRecord(
+        workspaces.find((workspace) => workspace.workspaceId === workspaceId) ?? null,
+      );
+    },
+    hasProject: async (id) => (await this.projectRegistry.get(id)) !== null,
+    countProjects: async () =>
+      (await this.projectRegistry.list()).filter((project) => !project.archivedAt).length,
+  };
   private readonly unusedSocketDigest = new RepeatDigest<UnusedSocketKind>();
   private readonly socketLogStates = new WeakMap<WebSocketLike, SocketLogState>();
   private applicationSocketLeaseInterval: ReturnType<typeof setInterval> | null = null;
   private readonly applicationSocketLease = new ApplicationSocketLease<WebSocketLike>();
-  private eventLoopDelayMonitor: ReturnType<typeof monitorEventLoopDelay> | null = null;
+  private eventLoopStalls: EventLoopStallObservers | null = null;
+  // Session requests started and not yet finished, by type: a stuck request's type stays visible.
+  private readonly inflightRequestTypes = new Map<string, number>();
   private unsubscribeSpeechReadiness: (() => void) | null = null;
   private unsubscribeDaemonConfigChange: (() => void) | null = null;
   private unsubscribeTerminalActivity: (() => void) | null = null;
@@ -912,8 +950,7 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private startRuntimeMetricsInterval(): void {
-    this.eventLoopDelayMonitor = monitorEventLoopDelay({ resolution: 10 });
-    this.eventLoopDelayMonitor.enable();
+    this.eventLoopStalls = startEventLoopStallObservers();
     const runtimeMetricsInterval = setInterval(() => {
       this.flushDueRuntimeMetrics();
     }, WS_RUNTIME_METRICS_FLUSH_MS);
@@ -937,23 +974,6 @@ export class VoiceAssistantWebSocketServer {
     }, APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS);
     this.applicationSocketLeaseInterval = interval;
     (interval as unknown as { unref?: () => void }).unref?.();
-  }
-
-  // Main-loop stall visibility: terminal frames and agent traffic share one event
-  // loop, so delay percentiles here are the ground truth for "the daemon is busy".
-  private snapshotEventLoopDelay(): { p50Ms: number; p99Ms: number; maxMs: number } | null {
-    const monitor = this.eventLoopDelayMonitor;
-    if (!monitor) {
-      return null;
-    }
-    const toMs = (nanoseconds: number): number => Math.round(nanoseconds / 1e5) / 10;
-    const snapshot = {
-      p50Ms: toMs(monitor.percentile(50)),
-      p99Ms: toMs(monitor.percentile(99)),
-      maxMs: toMs(monitor.max),
-    };
-    monitor.reset();
-    return snapshot;
   }
 
   private verifyWsUpgrade(
@@ -1163,8 +1183,8 @@ export class VoiceAssistantWebSocketServer {
     this.applicationSocketLease.clear();
     this.flushLogDigests();
     this.flushRuntimeMetrics({ final: true });
-    this.eventLoopDelayMonitor?.disable();
-    this.eventLoopDelayMonitor = null;
+    this.eventLoopStalls?.stop();
+    this.eventLoopStalls = null;
 
     const uniqueConnections = new Set<SessionConnection>([
       ...this.sessions.values(),
@@ -2478,10 +2498,23 @@ export class VoiceAssistantWebSocketServer {
     if (controlRpc) {
       this.socketLogger(ws).warn(controlRpc, "ws_control_rpc_received");
     }
+    const requestType = message.message.type;
+    this.inflightRequestTypes.set(
+      requestType,
+      (this.inflightRequestTypes.get(requestType) ?? 0) + 1,
+    );
     const startMs = performance.now();
-    await activeConnection.session.handleMessage(message.message, ws);
-    const durationMs = performance.now() - startMs;
-    this.recordRequestLatency(message.message.type, durationMs);
+    let durationMs: number;
+    try {
+      await activeConnection.session.handleMessage(message.message, ws);
+    } finally {
+      // A request that failed took its time too; latency counts every finished request.
+      durationMs = performance.now() - startMs;
+      this.recordRequestLatency(requestType, durationMs);
+      const inflight = (this.inflightRequestTypes.get(requestType) ?? 1) - 1;
+      if (inflight > 0) this.inflightRequestTypes.set(requestType, inflight);
+      else this.inflightRequestTypes.delete(requestType);
+    }
 
     if (durationMs >= SLOW_REQUEST_THRESHOLD_MS) {
       await this.logSlowRequest(ws, activeConnection, message.message, durationMs);
@@ -2490,8 +2523,8 @@ export class VoiceAssistantWebSocketServer {
 
   // Polling requests are slow in the same way every minute. After the first report of a kind
   // they are folded into ws_slow_request_summary, which leaves one-off slow requests visible.
-  // A request aimed at an agent is a kind of its own per agent, so each agent's first slow
-  // request keeps its own line.
+  // A request aimed at an agent or a workspace is a kind of its own per agent and per workspace,
+  // so each one's first slow request keeps its own line.
   private async logSlowRequest(
     ws: WebSocketLike,
     connection: SessionConnection,
@@ -2499,9 +2532,10 @@ export class VoiceAssistantWebSocketServer {
     durationMs: number,
   ): Promise<void> {
     const inflightRequests = connection.session.getRuntimeMetrics().inflightRequests;
-    const description: SessionRequestDescription & SlowRequestAgent = {
+    const description: SessionRequestDescription & SlowRequestAgent & SlowRequestWorkspace = {
       ...describeSessionRequest(request),
       ...(await describeSlowRequestAgent(request, this.knownAgents)),
+      ...(await describeSlowRequestWorkspace(request, this.knownWorkspaces)),
     };
     const kind = { ...description, clientId: connection.clientId };
     const kindKey = JSON.stringify([
@@ -2511,6 +2545,8 @@ export class VoiceAssistantWebSocketServer {
       kind.method,
       kind.agentId,
       kind.provider,
+      kind.workspaceId,
+      kind.projectId,
     ]);
     if (!this.slowRequestDigest.record(kindKey, kind, durationMs)) return;
     this.socketLogger(ws).warn(
@@ -2689,11 +2725,18 @@ export class VoiceAssistantWebSocketServer {
       outboundAgentStreamAgentsTop: runtimeMetrics.outboundAgentStreamAgentsTop,
       outboundBinaryFrameTypesTop: runtimeMetrics.outboundBinaryFrameTypesTop,
       bufferedAmount: runtimeMetrics.bufferedAmount,
-      eventLoopDelay: this.snapshotEventLoopDelay(),
+      // Main-loop stall visibility: terminal frames and agent traffic share one event loop, so
+      // the delay here is the ground truth for "the daemon is busy", and GC pauses say whether
+      // the collector was the one busy.
+      eventLoopDelay: this.eventLoopStalls?.eventLoop.snapshotAndReset() ?? null,
+      gc: this.eventLoopStalls?.gc.snapshotAndReset() ?? null,
       uptimeSeconds: getProcessUptimeSeconds(),
       memory: getProcessMemoryDiagnostics(),
       runtime: sessionMetrics,
       latency: runtimeMetrics.latency,
+      inflightRequestTypesTop: [...this.inflightRequestTypes]
+        .sort((left, right) => right[1] - left[1])
+        .slice(0, 12),
       agents: agentSnapshot,
       git: {
         commands: gitCommandMetrics,

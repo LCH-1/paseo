@@ -9,6 +9,12 @@ import type { DaemonConfigStore } from "./daemon-config-store.js";
 import type { ScheduleService } from "./schedule/service.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
+import type {
+  PersistedProjectRecord,
+  PersistedWorkspaceRecord,
+  ProjectRegistry,
+  WorkspaceRegistry,
+} from "./workspace-registry.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
 import {
@@ -115,7 +121,28 @@ vi.mock("./push/index.js", () => ({
   }),
 }));
 
+// A test that drives the event loop delay and GC pauses itself replaces how they are observed.
+const stallObserversMock = vi.hoisted(() => ({
+  create: null as null | (() => EventLoopStallObservers),
+}));
+
+vi.mock("./websocket/event-loop-stalls.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./websocket/event-loop-stalls.js")>();
+  return {
+    ...actual,
+    startEventLoopStallObservers: () =>
+      stallObserversMock.create?.() ?? actual.startEventLoopStallObservers(),
+  };
+});
+
 import { z } from "zod";
+import { constants as perfConstants } from "node:perf_hooks";
+import {
+  EVENT_LOOP_DELAY_POLL_MS,
+  EventLoopDelayWindow,
+  GcPauseWindow,
+  type EventLoopStallObservers,
+} from "./websocket/event-loop-stalls.js";
 import { VoiceAssistantWebSocketServer } from "./websocket-server";
 import { DAEMON_PERMISSIONS, parseServerInfoStatusPayload } from "./messages.js";
 import type { SpeechReadinessSnapshot } from "./speech/speech-runtime.js";
@@ -242,6 +269,42 @@ interface KnownAgent {
   provider: string;
 }
 
+interface KnownWorkspace {
+  workspaceId: string;
+  projectId: string;
+  cwd: string;
+}
+
+// Only the fields a slow request lookup reads; the rest of a record stays out of the fixture.
+function createRegistries(options: {
+  workspaces: KnownWorkspace[];
+  projectIds: string[];
+  archivedProjectIds?: string[];
+}) {
+  const workspaces = options.workspaces as unknown as PersistedWorkspaceRecord[];
+  const projects = [
+    ...options.projectIds.map((projectId) => ({ projectId, archivedAt: null })),
+    ...(options.archivedProjectIds ?? []).map((projectId) => ({
+      projectId,
+      archivedAt: "2026-01-02T03:04:05.000Z",
+    })),
+  ] as unknown as PersistedProjectRecord[];
+  return {
+    projectRegistry: createStub<ProjectRegistry>({
+      list: vi.fn(async () => projects),
+      get: vi.fn(
+        async (id: string) => projects.find((project) => project.projectId === id) ?? null,
+      ),
+    }),
+    workspaceRegistry: createStub<WorkspaceRegistry>({
+      list: vi.fn(async () => workspaces),
+      get: vi.fn(
+        async (id: string) => workspaces.find((workspace) => workspace.workspaceId === id) ?? null,
+      ),
+    }),
+  };
+}
+
 // Socket identity lives in child-logger bindings, so assertions on it need pino's real output.
 function createCapturingLog(): { log: pino.Logger; lines: CapturedLogLine[]; raw: string[] } {
   const lines: CapturedLogLine[] = [];
@@ -276,6 +339,7 @@ function createServer(options?: {
   startPaused?: boolean;
   auth?: { password: string; localCredential: () => string | null };
   agents?: { live?: KnownAgent[]; stored?: KnownAgent[]; storageFails?: boolean };
+  registries?: ReturnType<typeof createRegistries>;
 }) {
   const speechReadiness = options?.speechReadiness ?? null;
   const daemonConfigStore = {
@@ -338,8 +402,8 @@ function createServer(options?: {
     undefined,
     TEST_DAEMON_VERSION,
     undefined,
-    undefined,
-    undefined,
+    options?.registries?.projectRegistry,
+    options?.registries?.workspaceRegistry,
     createStub<ScheduleService>({}),
     createStub<CheckoutDiffManager>({
       subscribe: vi.fn(),
@@ -1323,6 +1387,132 @@ describe("relay external socket reconnect behavior", () => {
     await server.close();
   });
 
+  // A subagent request names its agent as the parent; the slow line still names that agent.
+  test("names the parent agent and its provider on a slow subagent request", async () => {
+    const { log, lines } = createCapturingLog();
+    const agentId = "ce12f74e-5a0b-4c3d-8e9f-0a1b2c3d4e5f";
+    const server = createServer({ log, agents: { live: [{ id: agentId, provider: "codex" }] } });
+    const socket = new MockSocket();
+    await attachRelayAndHello({ server, socket, clientId: "cid-slow-subagents" });
+
+    await sendSlowRequest({
+      socket,
+      request: {
+        type: "agent.provider_subagents.list.request",
+        requestId: "subagents-1",
+        parentAgentId: agentId,
+      },
+      durationMs: 2_728,
+    });
+
+    expect(linesWithMessage(lines, "ws_slow_request")).toEqual([
+      expect.objectContaining({
+        requestType: "agent.provider_subagents.list.request",
+        agentId,
+        provider: "codex",
+        durationMs: 2_728,
+      }),
+    ]);
+
+    await server.close();
+  });
+
+  test("names the workspace of a slow checkout request by id and never logs its path", async () => {
+    const { log, lines, raw } = createCapturingLog();
+    const registries = createRegistries({
+      workspaces: [
+        { workspaceId: "wks_0011aabb", projectId: "prj_0099ccdd", cwd: "/home/someone/payroll" },
+        { workspaceId: "wks_0022eeff", projectId: "prj_0099ccdd", cwd: "/home/someone/other" },
+      ],
+      projectIds: ["prj_0099ccdd"],
+    });
+    const server = createServer({ log, registries });
+    const socket = new MockSocket();
+    await attachRelayAndHello({ server, socket, clientId: "cid-slow-checkout" });
+
+    for (const [index, cwd] of ["/home/someone/payroll", "/home/someone/unregistered"].entries()) {
+      await sendSlowRequest({
+        socket,
+        request: { type: "checkout_status_request", requestId: `status-${index}`, cwd },
+        durationMs: 1_200 + index,
+      });
+    }
+
+    const slow = linesWithMessage(lines, "ws_slow_request");
+    expect(slow).toEqual([
+      expect.objectContaining({
+        requestType: "checkout_status_request",
+        workspaceId: "wks_0011aabb",
+        projectId: "prj_0099ccdd",
+        durationMs: 1_200,
+      }),
+      expect.objectContaining({ requestType: "checkout_status_request", durationMs: 1_201 }),
+    ]);
+    expect(slow[1]).not.toHaveProperty("workspaceId");
+    expect(slow[1]).not.toHaveProperty("projectId");
+    expect(raw.join("")).not.toContain("/home/someone");
+
+    await server.close();
+  });
+
+  test("keeps the first slow request of each workspace on a line of its own", async () => {
+    const { log, lines } = createCapturingLog();
+    const registries = createRegistries({
+      workspaces: [
+        { workspaceId: "wks_first", projectId: "prj_shared", cwd: "/tmp/first" },
+        { workspaceId: "wks_second", projectId: "prj_shared", cwd: "/tmp/second" },
+      ],
+      projectIds: ["prj_shared"],
+    });
+    const server = createServer({ log, registries });
+    const socket = new MockSocket();
+    await attachRelayAndHello({ server, socket, clientId: "cid-slow-workspaces" });
+
+    for (const cwd of ["/tmp/first", "/tmp/second"]) {
+      await sendSlowRequest({
+        socket,
+        request: { type: "checkout_status_request", requestId: `status-${cwd}`, cwd },
+        durationMs: 900,
+      });
+    }
+
+    expect(linesWithMessage(lines, "ws_slow_request")).toEqual([
+      expect.objectContaining({ workspaceId: "wks_first" }),
+      expect.objectContaining({ workspaceId: "wks_second" }),
+    ]);
+
+    await server.close();
+  });
+
+  test("counts the projects a slow project list read", async () => {
+    const { log, lines } = createCapturingLog();
+    // An archived project is not listed, so it is not counted either.
+    const registries = createRegistries({
+      workspaces: [],
+      projectIds: ["prj_a", "prj_b", "prj_c"],
+      archivedProjectIds: ["prj_archived"],
+    });
+    const server = createServer({ log, registries });
+    const socket = new MockSocket();
+    await attachRelayAndHello({ server, socket, clientId: "cid-slow-project-list" });
+
+    await sendSlowRequest({
+      socket,
+      request: { type: "project.list.request", requestId: "projects-1" },
+      durationMs: 1_471,
+    });
+
+    expect(linesWithMessage(lines, "ws_slow_request")).toEqual([
+      expect.objectContaining({
+        requestType: "project.list.request",
+        projectCount: 3,
+        durationMs: 1_471,
+      }),
+    ]);
+
+    await server.close();
+  });
+
   test("announces a socket that joins a live session with its first request", async () => {
     const { log, lines } = createCapturingLog();
     const server = createServer({ log });
@@ -1492,7 +1682,7 @@ describe("relay external socket reconnect behavior", () => {
     await server.close();
   });
 
-  test("logs each window's measurements every 30 seconds and standing state every 5 minutes", async () => {
+  test("logs each window's measurements every 30 seconds and standing state every 30 minutes", async () => {
     const { log, lines } = createCapturingLog();
     const server = createServer({ log });
     const socket = new MockSocket();
@@ -1509,25 +1699,26 @@ describe("relay external socket reconnect behavior", () => {
       await vi.advanceTimersByTimeAsync(30_000);
     };
 
-    for (let window = 0; window < 11; window += 1) await streamOneWindow();
+    for (let window = 0; window < 61; window += 1) await streamOneWindow();
 
     const logged = linesWithMessage(lines, "ws_runtime_metrics");
-    expect(logged).toHaveLength(11);
+    expect(logged).toHaveLength(61);
     expect(logged.map((line) => line.elided)).toEqual([
       "zeros",
-      ...Array.from({ length: 9 }, () => "zeros+gauges"),
+      ...Array.from({ length: 59 }, () => "zeros+gauges"),
       "zeros",
     ]);
     expect(logged[0]).toHaveProperty("runtime");
     expect(logged[0]).toHaveProperty("sessions.activeConnections", 1);
-    expect(logged[10]).toHaveProperty("sessions.activeConnections", 1);
-    for (const line of logged.slice(1, 10)) {
+    expect(logged[60]).toHaveProperty("sessions.activeConnections", 1);
+    for (const line of logged.slice(1, 60)) {
       expect(line).toMatchObject({
         windowMs: 30_000,
         outboundAgentStreamTypesTop: [["turn_completed", 1]],
-        git: { commands: expect.any(Object) },
       });
       expect(line).toHaveProperty("eventLoopDelay");
+      // The Git limits are settings; they ride with the standing state.
+      expect(line).not.toHaveProperty("git.commands.concurrencyLimit");
       expect(line).not.toHaveProperty("runtime");
       expect(line).not.toHaveProperty("sessions");
       expect(line).not.toHaveProperty("counters");
@@ -1539,6 +1730,116 @@ describe("relay external socket reconnect behavior", () => {
     };
     expect(getMetrics().counters).toMatchObject({ validationFailed: 0, helloNew: 0 });
     expect(getMetrics().git.workspaceService).toEqual(expect.any(Object));
+
+    await server.close();
+  });
+
+  // Idle, every merged line spans ten windows; it must not carry the same standing state each time.
+  test("logs standing state on a quiet five-minute line only every 30 minutes", async () => {
+    const { log, lines } = createCapturingLog();
+    const server = createServer({ log });
+    const socket = new MockSocket();
+    await attachRelayAndHello({ server, socket, clientId: "cid-runtime-metrics-quiet-gauges" });
+
+    await vi.advanceTimersByTimeAsync(30_000 + 6 * 300_000);
+
+    const logged = linesWithMessage(lines, "ws_runtime_metrics");
+    expect(logged.map((line) => [line.windowMs, line.elided])).toEqual([
+      [30_000, "zeros"],
+      ...Array.from({ length: 5 }, () => [300_000, "zeros+gauges"]),
+      [300_000, "zeros"],
+    ]);
+
+    await server.close();
+  });
+
+  test("names when a merged window's longest delay and GC pause happened", async () => {
+    const histogram = {
+      max: 0,
+      percentile(percentile: number) {
+        return percentile >= 99 ? this.max : 11e6;
+      },
+      reset() {
+        this.max = 0;
+      },
+    };
+    const gc = new GcPauseWindow();
+    stallObserversMock.create = () => {
+      const eventLoop = new EventLoopDelayWindow(histogram);
+      const poll = setInterval(() => eventLoop.poll(), EVENT_LOOP_DELAY_POLL_MS);
+      return { eventLoop, gc, stop: () => clearInterval(poll) };
+    };
+    try {
+      const { log, lines } = createCapturingLog();
+      const server = createServer({ log });
+      const socket = new MockSocket();
+      await attachRelayAndHello({ server, socket, clientId: "cid-runtime-metrics-stalls" });
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      // Two minutes into a quiet window, a full collection holds the main thread for 98ms.
+      await vi.advanceTimersByTimeAsync(120_000 + 2_000);
+      const stalledAt = Date.now();
+      gc.record({
+        kind: perfConstants.NODE_PERFORMANCE_GC_MAJOR,
+        durationMs: 98.74,
+        at: stalledAt - 98,
+      });
+      histogram.max = 104.2e6;
+      await vi.advanceTimersByTimeAsync(300_000 - 122_000);
+
+      const merged = linesWithMessage(lines, "ws_runtime_metrics")[1];
+      expect(merged).toMatchObject({
+        windowMs: 300_000,
+        eventLoopDelay: { maxMs: 104.2 },
+        gc: { major: 1, majorMaxMs: 98.7, maxMs: 98.7, maxAt: stalledAt - 98 },
+      });
+      // The delay is dated by the first poll after it, not by the line five minutes later.
+      const { maxAt } = merged!.eventLoopDelay as { maxAt: number };
+      expect(maxAt).toBeGreaterThan(stalledAt);
+      expect(maxAt).toBeLessThanOrEqual(stalledAt + EVENT_LOOP_DELAY_POLL_MS);
+
+      await server.close();
+    } finally {
+      stallObserversMock.create = null;
+    }
+  });
+
+  test("counts failed and running requests by type, not their arrivals", async () => {
+    const { log, lines } = createCapturingLog();
+    const server = createServer({ log });
+    const socket = new MockSocket();
+    await attachRelayAndHello({ server, socket, clientId: "cid-runtime-metrics-requests" });
+    const session = sessionMock.instances[0];
+
+    session.handleMessage.mockImplementationOnce(async () => {
+      throw new Error("provider exploded");
+    });
+    socket.emit(
+      "message",
+      JSON.stringify({ type: "session", message: providerDiagnosticRequest() }),
+    );
+    const held = holdNextSessionMessage(session);
+    socket.emit(
+      "message",
+      JSON.stringify({ type: "session", message: refreshAgentRequest("agent-stuck") }),
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    const [line] = linesWithMessage(lines, "ws_runtime_metrics");
+    expect(line).toMatchObject({
+      latency: [expect.objectContaining({ type: "provider_diagnostic_request", count: 1 })],
+      inflightRequestTypesTop: [["refresh_agent_request", 1]],
+    });
+    expect(line).not.toHaveProperty("inboundSessionRequestTypesTop");
+    expect((line!.latency as Array<Record<string, unknown>>)[0]).not.toHaveProperty("minMs");
+
+    held.finish();
+    await vi.advanceTimersByTimeAsync(300_000);
+    const [, next] = linesWithMessage(lines, "ws_runtime_metrics");
+    expect(next).toMatchObject({
+      latency: [expect.objectContaining({ type: "refresh_agent_request", count: 1 })],
+    });
+    expect(next).not.toHaveProperty("inflightRequestTypesTop");
 
     await server.close();
   });

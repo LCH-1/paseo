@@ -62,7 +62,7 @@ function buildSample(root: Record<string, unknown>, observer: Record<string, unk
 }
 
 // A ws_runtime_metrics line leaves zero values out, and carries the state gauges (memory,
-// git.workspaceService with the observer) only every five minutes and in notable windows; see
+// git.workspaceService with the observer) only every 30 minutes and in notable windows; see
 // compactRuntimeMetricsForLog. So every metrics line is a sample: each has its uptime and its own
 // event loop delay, and a value it leaves out reads as 0, which never raises a peak. The observer
 // columns other than the cumulative counts are therefore peaks over the gauge lines only.
