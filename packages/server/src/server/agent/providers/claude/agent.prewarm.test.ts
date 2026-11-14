@@ -526,31 +526,61 @@ describe("Claude runtime prewarm", () => {
     ],
     ["the command list", "supportedCommands", (session) => session.listCommands?.()],
   ])(
-    "a release while %s waits for Claude's answer leaves the process to it instead of failing the request",
+    "a release while %s waits for Claude's answer lets the request finish, then stops the unused process",
     async (_name, request, ask) => {
       const { queryFactory, launched } = createQueryFactory();
       const session = await createSession(queryFactory, { model: "claude-opus-4-8" });
+      const child = createChildProcessStub();
 
       try {
         await session.prewarmRuntime?.();
+        spawnProcessFor(launched[0]!, child);
         const control = holdControlRequest(launched[0]!, request);
         const asking = ask(session);
         await control.asked;
 
         await expect(session.releasePrewarmedRuntime?.()).resolves.toBe(false);
+        expect(launched[0]!.close).not.toHaveBeenCalled();
 
         control.answer();
         // Answered, not failed by a stopped process.
         await asking;
-        expect(launched[0]!.close).not.toHaveBeenCalled();
+        // Not left running until the agent closes.
+        await vi.waitFor(() => expect(child.killSignals).not.toEqual([]));
+        expect(launched[0]!.close).toHaveBeenCalled();
         await runTurn(session, "summarize the release notes");
-        expect(queryFactory).toHaveBeenCalledTimes(1);
-        expect(launched[0]!.sent).toHaveLength(1);
+        expect(queryFactory).toHaveBeenCalledTimes(2);
+        expect(launched[0]!.sent).toEqual([]);
+        expect(launched[1]!.sent).toHaveLength(1);
       } finally {
         await session.close();
       }
     },
   );
+
+  test("a process whose release waited for a control request is kept when a send uses it meanwhile", async () => {
+    const { queryFactory, launched } = createQueryFactory();
+    const session = await createSession(queryFactory, { model: "claude-opus-4-8" });
+
+    try {
+      await session.prewarmRuntime?.();
+      const commands = holdControlRequest(launched[0]!, "supportedCommands");
+      const listing = session.listCommands?.();
+      await commands.asked;
+      await expect(session.releasePrewarmedRuntime?.()).resolves.toBe(false);
+
+      await runTurn(session, "summarize the release notes");
+      commands.answer();
+      await listing;
+      await tick();
+
+      expect(launched[0]!.close).not.toHaveBeenCalled();
+      expect(queryFactory).toHaveBeenCalledTimes(1);
+      expect(launched[0]!.sent).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  });
 
   test("a thinking change while a control request is in flight replaces the unused prewarmed process once it is answered", async () => {
     const { queryFactory, launched, order } = createQueryFactory();

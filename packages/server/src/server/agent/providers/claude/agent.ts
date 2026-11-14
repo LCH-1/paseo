@@ -2434,6 +2434,8 @@ class ClaudeAgentSession implements AgentSession {
   private prewarmLaunchQuery: Query | null = null;
   /** Control requests in flight to Claude's process, which stopping that process would fail. */
   private readonly queryControls = new Set<Promise<unknown>>();
+  /** An unused prewarmed query a release left to the control requests in flight. */
+  private releaseAfterControls: Query | null = null;
   private queryRestartNeeded = false;
   private pendingInterruptTurnId: string | null = null;
   /**
@@ -3616,8 +3618,9 @@ class ClaudeAgentSession implements AgentSession {
    * Stops the process prewarmRuntime() started, unless a turn has used it since. A launch in
    * progress is waited for first: it may be the one that replaces the unused process for a
    * changed setting, and that one is the prewarm's to stop as well. A control request in flight
-   * keeps the process: stopping it would fail that request, and waiting for an answer Claude may
-   * never give would hold whoever asked for the release.
+   * keeps the process until it is answered, and the process stops then unless a turn used it:
+   * stopping it now would fail that request, and waiting here for an answer Claude may never give
+   * would hold whoever asked for the release.
    */
   async releasePrewarmedRuntime(): Promise<boolean> {
     for (;;) {
@@ -3626,18 +3629,40 @@ class ClaudeAgentSession implements AgentSession {
       await pending.catch(() => undefined);
     }
     const query = this.prewarmedQuery;
-    if (
-      !query ||
-      this.closed ||
-      this.query !== query ||
-      this.queryControls.size > 0 ||
-      this.queryPumpPromise ||
-      this.activeForegroundTurnId ||
-      this.autonomousTurn
-    ) {
+    if (!query || !this.isUnusedPrewarmedQuery(query)) return false;
+    if (this.queryControls.size > 0) {
+      this.releaseAfterControls = query;
       return false;
     }
     await this.retireQuery();
+    return true;
+  }
+
+  /** Whether `query` is the current process and nothing has used it or works with it now. */
+  private isUnusedPrewarmedQuery(query: Query): boolean {
+    return (
+      query === this.prewarmedQuery &&
+      query === this.query &&
+      !this.closed &&
+      !this.queryPumpPromise &&
+      !this.activeForegroundTurnId &&
+      !this.autonomousTurn
+    );
+  }
+
+  /**
+   * Stops the unused prewarmed process a release left to the control requests in flight, once
+   * they are answered. Returns whether it started to.
+   */
+  private releaseAfterControlsAnswered(): boolean {
+    const query = this.releaseAfterControls;
+    if (!query || this.queryControls.size > 0) return false;
+    this.releaseAfterControls = null;
+    if (!this.isUnusedPrewarmedQuery(query) || this.queryLaunch || this.queryRetire) return false;
+    this.logger.info("Stopping unused prewarmed Claude process after its control requests");
+    void this.retireQuery().catch((error: unknown) => {
+      this.logger.warn({ err: error }, "Failed to stop unused prewarmed Claude process");
+    });
     return true;
   }
 
@@ -3676,7 +3701,8 @@ class ClaudeAgentSession implements AgentSession {
 
   /**
    * Runs `control`, which asks Claude's process for something. Meanwhile an unused prewarmed
-   * process is neither released nor replaced, which would fail what it asked.
+   * process is neither released nor replaced, which would fail what it asked: either happens once
+   * it is answered.
    */
   private async withQueryControl<T>(control: () => Promise<T>): Promise<T> {
     const running = control();
@@ -3685,7 +3711,7 @@ class ClaudeAgentSession implements AgentSession {
       return await running;
     } finally {
       this.queryControls.delete(running);
-      this.replaceStalePrewarmedQuery();
+      if (!this.releaseAfterControlsAnswered()) this.replaceStalePrewarmedQuery();
     }
   }
 
