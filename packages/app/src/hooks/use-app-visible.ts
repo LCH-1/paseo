@@ -34,9 +34,14 @@ if (isWeb && typeof document !== "undefined") {
   window.addEventListener("blur", notify);
 }
 
-function subscribeToVisibility(listener: () => void): () => void {
+/** The app-visibility store for code outside React; `useAppVisible` reads the same snapshot. */
+export function subscribeToAppVisibility(listener: () => void): () => void {
   visibilityListeners.add(listener);
   return () => visibilityListeners.delete(listener);
+}
+
+export function getAppVisibleSnapshot(): boolean {
+  return visible;
 }
 
 function subscribeToActiveVisibility(listener: () => void): () => void {
@@ -44,16 +49,16 @@ function subscribeToActiveVisibility(listener: () => void): () => void {
   return () => activeVisibilityListeners.delete(listener);
 }
 
-function getVisibilitySnapshot(): boolean {
-  return visible;
-}
-
 function getActiveVisibilitySnapshot(): boolean {
   return activelyVisible;
 }
 
 export function useAppVisible(): boolean {
-  return useSyncExternalStore(subscribeToVisibility, getVisibilitySnapshot, getVisibilitySnapshot);
+  return useSyncExternalStore(
+    subscribeToAppVisibility,
+    getAppVisibleSnapshot,
+    getAppVisibleSnapshot,
+  );
 }
 
 export function useAppActivelyVisible(): boolean {

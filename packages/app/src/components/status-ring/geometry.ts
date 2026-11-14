@@ -27,14 +27,24 @@ export const STATUS_RING_TRACK_OPACITY = 0.3;
 export const STATUS_RING_HEAD_OPACITY = 0.9;
 
 // One period for every ring in the app. Each platform owns one mount-independent timeline: web
-// animations share an absolute document-timeline start, while native publishes this wall-clock
-// phase from one UI-thread clock. A row that appears mid-flight therefore lands in step with the
-// rings already turning.
+// steps every ring from one wall-clock ticker, while native publishes this wall-clock phase from
+// one UI-thread clock. A row that appears mid-flight therefore lands in step with the rings
+// already turning.
 export const STATUS_RING_PERIOD_MS = 900;
 
 export function getStatusRingRotation(nowMs: number): number {
   "worklet";
   return ((nowMs % STATUS_RING_PERIOD_MS) / STATUS_RING_PERIOD_MS) * 360;
+}
+
+// Web turns the ring in steps instead of every display frame, one step per running-indicator
+// tick (75ms): 12 positions 30° apart per turn, the same period and direction.
+export const STATUS_RING_WEB_STEPS = 12;
+
+export function getStatusRingStepRotation(nowMs: number): number {
+  const stepMs = STATUS_RING_PERIOD_MS / STATUS_RING_WEB_STEPS;
+  const step = Math.floor((nowMs % STATUS_RING_PERIOD_MS) / stepMs);
+  return step * (360 / STATUS_RING_WEB_STEPS);
 }
 
 /**
