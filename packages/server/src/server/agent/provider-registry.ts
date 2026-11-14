@@ -471,6 +471,8 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     interrupt: () => inner.interrupt(),
     close: () => inner.close(),
     releaseIdleRuntime: inner.releaseIdleRuntime?.bind(inner),
+    prewarmRuntime: inner.prewarmRuntime?.bind(inner),
+    releasePrewarmedRuntime: inner.releasePrewarmedRuntime?.bind(inner),
     listCommands: inner.listCommands?.bind(inner),
     setModel: inner.setModel?.bind(inner),
     setThinkingOption: inner.setThinkingOption?.bind(inner),
@@ -502,6 +504,7 @@ function wrapClientProvider(
     get capabilities() {
       return inner.capabilities;
     },
+    prewarmsRuntime: inner.prewarmsRuntime,
     shutdown: inner.shutdown?.bind(inner),
     createSession: async (config, launchContext, options) =>
       wrapSessionProvider(

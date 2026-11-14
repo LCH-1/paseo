@@ -92,6 +92,7 @@ vi.mock("./providers/claude/agent.js", async () => {
         supportsToolInvocations: true,
       };
       readonly provider = "claude";
+      readonly prewarmsRuntime = true;
       readonly runtimeSettings?: unknown;
 
       constructor(options: { runtimeSettings?: unknown }) {
@@ -648,6 +649,20 @@ test.each(["claude", "zai"])(
     ).toEqual({ thinkingOptionId: "off on claude-fable-5-2" });
   },
 );
+
+test("Claude clients and those of providers extending it still prewarm once wrapped; Codex ones do not", () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      zai: { extends: "claude", label: "ZAI" },
+      "my-codex": { extends: "codex", label: "My Codex" },
+    },
+  });
+
+  expect(registry.claude.createClient(logger).prewarmsRuntime).toBe(true);
+  expect(registry.zai.createClient(logger).prewarmsRuntime).toBe(true);
+  expect(registry.codex.createClient(logger).prewarmsRuntime).toBeFalsy();
+  expect(registry["my-codex"].createClient(logger).prewarmsRuntime).toBeFalsy();
+});
 
 test("new provider extending codex archives and unarchives its native sessions", async () => {
   const registry = buildProviderRegistry(logger, {

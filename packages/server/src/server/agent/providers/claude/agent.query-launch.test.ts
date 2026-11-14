@@ -38,8 +38,14 @@ function launchLines(lines: CapturedLine[]): CapturedLine[] {
   return lines.filter((line) => line.msg === "Claude query launch");
 }
 
+function firstOutputLines(lines: CapturedLine[]): CapturedLine[] {
+  return lines.filter((line) => line.msg === "Claude first output");
+}
+
 interface QueryMockOptions {
   onReturn?: () => void;
+  /** Runs before Claude's first message is read, as Claude starting up holds it back. */
+  onFirstMessage?: () => void;
   /** Runs inside applyFlagSettings; whatever it throws is what the process answers. */
   onFlagSettings?: () => void;
 }
@@ -65,6 +71,7 @@ function createQueryMock(options: QueryMockOptions = {}): Query {
   let index = 0;
   return {
     next: vi.fn(async () => {
+      if (index === 0) options.onFirstMessage?.();
       if (index < events.length) return { done: false, value: events[index++] };
       return new Promise<never>(() => undefined);
     }),
@@ -107,6 +114,10 @@ const SPAWN_OPTIONS: ClaudeSpawnOptions = {
 };
 
 const PROMPT = "rewrite the payroll export";
+
+// A launch asks Claude for fast mode separately only when a settings file passed through extraArgs
+// may replace its inline settings. The tests below time that request.
+const SETTINGS_FILE_OPTIONS = { extraArgs: { settings: "/etc/claude/team-settings.json" } };
 
 describe("Claude query launch timing", () => {
   afterEach(() => {
@@ -236,6 +247,7 @@ describe("Claude query launch timing", () => {
       provider: "claude",
       cwd: process.cwd(),
       model: "claude-opus-5-5",
+      providerOptions: SETTINGS_FILE_OPTIONS,
     });
 
     try {
@@ -254,6 +266,82 @@ describe("Claude query launch timing", () => {
       expect(launchLines(lines)[0]).not.toHaveProperty("returnMs");
     } finally {
       await session.close();
+    }
+  });
+
+  // A launch nobody waited on is told apart from one a send waited on.
+  test("marks a slow launch started ahead of a send as a prewarm", async () => {
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const { logger, lines } = createCapturingLogger();
+    const queryFactory = vi.fn(() =>
+      createQueryMock({
+        onFlagSettings: () => {
+          clock += 900;
+        },
+      }),
+    );
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      model: "claude-opus-5-5",
+      providerOptions: SETTINGS_FILE_OPTIONS,
+    });
+
+    try {
+      await session.prewarmRuntime?.();
+      await session.run(PROMPT);
+
+      expect(launchLines(lines)).toEqual([
+        expect.objectContaining({
+          restart: false,
+          prewarm: true,
+          ok: true,
+          flagSettingsMs: 900,
+          totalMs: 900,
+        }),
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("logs how long the first send to a process waited for its first message, when slow or prewarmed", async () => {
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const { logger, lines } = createCapturingLogger();
+    const queryFactory = vi.fn(() => createQueryMock({ onFirstMessage: () => (clock += 1_800) }));
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const cold = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    const prewarmed = await client.createSession({ provider: "claude", cwd: process.cwd() });
+
+    try {
+      // The start-up a send sits through no longer shows in the launch line.
+      await cold.run(PROMPT);
+      expect(launchLines(lines)).toEqual([]);
+      expect(firstOutputLines(lines)).toEqual([
+        expect.objectContaining({ waitedMs: 1_800, prewarmed: false }),
+      ]);
+
+      // A prewarmed process has started by the time the send comes.
+      queryFactory.mockImplementationOnce(() => createQueryMock());
+      await prewarmed.prewarmRuntime?.();
+      clock += 5_000;
+      await prewarmed.run(PROMPT);
+      expect(firstOutputLines(lines)).toEqual([
+        expect.objectContaining({ waitedMs: 1_800, prewarmed: false }),
+        expect.objectContaining({ waitedMs: 0, prewarmed: true }),
+      ]);
+    } finally {
+      await cold.close();
+      await prewarmed.close();
     }
   });
 
@@ -277,6 +365,7 @@ describe("Claude query launch timing", () => {
       provider: "claude",
       cwd: process.cwd(),
       model: "claude-opus-5-5",
+      providerOptions: SETTINGS_FILE_OPTIONS,
     });
 
     try {

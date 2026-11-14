@@ -40,6 +40,7 @@ const DEFAULT_RELAY_ENDPOINT = "relay.paseo.sh:443";
 const DEFAULT_APP_BASE_URL = "https://app.paseo.sh";
 const DEFAULT_TRUSTED_PROXIES = ["loopback"];
 const DEFAULT_AGENT_IDLE_RUNTIME_RELEASE_MS = 30 * 60_000;
+const DEFAULT_AGENT_PREWARM_RUNTIME_MS = 10 * 60_000;
 
 interface ResolveBundledWebUiDistDirInput {
   moduleUrl?: string | URL;
@@ -559,6 +560,16 @@ interface ResolveConfigFromPersistedOptions {
   relayEnabledFallback?: boolean;
 }
 
+function resolveAgentRuntimeTiming(
+  persisted: PersistedConfig,
+): Pick<PaseoDaemonConfig, "agentIdleRuntimeReleaseMs" | "agentPrewarmRuntimeMs"> {
+  return {
+    agentIdleRuntimeReleaseMs:
+      persisted.agents?.idleRuntimeReleaseMs ?? DEFAULT_AGENT_IDLE_RUNTIME_RELEASE_MS,
+    agentPrewarmRuntimeMs: persisted.agents?.prewarmRuntimeMs ?? DEFAULT_AGENT_PREWARM_RUNTIME_MS,
+  };
+}
+
 export function resolveConfigFromPersisted(
   paseoHome: string,
   persisted: PersistedConfig,
@@ -651,8 +662,7 @@ export function resolveConfigFromPersisted(
     voiceLlmModel: voiceLlm.model,
     agentProviderSettings: extractAgentProviderSettings(providerOverrides),
     providerCatalogRefreshTimeoutMs: persisted.agents?.catalogRefreshTimeoutMs,
-    agentIdleRuntimeReleaseMs:
-      persisted.agents?.idleRuntimeReleaseMs ?? DEFAULT_AGENT_IDLE_RUNTIME_RELEASE_MS,
+    ...resolveAgentRuntimeTiming(persisted),
     metadataGeneration: persisted.agents?.metadataGeneration,
     providerOverrides,
     log: resolveLogConfigFromEnv(env, persisted),

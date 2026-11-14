@@ -698,6 +698,18 @@ function mergeClaudeSettings(
   return { ...settings, ...updates };
 }
 
+/**
+ * Whether Claude starts with this fast-mode value already in its flag-settings layer. Inline
+ * launch settings load into that layer, the one applyFlagSettings() writes to, so the value needs
+ * no second request. A settings file passed through extraArgs may replace the inline settings, and
+ * a value changed after the options were built is not in them; both still need the request.
+ */
+function launchSettingsCarryFastMode(options: ClaudeOptions, fastMode: boolean): boolean {
+  if (options.extraArgs && Object.hasOwn(options.extraArgs, "settings")) return false;
+  const settings = options.settings;
+  return typeof settings === "object" && settings !== null && settings.fastMode === fastMode;
+}
+
 function isToolResultTextBlock(value: unknown): value is { type: "text"; text: string } {
   return (
     !!value &&
@@ -1608,6 +1620,7 @@ export class ClaudeAgentClient implements AgentClient {
   private readonly discoverModels: typeof discoverClaudeModels;
   readonly provider = "claude" as const;
   readonly capabilities = CLAUDE_CAPABILITIES;
+  readonly prewarmsRuntime: boolean = true;
 
   private readonly defaults?: { agents?: Record<string, AgentDefinition> };
   private readonly logger: Logger;
@@ -2272,7 +2285,10 @@ class ClaudeQueryLaunchTimer {
   private readonly phases: Partial<Record<ClaudeQueryLaunchPhase, number>> = {};
   private ok = false;
 
-  constructor(private readonly restart: boolean) {}
+  constructor(
+    private readonly restart: boolean,
+    private readonly prewarm = false,
+  ) {}
 
   /** Closes the phase that began at the previous lap, or at the start. */
   lap(phase: ClaudeQueryLaunchPhase): void {
@@ -2290,7 +2306,13 @@ class ClaudeQueryLaunchTimer {
     const totalMs = Math.round(performance.now() - this.startedAt);
     if (totalMs <= SLOW_QUERY_LAUNCH_MS && !this.restart) return;
     logger.info(
-      { restart: this.restart, ok: this.ok, ...this.phases, totalMs },
+      {
+        restart: this.restart,
+        ...(this.prewarm ? { prewarm: true } : {}),
+        ok: this.ok,
+        ...this.phases,
+        totalMs,
+      },
       "Claude query launch",
     );
   }
@@ -2311,6 +2333,10 @@ class ClaudeAgentSession implements AgentSession {
   private readonly resolveBinary: () => Promise<string>;
   private query: Query | null = null;
   private readonly exitedQueries = new WeakSet<Query>();
+  /** Queries a turn has been sent to. */
+  private readonly queriesWithTurn = new WeakSet<Query>();
+  /** The first turn sent to a query, until Claude's first message for it; see logFirstOutput. */
+  private firstOutputWait: { query: Query; startedAt: number; prewarmed: boolean } | null = null;
   private readonly harnessEnvironment: Record<string, string>;
   private readonly usageSessionKey = randomUUID();
   private childProcess: ChildProcess | null = null;
@@ -2392,6 +2418,26 @@ class ClaudeAgentSession implements AgentSession {
   private compacting = false;
   private compactionMarkerOpen = false;
   private queryPumpPromise: Promise<void> | null = null;
+  /** The launch in progress, which every caller that needs Claude meanwhile shares. */
+  private queryLaunch: Promise<Query> | null = null;
+  /**
+   * A process being stopped on purpose: an unused prewarmed one, or one a launch replaces. A
+   * launch waits for it, so two processes never resume the same conversation at once, and so
+   * does close(), which cannot reach that process otherwise.
+   */
+  private queryRetire: Promise<void> | null = null;
+  /** The process queryRetire stops, until its tree is gone. */
+  private retiringChildProcess: ChildProcess | null = null;
+  /** A query prewarmRuntime() started that no turn has used yet. */
+  private prewarmedQuery: Query | null = null;
+  /** The query a prewarm launch has started and not yet handed over as prewarmedQuery. */
+  private prewarmLaunchQuery: Query | null = null;
+  /** Control requests in flight to Claude's process, which stopping that process would fail. */
+  private readonly queryControls = new Set<Promise<unknown>>();
+  /** An unused prewarmed query a release left to the control requests in flight. */
+  private releaseAfterControls: Query | null = null;
+  /** The permission mode each query was launched in. */
+  private readonly queryLaunchModes = new WeakMap<Query, PermissionMode>();
   private queryRestartNeeded = false;
   private pendingInterruptTurnId: string | null = null;
   /**
@@ -2545,6 +2591,7 @@ class ClaudeAgentSession implements AgentSession {
     this.activeTurnHasAssistantText = false;
     this.contextUsage.beginTurn();
     this.transitionTurnState("foreground", "foreground turn started");
+    const turnStartedAt = performance.now();
     this.clearRecentStderr();
     if (sdkUserMessageId) this.unstartedMessageUuids.add(sdkUserMessageId);
 
@@ -2594,6 +2641,7 @@ class ClaudeAgentSession implements AgentSession {
       }
       this.activeForegroundQuery = this.query;
       this.activeForegroundInput = this.input;
+      this.watchFirstOutput(turnStartedAt);
       this.startQueryPump();
       this.input.push(sdkMessage);
       setTimeout(() => {
@@ -2756,14 +2804,22 @@ class ClaudeAgentSession implements AgentSession {
     assertClaudeModeCanRun(normalized, this.harnessEnvironment);
     const previousMode = this.currentMode;
     const previousQuery = this.query;
-    const activeQuery = await this.ensureQuery(normalized);
-    try {
-      await activeQuery.setPermissionMode(normalized);
-    } catch (error) {
-      // The query was launched in the rejected mode; relaunch in the current mode next time.
-      if (activeQuery !== previousQuery) this.queryRestartNeeded = true;
-      throw error;
-    }
+    await this.withQueryControl(async () => {
+      const activeQuery = await this.ensureQuery(normalized);
+      try {
+        await activeQuery.setPermissionMode(normalized);
+      } catch (error) {
+        // A query launched for this call runs in the rejected mode; relaunch in the current mode
+        // next time. One that another launch, such as a prewarm, started runs in the current one.
+        if (
+          activeQuery !== previousQuery &&
+          this.queryLaunchModes.get(activeQuery) === normalized
+        ) {
+          this.queryRestartNeeded = true;
+        }
+        throw error;
+      }
+    });
     if (normalized === "plan") {
       if (previousMode !== "plan") {
         this.planResumeMode = previousMode;
@@ -2775,6 +2831,11 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async setModel(modelId: string | null): Promise<void> {
+    // A thinking setting the model resets replaces an unused prewarmed process once this is done.
+    await this.withQueryControl(() => this.changeModel(modelId));
+  }
+
+  private async changeModel(modelId: string | null): Promise<void> {
     const normalizedModelId =
       typeof modelId === "string" && modelId.trim().length > 0 ? modelId.trim() : null;
     const activeQuery = await this.ensureQuery();
@@ -2824,6 +2885,7 @@ class ClaudeAgentSession implements AgentSession {
       throw new Error(`Unknown thinking option: ${normalizedThinkingOptionId}`);
     }
     this.queryRestartNeeded = true;
+    this.replaceStalePrewarmedQuery();
     if (this.activeForegroundTurnId || this.autonomousTurn) {
       return THINKING_APPLIES_NEXT_TURN_NOTICE;
     }
@@ -2841,7 +2903,7 @@ class ClaudeAgentSession implements AgentSession {
       );
     }
 
-    await this.applyFastModeFeature(enabled);
+    await this.withQueryControl(() => this.applyFastModeFeature(enabled));
   }
 
   private async applyFastModeFeature(enabled: boolean, query?: Query): Promise<void> {
@@ -3030,6 +3092,7 @@ class ClaudeAgentSession implements AgentSession {
     );
     this.closed = true;
     this.historyLoad = null;
+    this.prewarmedQuery = null;
     this.rejectAllPendingPermissions(new Error("Claude session closed"));
     if (this.activeForegroundTurnId) {
       this.finishForegroundTurn({
@@ -3071,6 +3134,7 @@ class ClaudeAgentSession implements AgentSession {
       }
       this.childProcess = null;
     }
+    await this.closeRetiringQuery();
     if (this.persistSession === false && this.claudeSessionId) {
       // Claude Code currently ignores --no-session-persistence outside --print mode
       // (see `claude --help`), so the SDK's persistSession=false is silently dropped
@@ -3100,8 +3164,9 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async listCommands(): Promise<AgentSlashCommand[]> {
-    const q = await this.ensureQuery();
-    const commands = await q.supportedCommands();
+    const commands = await this.withQueryControl(async () =>
+      (await this.ensureQuery()).supportedCommands(),
+    );
     const commandMap = new Map<string, AgentSlashCommand>();
     for (const cmd of commands) {
       if (!commandMap.has(cmd.name)) {
@@ -3141,10 +3206,12 @@ class ClaudeAgentSession implements AgentSession {
 
   async revertFiles(input: { messageId: string }): Promise<void> {
     const messageId = await this.resolveClaudeMessageId(input.messageId);
-    await revertClaudeFiles({
-      query: await this.ensureQuery(),
-      messageId,
-    });
+    await this.withQueryControl(async () =>
+      revertClaudeFiles({
+        query: await this.ensureQuery(),
+        messageId,
+      }),
+    );
   }
 
   async revertBoth(input: { messageId: string }): Promise<void> {
@@ -3277,8 +3344,9 @@ class ClaudeAgentSession implements AgentSession {
     deletions?: number;
   }> {
     try {
-      const activeQuery = await this.ensureFreshQuery();
-      return await activeQuery.rewindFiles(messageId, { dryRun: false });
+      return await this.withQueryControl(async () =>
+        (await this.ensureFreshQuery()).rewindFiles(messageId, { dryRun: false }),
+      );
     } catch (error) {
       // The Claude SDK transport can close after a rewind call.
       // If that happens, mark the query stale so a follow-up attempt uses a fresh query.
@@ -3478,65 +3546,265 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private async ensureQuery(launchMode: PermissionMode = this.currentMode): Promise<Query> {
-    // Controls use the running turn's query. Pending launch settings take effect
-    // after that turn finishes, when its active query handle has been cleared.
-    if (this.query && (!this.queryRestartNeeded || this.activeForegroundQuery === this.query)) {
-      return this.query;
+    for (;;) {
+      // One Claude process per session. A caller that arrives while another starts it, or while
+      // an unused prewarmed one stops, waits for that, then looks again: the launch may have
+      // failed, or a setting it already read may have changed meanwhile.
+      const pending: Promise<unknown> | null = this.queryLaunch ?? this.queryRetire;
+      if (pending) {
+        await pending.catch(() => undefined);
+        continue;
+      }
+      // Controls use the running turn's query. Pending launch settings take effect
+      // after that turn finishes, when its active query handle has been cleared.
+      if (this.query && (!this.queryRestartNeeded || this.activeForegroundQuery === this.query)) {
+        return this.query;
+      }
+      return await this.startQueryLaunch(launchMode);
     }
+  }
 
-    const launch = new ClaudeQueryLaunchTimer(this.queryRestartNeeded && this.query !== null);
+  private startQueryLaunch(launchMode: PermissionMode, prewarm = false): Promise<Query> {
+    const launch = this.timeQueryLaunch(launchMode, prewarm).finally(() => {
+      if (this.queryLaunch === launch) this.queryLaunch = null;
+    });
+    this.queryLaunch = launch;
+    return launch;
+  }
+
+  /**
+   * A prewarm launch settles its own outcome before any caller that joined it looks again: on
+   * success the query is marked unused, and on failure the process it left half started is
+   * stopped, so nothing runs until the first send starts Claude afresh.
+   */
+  private async timeQueryLaunch(launchMode: PermissionMode, prewarm: boolean): Promise<Query> {
+    const launch = new ClaudeQueryLaunchTimer(
+      this.queryRestartNeeded && this.query !== null,
+      prewarm,
+    );
+    const previous = this.query;
     try {
-      const query = await this.launchQuery(launchMode, launch);
+      const query = await this.launchQuery(launchMode, launch, prewarm);
       launch.succeeded();
+      if (prewarm) this.prewarmedQuery = query;
       return query;
+    } catch (error) {
+      // Nothing was sent to it, and no caller got it.
+      if (prewarm && this.query && this.query !== previous) await this.retireQuery();
+      throw error;
     } finally {
+      this.prewarmLaunchQuery = null;
       launch.logIfSlowOrRelaunch(this.logger);
     }
+  }
+
+  /**
+   * Starts Claude for a session that has nothing running yet, so its first send does not wait
+   * for the start-up. Resolves true when the process it started is still unused once started.
+   */
+  async prewarmRuntime(): Promise<boolean> {
+    if (
+      this.closed ||
+      this.config.internal === true ||
+      this.query ||
+      this.queryLaunch ||
+      this.queryRetire ||
+      this.activeForegroundTurnId ||
+      this.autonomousTurn ||
+      this.turnState !== "idle"
+    ) {
+      return false;
+    }
+    const query = await this.startQueryLaunch(this.currentMode, true);
+    const unused = this.prewarmedQuery === query;
+    // A setting changed while Claude started, after the launch had read it.
+    this.replaceStalePrewarmedQuery();
+    return unused;
+  }
+
+  /**
+   * Stops the process prewarmRuntime() started, unless a turn has used it since. A launch in
+   * progress is waited for first: it may be the one that replaces the unused process for a
+   * changed setting, and that one is the prewarm's to stop as well. A control request in flight
+   * keeps the process until it is answered, and the process stops then unless a turn used it:
+   * stopping it now would fail that request, and waiting here for an answer Claude may never give
+   * would hold whoever asked for the release.
+   */
+  async releasePrewarmedRuntime(): Promise<boolean> {
+    for (;;) {
+      const pending: Promise<unknown> | null = this.queryLaunch ?? this.queryRetire;
+      if (!pending) break;
+      await pending.catch(() => undefined);
+    }
+    const query = this.prewarmedQuery;
+    if (!query || !this.isUnusedPrewarmedQuery(query)) return false;
+    if (this.queryControls.size > 0) {
+      this.releaseAfterControls = query;
+      return false;
+    }
+    await this.retireQuery();
+    return true;
+  }
+
+  /** Whether `query` is the current process and nothing has used it or works with it now. */
+  private isUnusedPrewarmedQuery(query: Query): boolean {
+    return (
+      query === this.prewarmedQuery &&
+      query === this.query &&
+      !this.closed &&
+      !this.queryPumpPromise &&
+      !this.activeForegroundTurnId &&
+      !this.autonomousTurn
+    );
+  }
+
+  /**
+   * Stops the unused prewarmed process a release left to the control requests in flight, once
+   * they are answered. Returns whether it started to.
+   */
+  private releaseAfterControlsAnswered(): boolean {
+    const query = this.releaseAfterControls;
+    if (!query || this.queryControls.size > 0) return false;
+    this.releaseAfterControls = null;
+    if (!this.isUnusedPrewarmedQuery(query) || this.queryLaunch || this.queryRetire) return false;
+    this.logger.info("Stopping unused prewarmed Claude process after its control requests");
+    void this.retireQuery().catch((error: unknown) => {
+      this.logger.warn({ err: error }, "Failed to stop unused prewarmed Claude process");
+    });
+    return true;
+  }
+
+  /**
+   * A launch setting changed while the process prewarmRuntime() started is still unused. Start
+   * Claude again with it now, in the background: left to the first send, that send would wait
+   * for the old process to exit and then for the new one to start, longer than a cold start.
+   * A control request in flight is let finish first, which tries again.
+   */
+  private replaceStalePrewarmedQuery(): void {
+    const query = this.prewarmedQuery;
+    if (
+      !query ||
+      !this.queryRestartNeeded ||
+      this.closed ||
+      this.query !== query ||
+      this.queryLaunch ||
+      this.queryRetire ||
+      this.queryControls.size > 0 ||
+      this.queryPumpPromise ||
+      this.activeForegroundTurnId ||
+      this.autonomousTurn
+    ) {
+      return;
+    }
+    void this.startQueryLaunch(this.currentMode, true).then(
+      // The setting may have changed again while Claude started.
+      () => this.replaceStalePrewarmedQuery(),
+      (error: unknown) => {
+        // The first send starts Claude itself.
+        if (this.closed) return;
+        this.logger.warn({ err: error }, "Failed to start Claude again for a changed setting");
+      },
+    );
+  }
+
+  /**
+   * Runs `control`, which asks Claude's process for something. Meanwhile an unused prewarmed
+   * process is neither released nor replaced, which would fail what it asked: either happens once
+   * it is answered.
+   */
+  private async withQueryControl<T>(control: () => Promise<T>): Promise<T> {
+    const running = control();
+    this.queryControls.add(running);
+    try {
+      return await running;
+    } finally {
+      this.queryControls.delete(running);
+      if (!this.releaseAfterControlsAnswered()) this.replaceStalePrewarmedQuery();
+    }
+  }
+
+  /**
+   * Ends the current query's process on purpose, so its exit is not reported as a crash. The
+   * retire is registered as queryRetire whoever asked for it.
+   */
+  private retireQuery(launch?: ClaudeQueryLaunchTimer): Promise<void> {
+    const retire = this.stopCurrentQuery(launch).finally(() => {
+      if (this.queryRetire === retire) this.queryRetire = null;
+    });
+    this.queryRetire = retire;
+    return retire;
+  }
+
+  private async stopCurrentQuery(launch?: ClaudeQueryLaunchTimer): Promise<void> {
+    const oldQuery = this.query;
+    const oldInput = this.input;
+    // Null out query/input BEFORE awaiting the old iterator's return so the
+    // old pump sees this.query !== activeQuery and skips failActiveTurns.
+    this.query = null;
+    this.input = null;
+    this.queryPumpPromise = null;
+    this.queryRestartNeeded = false;
+    if (this.prewarmedQuery === oldQuery) this.prewarmedQuery = null;
+    // Ending the input retires the process on purpose. Detach first so its
+    // exit is not reported as a crash.
+    const retiredChild = this.childProcess;
+    this.childProcess = null;
+    this.retiringChildProcess = retiredChild;
+    if (retiredChild) this.failRunningRuntimeTasks();
+    oldInput?.end();
+    oldQuery?.close?.();
+    launch?.lap("endInputMs");
+    // Once its child exited, a pending SDK next()/return() cannot release a live writer.
+    if (oldQuery && !this.exitedQueries.has(oldQuery)) {
+      try {
+        await oldQuery.return?.();
+      } catch {
+        /* ignore */
+      }
+    }
+    launch?.lap("returnMs");
+    // Tree-kill the old process tree now that the SDK has cleaned up.
+    // If we skip this, MCP children of the previous claude process can
+    // survive as orphans when the session spawns a replacement query.
+    if (retiredChild) {
+      await terminateWithTreeKill(retiredChild, {
+        gracefulTimeoutMs: 2_000,
+        forceTimeoutMs: 2_000,
+      }).catch(() => {
+        /* process may already be dead */
+      });
+    }
+    if (this.retiringChildProcess === retiredChild) this.retiringChildProcess = null;
+    launch?.lap("treeKillMs");
+  }
+
+  /**
+   * close() reaches neither the query nor the process being retired: both were detached when
+   * the retire began. Its retire gets as long as close gives a running query's return, then its
+   * tree is killed here, since the daemon may exit as soon as close returns.
+   */
+  private async closeRetiringQuery(): Promise<void> {
+    const retire = this.queryRetire;
+    if (!retire) return;
+    await this.awaitWithTimeout(retire, "close retiring query");
+    const child = this.retiringChildProcess;
+    if (!child) return;
+    await terminateWithTreeKill(child, {
+      gracefulTimeoutMs: 2_000,
+      forceTimeoutMs: 2_000,
+    }).catch(() => {
+      /* process may already be dead */
+    });
   }
 
   /** Retires the previous query when its launch settings changed, then starts a new one. */
   private async launchQuery(
     launchMode: PermissionMode,
     launch: ClaudeQueryLaunchTimer,
+    prewarm = false,
   ): Promise<Query> {
     if (this.queryRestartNeeded && this.query) {
-      const oldQuery = this.query;
-      const oldInput = this.input;
-      // Null out query/input BEFORE awaiting the old iterator's return so the
-      // old pump sees this.query !== activeQuery and skips failActiveTurns.
-      this.query = null;
-      this.input = null;
-      this.queryPumpPromise = null;
-      this.queryRestartNeeded = false;
-      // Ending the input retires the process on purpose. Detach first so its
-      // exit is not reported as a crash.
-      const retiredChild = this.childProcess;
-      this.childProcess = null;
-      if (retiredChild) this.failRunningRuntimeTasks();
-      oldInput?.end();
-      oldQuery.close?.();
-      launch.lap("endInputMs");
-      // Once its child exited, a pending SDK next()/return() cannot release a live writer.
-      if (!this.exitedQueries.has(oldQuery)) {
-        try {
-          await oldQuery.return?.();
-        } catch {
-          /* ignore */
-        }
-      }
-      launch.lap("returnMs");
-      // Tree-kill the old process tree now that the SDK has cleaned up.
-      // If we skip this, MCP children of the previous claude process can
-      // survive as orphans when the session spawns a replacement query.
-      if (retiredChild) {
-        await terminateWithTreeKill(retiredChild, {
-          gracefulTimeoutMs: 2_000,
-          forceTimeoutMs: 2_000,
-        }).catch(() => {
-          /* process may already be dead */
-        });
-      }
-      launch.lap("treeKillMs");
+      await this.retireQuery(launch);
     }
 
     // Preserve claudeSessionId across query recreation so buildOptions() passes
@@ -3544,13 +3812,18 @@ class ClaudeAgentSession implements AgentSession {
     this.persistence = null;
 
     const input = createAsyncMessageInput<SDKUserMessage>();
+    // Cleared before the options are read, so a setting changed while they are built marks
+    // this launch stale and the next ensureQuery() starts Claude again.
+    this.queryRestartNeeded = false;
     const options = await this.buildOptions(launchMode);
     launch.lap("buildOptionsMs");
+    if (this.closed) {
+      throw new Error("Claude session is closed");
+    }
     this.logger.debug({ options: summarizeClaudeOptionsForLog(options) }, "claude query");
     this.input = input;
     // A fresh Claude process has no turn of its own in flight.
     this.mainTurnInFlight = false;
-    this.queryRestartNeeded = false;
     this.query = claudeQuery(
       { prompt: input.iterable, options },
       {
@@ -3564,8 +3837,12 @@ class ClaudeAgentSession implements AgentSession {
       },
     );
     launch.lap("startQueryMs");
+    this.queryLaunchModes.set(this.query, launchMode);
+    if (prewarm) this.prewarmLaunchQuery = this.query;
     const fastMode = this.resolveFastModeSetting();
-    if (fastMode !== null) {
+    // Asking a launch that already carries the value only waits for Claude to start: the first
+    // send then holds back its own message for the whole start-up.
+    if (fastMode !== null && !launchSettingsCarryFastMode(options, fastMode)) {
       await this.query.applyFlagSettings({ fastMode });
       launch.lap("flagSettingsMs");
     }
@@ -4120,6 +4397,24 @@ class ClaudeAgentSession implements AgentSession {
       "Claude runtime exited unexpectedly",
     );
     this.failRunningRuntimeTasks();
+    if (
+      exitedQuery &&
+      (exitedQuery === this.prewarmedQuery || exitedQuery === this.prewarmLaunchQuery) &&
+      !this.activeForegroundTurnId &&
+      !this.autonomousTurn
+    ) {
+      // Nothing was sent to a process started ahead of a send, also while its launch still waits
+      // for Claude's answer to the flag settings, which then fails. Its exit stays in the log, and
+      // the first send starts Claude again.
+      this.prewarmedQuery = null;
+      this.query = null;
+      this.input?.end();
+      this.input = null;
+      this.queryPumpPromise = null;
+      this.queryRestartNeeded = false;
+      exitedQuery.close?.();
+      return;
+    }
     if (this.activeForegroundTurnId || this.autonomousTurn) {
       const exitedTurnId = this.activeForegroundTurnId ?? this.autonomousTurn?.id;
       this.queryRestartNeeded = true;
@@ -4162,7 +4457,37 @@ class ClaudeAgentSession implements AgentSession {
     );
   }
 
+  /** Notes the first turn sent to the current query, before startQueryPump marks it used. */
+  private watchFirstOutput(turnStartedAt: number): void {
+    const query = this.query;
+    if (!query || this.queriesWithTurn.has(query)) return;
+    this.queriesWithTurn.add(query);
+    this.firstOutputWait = {
+      query,
+      startedAt: turnStartedAt,
+      prewarmed: this.prewarmedQuery === query,
+    };
+  }
+
+  /**
+   * How long the first send to a Claude process waited for its first message: the start-up it
+   * sat through, or none when the process was prewarmed, plus whatever else holds the first
+   * message back, such as reading the transcript. A launch line no longer shows that start-up
+   * once the flag-settings request is skipped. Logged when slow, and for every prewarmed
+   * process, so the gain shows next to the cold starts.
+   */
+  private logFirstOutput(query: Query): void {
+    const wait = this.firstOutputWait;
+    if (wait?.query !== query) return;
+    this.firstOutputWait = null;
+    const waitedMs = Math.round(performance.now() - wait.startedAt);
+    if (waitedMs <= SLOW_QUERY_LAUNCH_MS && !wait.prewarmed) return;
+    this.logger.info({ waitedMs, prewarmed: wait.prewarmed }, "Claude first output");
+  }
+
   private startQueryPump(): void {
+    // Only a turn starts the pump, so a prewarmed query that gets one is in use.
+    this.prewarmedQuery = null;
     if (this.closed || this.queryPumpPromise) {
       return;
     }
@@ -4229,6 +4554,7 @@ class ClaudeAgentSession implements AgentSession {
     };
     const handlePumpedMessage = async (message: SDKMessage): Promise<boolean> => {
       if (!ownsQuery()) return true;
+      this.logFirstOutput(activeQuery);
       logRawMessage(message);
       consecutiveInterruptAbortRecoveries = 0;
       if (await this.handleMissingResumedConversation(message, activeQuery)) {

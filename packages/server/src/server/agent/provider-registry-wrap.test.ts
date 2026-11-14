@@ -224,6 +224,32 @@ describe("wrapSessionProvider", () => {
       "getRunningBackgroundWorkIds",
     ]);
   });
+  test("forwards runtime prewarm and its release to the wrapped session", async () => {
+    // Every daemon session is wrapped, so a dropped forward would silently disable prewarming
+    // or leave a prewarmed process running until the agent closes.
+    class PrewarmingSession extends FakeSession {
+      readonly prewarmCalls: string[] = [];
+      async prewarmRuntime(): Promise<boolean> {
+        this.prewarmCalls.push("prewarmRuntime");
+        return true;
+      }
+      async releasePrewarmedRuntime(): Promise<boolean> {
+        this.prewarmCalls.push("releasePrewarmedRuntime");
+        return false;
+      }
+    }
+    const session = new PrewarmingSession();
+    const wrapped = wrapSessionProvider("custom-claude", session);
+
+    expect(await wrapped.prewarmRuntime?.()).toBe(true);
+    expect(await wrapped.releasePrewarmedRuntime?.()).toBe(false);
+    expect(session.prewarmCalls).toEqual(["prewarmRuntime", "releasePrewarmedRuntime"]);
+
+    const plain = wrapSessionProvider("custom-claude", new FakeSession());
+    expect(plain.prewarmRuntime).toBeUndefined();
+    expect(plain.releasePrewarmedRuntime).toBeUndefined();
+  });
+
   test("keeps provider-owned session values live", () => {
     const session = new FakeSession();
     const wrapped = wrapSessionProvider("custom-claude", session);

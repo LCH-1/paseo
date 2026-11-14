@@ -1317,6 +1317,7 @@ export class Session {
   }
 
   clearAgentTimelineSubscription(source: object): void {
+    this.agentManager.forgetClientFocus(source);
     void this.delivery
       .detach(source)
       .catch((err) => this.sessionLogger.error({ err }, "Failed to release source subscriptions"));
@@ -5132,6 +5133,10 @@ export class Session {
       appVisible: msg.appVisible,
       appVisibilityChangedAt,
     };
+    const source = this.delivery.currentSource;
+    if (source) {
+      this.agentManager.observeClientFocus(source, msg.appVisible ? msg.focusedAgentId : null);
+    }
     if (msg.appVisible && focusedTerminalId) {
       void this.clearFocusedTerminalAttention(focusedTerminalId);
     }

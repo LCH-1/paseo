@@ -966,7 +966,8 @@ describe("ClaudeAgentSession features", () => {
     ).resolves.toBeDefined();
 
     expect(queryFactory.mock.calls[0]?.[0].options.settings).toMatchObject({ fastMode: true });
-    expect(queryMock.applyFlagSettings).toHaveBeenCalledWith({ fastMode: true });
+    // The launch settings already hold it in the flag-settings layer; asking again only waited.
+    expect(queryMock.applyFlagSettings).not.toHaveBeenCalled();
 
     await session.close();
   });
