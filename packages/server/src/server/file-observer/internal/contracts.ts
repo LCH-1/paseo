@@ -1,5 +1,11 @@
 import type { FileChangeType, FileObserverDiagnostics } from "../index.js";
 
+/**
+ * How far before `signatureBaselineReadAt` the backend reports changes from: a change this close
+ * before the read may not be in what the read saw, as with the racy signature window.
+ */
+export const SIGNATURE_BASELINE_READ_MARGIN_MS = 3_000;
+
 export interface ObserverMetrics extends Omit<
   FileObserverDiagnostics,
   | "activeObservationCount"

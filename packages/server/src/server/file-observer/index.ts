@@ -5,6 +5,8 @@ import { createNativeRecursiveBackend } from "./internal/native-recursive.js";
 import { createManagedObservation, type ManagedObservation } from "./internal/observation.js";
 import { createObserverPaths } from "./internal/paths.js";
 
+export { SIGNATURE_BASELINE_READ_MARGIN_MS } from "./internal/contracts.js";
+
 export type FileChangeType = "create" | "update" | "delete";
 
 export interface FileChange {
@@ -26,8 +28,8 @@ export interface FileObserverOptions {
    * clock file times use). The baseline is the state when the watch starts and may already hold a
    * change made after that read, which no report will bring: the filter would then keep it from
    * the subscriber until the next real change. Once the watch is up, every baseline path changed
-   * after this (or too close before it to tell) is reported. Leave it out only when the subscriber
-   * reads after the watch starts.
+   * after this (or less than `SIGNATURE_BASELINE_READ_MARGIN_MS` before it) is reported. Leave it
+   * out only when the subscriber reads after the watch starts.
    */
   signatureBaselineReadAt?: number;
 }

@@ -1,7 +1,12 @@
 import { type Dirent, type Stats, watch } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import type { BackendDiagnostics, ObservationBackend, ObservationHost } from "./contracts.js";
+import {
+  type BackendDiagnostics,
+  type ObservationBackend,
+  type ObservationHost,
+  SIGNATURE_BASELINE_READ_MARGIN_MS,
+} from "./contracts.js";
 import type { ObserverPaths } from "./paths.js";
 import { isMissingPathError, toError } from "./paths.js";
 import { getSharedNativeWatchRegistry, type NativeWatchRegistry } from "./watch-registry.js";
@@ -1280,7 +1285,7 @@ class NativeRecursiveBackend implements ObservationBackend {
     const readAt = this.host.signatureBaselineReadAt;
     if (readAt === undefined || !this.filterUnchangedChanges) return;
     // A change this close before the read may not be in what the read saw.
-    const since = readAt - CHANGE_SIGNATURE_RACY_WINDOW_MS;
+    const since = readAt - SIGNATURE_BASELINE_READ_MARGIN_MS;
     // A listed path missing from the baseline may have been created since.
     const visited = new Set([...(this.host.signatureBaseline ?? []), ...baseline]);
     const pending = [...visited];

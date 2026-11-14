@@ -11,7 +11,11 @@ import { mkdir, mkdtemp, readdir, rename, rm, stat, utimes, writeFile } from "no
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { createFileObserver, type FileChange } from "../index.js";
+import {
+  createFileObserver,
+  type FileChange,
+  SIGNATURE_BASELINE_READ_MARGIN_MS,
+} from "../index.js";
 import { createNativeRecursiveBackend } from "./native-recursive.js";
 import { createManagedObservation } from "./observation.js";
 import { createObserverPaths } from "./paths.js";
@@ -917,6 +921,35 @@ test("a subscriber that read after the last change hears nothing when the watch 
     fixture.emitChange(fixture.file);
     await expect.poll(() => fixture.metrics.nativeUnchangedChangeEventCount).toBe(1);
     expect(fixture.updates(fixture.file)).toBe(0);
+  } finally {
+    await fixture.close();
+  }
+});
+
+// Git writes HEAD.lock and moves it over HEAD. A move keeps the modification time of what moved
+// (NTFS sets only the change time), so a file written long before the read and moved in after it
+// looks old by its modification time alone.
+test("a baseline file moved in after the read is reported by its change time", async () => {
+  let readAt = 0;
+  let movedMtimeMs = 0;
+  const fixture = await createSignatureFixture({
+    filterUnchangedChanges: true,
+    now: aMinuteLater,
+    baseline: true,
+    readAt: () => readAt,
+    beforeStart: async ({ file }) => {
+      const lock = `${file}.lock`;
+      await writeFile(lock, "ref: refs/heads/feature\n");
+      const anHourAgo = new Date(Date.now() - 3_600_000);
+      await utimes(lock, anHourAgo, anHourAgo);
+      readAt = Date.now();
+      await rename(lock, file);
+      movedMtimeMs = (await stat(file)).mtimeMs;
+    },
+  });
+  try {
+    expect(movedMtimeMs).toBeLessThan(readAt - SIGNATURE_BASELINE_READ_MARGIN_MS);
+    expect(fixture.updates(fixture.file)).toBe(1);
   } finally {
     await fixture.close();
   }
