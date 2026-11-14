@@ -2,7 +2,7 @@
 
 import React from "react";
 import { act, render, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getSyncedLoaderStep } from "@/components/synced-loader-state";
 
 // synced-loader.tsx relies on the automatic JSX runtime that Vitest does not configure.
@@ -72,6 +72,13 @@ async function loadLoader() {
     RetainedPanelActivity: retainedPanel.RetainedPanelActivity,
   };
 }
+
+// The first load of the loader compiles Reanimated and worklets, which took 3-5s and once ran past
+// the 5s test timeout under parallel load. Compile them once here, outside any test's timeout;
+// the fresh copies each test loads reuse the compiled modules.
+beforeAll(async () => {
+  await import("@/components/synced-loader");
+}, 60_000);
 
 beforeEach(() => {
   vi.resetModules();
