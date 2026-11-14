@@ -80,6 +80,7 @@ import { AgentNavigationListener } from "@/desktop/agent-navigation";
 import { LegacyAgentSkillsMigration } from "@/agent-skills/legacy-migration";
 import { legacyFavoriteProfileMigration } from "@/agent-profiles/migration";
 import { listenToDesktopEvent } from "@/desktop/electron/events";
+import { startDesktopScreenLockSync } from "@/desktop/electron/screen-lock";
 import { updateDesktopWindowChrome } from "@/desktop/electron/window";
 import { getDesktopHost } from "@/desktop/host";
 import { loadDesktopSettings } from "@/desktop/settings/desktop-settings";
@@ -373,6 +374,9 @@ function HostRuntimeBootstrapProvider({ children }: { children: ReactNode }) {
     const store = getHostRuntimeStore();
     return bindHostRuntimeAppState(store, AppState);
   }, []);
+
+  // The desktop app reports a locked session, which Chromium misses when the app started locked.
+  useEffect(() => (getIsElectronRuntime() ? startDesktopScreenLockSync() : undefined), []);
 
   useEffect(() => {
     const store = getHostRuntimeStore();

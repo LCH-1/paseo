@@ -162,6 +162,27 @@ describe("SyncedLoader clock", () => {
     view.unmount();
   });
 
+  it("stops waking on a locked desktop session and resumes on unlock", async () => {
+    const { SyncedLoader } = await loadLoader();
+    const { setScreenLocked } = await import("@/utils/screen-lock");
+    const view = render(<SyncedLoader color="#fff" />);
+    await advance(500);
+
+    // Chromium still calls the page visible; only the desktop app knows the session is locked.
+    act(() => setScreenLocked(true));
+    await advance(300);
+    resetCounts();
+    await advance(5_000);
+    expect(counts.frames + counts.timers).toBe(0);
+
+    act(() => setScreenLocked(false));
+    await advance(10);
+    resetCounts();
+    await advance(1_900);
+    expect(counts.timers).toBeGreaterThanOrEqual(12);
+    view.unmount();
+  });
+
   it("stops waking inside an inactive retained panel", async () => {
     const { SyncedLoader, RetainedPanelActivity } = await loadLoader();
     const view = render(

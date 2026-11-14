@@ -99,7 +99,7 @@ export function useSyncedLoaderStep(active: boolean, reduceMotion: boolean): Sha
 
 export function SyncedLoader({ size = 10, color }: { size?: number; color: string }) {
   const panelActive = useRetainedPanelActive();
-  // A hidden window paints nothing, so its loaders leave the clock until it is shown.
+  // A hidden or locked window paints nothing, so its loaders leave the clock until it is shown.
   const appVisible = useAppVisible();
   const reduceMotion = useReducedMotion();
   const step = useSyncedLoaderStep(panelActive && appVisible, reduceMotion);

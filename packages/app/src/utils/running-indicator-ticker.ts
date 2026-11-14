@@ -22,7 +22,8 @@ export interface RunningIndicatorTickerDeps {
 export interface RunningIndicatorTicker {
   /**
    * Calls `listener` at once and then on every tick while the app is visible. Ticks stop while
-   * the app is hidden and catch up with one call as soon as it is shown again.
+   * the app is hidden (minimized, covered, or on a locked desktop session) and catch up with one
+   * call as soon as it is shown again.
    */
   subscribe(listener: RunningIndicatorTickListener): () => void;
 }
@@ -92,7 +93,7 @@ export function createRunningIndicatorTicker(
 
 let sharedTicker: RunningIndicatorTicker | null = null;
 
-/** The window's ticker, paused while the app-visibility store reports the app hidden. */
+/** The window's ticker, paused while the app-visibility store reports the app hidden or locked. */
 export function getRunningIndicatorTicker(): RunningIndicatorTicker {
   sharedTicker ??= createRunningIndicatorTicker({
     now: () => Date.now(),

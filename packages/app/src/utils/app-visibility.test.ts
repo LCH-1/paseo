@@ -13,6 +13,20 @@ test("a visible desktop app remains visible when another window has focus", () =
   expect(isAppActivelyVisible(input)).toBe(false);
 });
 
+test("a window on a locked desktop session is hidden even while its page reports visible", () => {
+  const input = {
+    appState: "active",
+    native: false,
+    documentVisible: true,
+    windowFocused: true,
+    screenLocked: true,
+  };
+
+  expect(isAppVisible(input)).toBe(false);
+  expect(isAppActivelyVisible(input)).toBe(false);
+  expect(isAppVisible({ ...input, screenLocked: false })).toBe(true);
+});
+
 test("a hidden desktop page is neither visible nor actively visible", () => {
   const input = {
     appState: "active",

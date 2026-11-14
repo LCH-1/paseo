@@ -141,6 +141,46 @@ describe("web status ring clock", () => {
     view.unmount();
   });
 
+  it("stops on a locked desktop session and resumes on focus after a missed unlock", async () => {
+    const { Rings } = await loadRing();
+    const [{ startDesktopScreenLockSync }, screenLock] = await Promise.all([
+      import("@/desktop/electron/screen-lock"),
+      import("@/utils/screen-lock"),
+    ]);
+    let mainProcessSaysLocked = true;
+    const view = render(<Rings count={3} />);
+    // The window opened on a session that was already locked; its page still reports visible.
+    const stopSync = startDesktopScreenLockSync({
+      listen: async () => () => {},
+      query: async () => mainProcessSaysLocked,
+      window,
+      document,
+      isLocked: screenLock.getIsScreenLocked,
+      setLocked: screenLock.setScreenLocked,
+    });
+    await advance(0);
+    expect(screenLock.getIsScreenLocked()).toBe(true);
+    timerWakeups = 0;
+    await advance(5_000);
+    expect(timerWakeups).toBe(0);
+
+    // The session is unlocked, but unlock-screen never reached this window.
+    mainProcessSaysLocked = false;
+    await advance(20);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await advance(0);
+    expect(screenLock.getIsScreenLocked()).toBe(false);
+    expect(new Set(rotations(view.container))).toEqual(new Set([expectedRotation()]));
+    timerWakeups = 0;
+    await advance(1_800);
+    expect(timerWakeups).toBe(24);
+
+    stopSync();
+    view.unmount();
+  });
+
   it("gives a ring mounted mid-turn the rotation the others show", async () => {
     const { Rings } = await loadRing();
     const view = render(<Rings count={1} />);

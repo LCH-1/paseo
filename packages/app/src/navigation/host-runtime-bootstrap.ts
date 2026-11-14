@@ -13,6 +13,7 @@ import {
   buildOpenProjectRoute,
   buildNewWorkspaceRoute,
 } from "@/utils/host-routes";
+import { getIsScreenLocked, subscribeToScreenLock } from "@/utils/screen-lock";
 
 export interface HostRuntimeBootstrapStore {
   boot: () => Promise<void>;
@@ -277,20 +278,37 @@ function getPageLifecycleTarget(): PageLifecycleTarget | null {
     : null;
 }
 
+export interface ScreenLockSource {
+  isLocked: () => boolean;
+  subscribe: (listener: () => void) => () => void;
+}
+
+const desktopScreenLock: ScreenLockSource = {
+  isLocked: getIsScreenLocked,
+  subscribe: subscribeToScreenLock,
+};
+
 export function bindHostRuntimeAppState(
   store: { setAppVisible: (visible: boolean) => void },
   appState: Pick<typeof AppState, "currentState" | "addEventListener">,
   page: PageLifecycleTarget | null = getPageLifecycleTarget(),
+  screenLock: ScreenLockSource = desktopScreenLock,
 ): () => void {
-  const subscription = appState.addEventListener("change", (state) => {
-    store.setAppVisible(state === "active");
+  let state = appState.currentState;
+  // A window on a locked desktop session is hidden even when Chromium still calls it visible.
+  const publish = () => store.setAppVisible(state === "active" && !screenLock.isLocked());
+  const subscription = appState.addEventListener("change", (nextState) => {
+    state = nextState;
+    publish();
   });
+  const stopWatchingScreenLock = screenLock.subscribe(publish);
   // A closing window is about to lose whatever is still waiting to be written.
   const handlePageHide = () => store.setAppVisible(false);
   page?.addEventListener("pagehide", handlePageHide);
-  store.setAppVisible(appState.currentState === "active");
+  publish();
   return () => {
     subscription.remove();
+    stopWatchingScreenLock();
     page?.removeEventListener("pagehide", handlePageHide);
   };
 }
