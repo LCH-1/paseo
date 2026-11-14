@@ -18,16 +18,12 @@ import type {
 } from "./agent-sdk-types.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 
-test("loads archived records for history and active records with the interactive default", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-purpose-"));
-  const logger = createTestLogger();
-  const storage = new AgentStorage(path.join(root, "agents"), logger);
+/** The Codex test client, recording the options each resume passes it. */
+function recordingCodexClient(resumeOptions: Array<AgentResumeSessionOptions | undefined>) {
   const baseClient = createTestAgentClients().codex;
   if (!baseClient) {
     throw new Error("expected Codex test client");
   }
-
-  const resumeOptions: Array<AgentResumeSessionOptions | undefined> = [];
   const client: AgentClient = {
     provider: baseClient.provider,
     capabilities: baseClient.capabilities,
@@ -47,6 +43,15 @@ test("loads archived records for history and active records with the interactive
     fetchCatalog: async (options) => await baseClient.fetchCatalog(options),
     isAvailable: async () => await baseClient.isAvailable(),
   };
+  return client;
+}
+
+test("loads archived records for history and active records with the interactive default", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-purpose-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const resumeOptions: Array<AgentResumeSessionOptions | undefined> = [];
+  const client = recordingCodexClient(resumeOptions);
   const manager = new AgentManager({
     clients: { codex: client },
     registry: storage,
@@ -70,12 +75,50 @@ test("loads archived records for history and active records with the interactive
     await ensureAgentLoaded(archived.id, { agentManager: manager, agentStorage: storage, logger });
     await ensureAgentLoaded(active.id, { agentManager: manager, agentStorage: storage, logger });
 
-    expect(resumeOptions).toEqual([{ purpose: "history" }, { purpose: "interactive" }]);
+    // The closed agent's timeline stays in the manager, so its session need not replay it.
+    expect(resumeOptions).toEqual([
+      { purpose: "history" },
+      { purpose: "interactive", timelineHeld: true },
+    ]);
   } finally {
     await Promise.all([
       manager.closeAgent(archivedId).catch(() => undefined),
       manager.closeAgent(activeId).catch(() => undefined),
     ]);
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a manager that does not hold a stored agent's timeline leaves the session its replay", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-timeline-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const agentId = "00000000-0000-4000-8000-000000000303";
+  const before = new AgentManager({ clients: createTestAgentClients(), registry: storage, logger });
+  // A daemon that restarted holds no timeline for the agent; the session must keep its replay
+  // so the manager can fill the timeline from it.
+  const resumeOptions: Array<AgentResumeSessionOptions | undefined> = [];
+  const manager = new AgentManager({
+    clients: { codex: recordingCodexClient(resumeOptions) },
+    registry: storage,
+    logger,
+  });
+
+  try {
+    await before.createAgent({ provider: "codex", cwd: root }, agentId, {
+      workspaceId: "workspace-restarted",
+    });
+    await before.closeAgent(agentId);
+    await before.flush();
+    await storage.flush();
+
+    await ensureAgentLoaded(agentId, { agentManager: manager, agentStorage: storage, logger });
+
+    expect(resumeOptions).toEqual([{ purpose: "interactive" }]);
+  } finally {
+    await manager.closeAgent(agentId).catch(() => undefined);
     await manager.flush().catch(() => undefined);
     await storage.flush().catch(() => undefined);
     await rm(root, { recursive: true, force: true });

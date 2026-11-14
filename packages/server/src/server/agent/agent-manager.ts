@@ -1,4 +1,5 @@
 import { projectTimelineRows } from "./timeline-projection.js";
+import { PhaseTimer } from "../../utils/phase-timer.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import { PluginHookRefusalError } from "../plugins/hook-refusal.js";
@@ -126,6 +127,14 @@ const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
 };
 
 type TimeoutResult = "completed" | "timed_out";
+type PersistenceResumePhase =
+  | "queuedMs"
+  | "recordMs"
+  | "prepareConfigMs"
+  | "availabilityMs"
+  | "launchContextMs"
+  | "resumeSessionMs"
+  | "registerMs";
 
 function submittedPromptText(prompt: AgentPromptInput): string {
   if (typeof prompt === "string") {
@@ -1784,6 +1793,7 @@ export class AgentManager {
       agentId ?? this.idFactory(),
       "resumeAgentFromPersistence",
     );
+    const phases = new PhaseTimer<PersistenceResumePhase>();
     return this.trackAgentRegistrationOperation(
       this.runLifecycleMutation(resolvedAgentId, () =>
         this.resumeAgentFromPersistenceInternal(
@@ -1792,6 +1802,7 @@ export class AgentManager {
           resolvedAgentId,
           options,
           resumeOptions,
+          phases,
         ),
       ),
     );
@@ -1811,7 +1822,9 @@ export class AgentManager {
       attention?: AttentionState;
     },
     resumeOptions?: AgentResumeSessionOptions,
+    phases: PhaseTimer<PersistenceResumePhase> = new PhaseTimer(),
   ): Promise<ManagedAgent> {
+    phases.end("queuedMs");
     this.assertAcceptingAgentRegistrations();
     const resolvedAgentId = validateAgentId(
       agentId ?? this.idFactory(),
@@ -1829,16 +1842,24 @@ export class AgentManager {
     // settled before the config is prepared, because a history load reads an archived
     // agent whose working directory may be gone.
     const record = this.registry ? await this.registry.get(resolvedAgentId) : null;
-    const currentResumeOptions = record
+    const recordedResumeOptions = record
       ? { purpose: record.archivedAt ? ("history" as const) : ("interactive" as const) }
       : resumeOptions;
-    const purpose = currentResumeOptions?.purpose ?? "interactive";
+    const purpose = recordedResumeOptions?.purpose ?? "interactive";
+    // An opened chat already has its timeline here; the session then need not keep a replay.
+    const timelineHeld =
+      purpose === "interactive" && (await this.holdsTimelineForRegister(resolvedAgentId));
+    const currentResumeOptions = timelineHeld
+      ? { ...recordedResumeOptions, timelineHeld }
+      : recordedResumeOptions;
+    phases.end("recordMs");
 
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       mergedConfig,
       resolvedAgentId,
       { purpose },
     );
+    phases.end("prepareConfigMs");
     const client = this.requireClient(handle.provider);
     const available = await client.isAvailable();
     if (!available) {
@@ -1846,6 +1867,7 @@ export class AgentManager {
         `Provider '${handle.provider}' is not available. Please ensure the CLI is installed.`,
       );
     }
+    phases.end("availabilityMs");
     this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     const launchContext = await this.buildLaunchContext(
       resolvedAgentId,
@@ -1860,6 +1882,7 @@ export class AgentManager {
         model: storedConfig.model ?? null,
       },
     );
+    phases.end("launchContextMs");
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const session = await client.resumeSession(
       handle,
@@ -1867,12 +1890,40 @@ export class AgentManager {
       launchContext,
       currentResumeOptions,
     );
+    phases.end("resumeSessionMs");
     await this.requireExternalMcpSupport(session, storedConfig);
-    return this.registerSession(session, storedConfig, resolvedAgentId, {
+    const agent = await this.registerSession(session, storedConfig, resolvedAgentId, {
       ...options,
       persistence: handle,
       restoring: true,
     });
+    phases.end("registerMs");
+    this.logger.info(
+      {
+        agentId: resolvedAgentId,
+        provider: handle.provider,
+        purpose,
+        timelineHeld,
+        ...phases.durations(),
+        totalMs: phases.total(),
+      },
+      "Resumed agent session from persistence",
+    );
+    return agent;
+  }
+
+  /**
+   * Whether registerSession will treat this agent's timeline as already primed. Only a hint to
+   * the provider: a session told so still replays its history if hydration asks for it.
+   */
+  private async holdsTimelineForRegister(agentId: string): Promise<boolean> {
+    if (this.timelineStore.has(agentId)) return true;
+    if (!this.durableTimelineStore) return false;
+    try {
+      return (await this.durableTimelineStore.getLatestCommittedSeq(agentId)) > 0;
+    } catch {
+      return false;
+    }
   }
 
   importProviderSession(input: {
