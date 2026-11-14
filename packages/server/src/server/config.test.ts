@@ -59,6 +59,25 @@ describe("server config", () => {
     expect(loadConfig(paseoHome, { env: {} }).agentIdleRuntimeReleaseMs).toBe(0);
   });
 
+  test("waits 10 minutes for a send to a prewarmed agent runtime unless the config says otherwise", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-prewarm-runtime-"));
+    roots.push(paseoHome);
+
+    expect(loadConfig(paseoHome, { env: {} }).agentPrewarmRuntimeMs).toBe(10 * 60_000);
+
+    await writeFile(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({ agents: { prewarmRuntimeMs: 120_000 } }),
+    );
+    expect(loadConfig(paseoHome, { env: {} }).agentPrewarmRuntimeMs).toBe(120_000);
+
+    await writeFile(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({ agents: { prewarmRuntimeMs: 0 } }),
+    );
+    expect(loadConfig(paseoHome, { env: {} }).agentPrewarmRuntimeMs).toBe(0);
+  });
+
   test("resolves reload state from the supplied validated snapshot", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-snapshot-"));
     roots.push(paseoHome);

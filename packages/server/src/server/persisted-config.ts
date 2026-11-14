@@ -343,6 +343,15 @@ export const PersistedConfigSchema = z
           .describe(
             "Stop an idle agent's provider process after this many milliseconds without activity; the next message starts it again. Defaults to 1800000 (30 minutes). 0 keeps idle processes running.",
           ),
+        prewarmRuntimeMs: z
+          .number()
+          .int()
+          .nonnegative()
+          .max(2_147_483_647)
+          .optional()
+          .describe(
+            "Start the Claude process of an idle agent when a client shows it, so the first message does not wait for Claude to start, and stop that process again if no message arrives within this many milliseconds. At most two such processes run at once. Defaults to 600000 (10 minutes). 0 starts nothing ahead of a message.",
+          ),
         metadataGeneration: AgentMetadataGenerationSchema.optional(),
         skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).strict().optional(),
       })

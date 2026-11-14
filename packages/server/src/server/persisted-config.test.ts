@@ -288,6 +288,17 @@ describe("PersistedConfigSchema agent provider runtime settings", () => {
     ).toBe(0);
     expect(() => PersistedConfigSchema.parse({ agents: { idleRuntimeReleaseMs: -1 } })).toThrow();
   });
+
+  test("accepts a prewarmed runtime wait, with 0 turning prewarming off", () => {
+    expect(
+      PersistedConfigSchema.parse({ agents: { prewarmRuntimeMs: 120_000 } }).agents
+        ?.prewarmRuntimeMs,
+    ).toBe(120_000);
+    expect(
+      PersistedConfigSchema.parse({ agents: { prewarmRuntimeMs: 0 } }).agents?.prewarmRuntimeMs,
+    ).toBe(0);
+    expect(() => PersistedConfigSchema.parse({ agents: { prewarmRuntimeMs: -1 } })).toThrow();
+  });
 });
 
 describe("provider overrides (new format)", () => {

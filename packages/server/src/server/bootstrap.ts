@@ -454,6 +454,8 @@ export interface PaseoDaemonConfig {
   providerCatalogRefreshTimeoutMs?: number;
   /** Unset or 0 keeps idle agent provider processes running. */
   agentIdleRuntimeReleaseMs?: number;
+  /** Unset or 0 starts no agent provider process ahead of a send. */
+  agentPrewarmRuntimeMs?: number;
   metadataGeneration?: {
     providers?: Array<{
       provider: string;
@@ -978,6 +980,7 @@ export async function createPaseoDaemon(
     resolvePaseoToolPolicy: (provider) =>
       resolvePaseoToolPolicy(provider, daemonConfigStore.get().providers),
     idleRuntimeReleaseMs: config.agentIdleRuntimeReleaseMs,
+    runtimePrewarm: { unusedReleaseMs: config.agentPrewarmRuntimeMs ?? 0 },
     logger,
   });
   const syncPluginProviders = () => {
