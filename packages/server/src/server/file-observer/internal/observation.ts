@@ -50,6 +50,7 @@ class Observation implements ManagedObservation, ObservationHost {
   readonly root: string;
   readonly metrics: ObserverMetrics;
   readonly signatureBaseline: readonly string[];
+  readonly signatureBaselineReadAt: number | undefined;
   private ignoredRoots: string[];
   private ignoredEventCount = 0;
   private readonly ignoredEventsByDirectory = new Map<string, number>();
@@ -76,6 +77,7 @@ class Observation implements ManagedObservation, ObservationHost {
     this.signatureBaseline = (input.options.signatureBaseline ?? [])
       .map((path) => resolve(path))
       .filter((path) => input.paths.isInside(input.root, path));
+    this.signatureBaselineReadAt = input.options.signatureBaselineReadAt;
     this.backend = input.createBackend(this);
   }
 

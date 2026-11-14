@@ -206,14 +206,17 @@ class NativeRecursiveBackend implements ObservationBackend {
 
   async start(): Promise<void> {
     // Before the watch: whatever changes after this has to come back different.
-    await this.takeSignatureBaseline();
+    const baseline = await this.takeSignatureBaseline();
     if (Number.isFinite(this.splitWatchAfterIgnoredEvents)) {
       this.stopSplitLockChecks = this.watchRegistry.onRelease(this, () => this.checkSplitLock());
     }
     this.watcher = this.openRootWatch(true);
     this.fullAuditRequested = true;
     this.auditQueued = true;
-    await this.enqueueAudit(false, this.generation);
+    await Promise.all([
+      this.enqueueAudit(false, this.generation),
+      this.reportChangesSinceRead(baseline),
+    ]);
     if (this.splitWatchAfterIgnoredEvents <= 0) await this.enterSplitWatch();
   }
 
@@ -1238,21 +1241,21 @@ class NativeRecursiveBackend implements ObservationBackend {
 
   /**
    * Takes the stat signature of every baseline path (and what is below a baseline directory),
-   * bounded by the signature memory. Missing or unreadable paths have no state to know; their
-   * first report goes through as before.
+   * bounded by the signature memory, and returns the paths it took. Missing or unreadable paths
+   * have no state to know; their first report goes through as before.
    */
-  private async takeSignatureBaseline(): Promise<void> {
-    if (!this.filterUnchangedChanges) return;
+  private async takeSignatureBaseline(): Promise<Set<string>> {
+    const taken = new Set<string>();
+    if (!this.filterUnchangedChanges) return taken;
     const listed = this.host.signatureBaseline ?? [];
     const pending = [...listed];
-    let taken = 0;
-    while (pending.length > 0 && taken < this.maxChangeSignatures && this.host.isActive()) {
+    while (pending.length > 0 && taken.size < this.maxChangeSignatures && this.host.isActive()) {
       const batch = pending.splice(0, MAX_CONCURRENT_CLASSIFICATIONS);
       const found = await Promise.all(batch.map((path) => this.statForBaseline(path)));
       for (const entry of found) {
-        if (!entry || taken >= this.maxChangeSignatures) continue;
+        if (!entry || taken.size >= this.maxChangeSignatures) continue;
         this.rememberSignature(entry.path, this.signatureOf(entry.stats));
-        taken += 1;
+        taken.add(entry.path);
         for (const child of entry.children) pending.push(join(entry.path, child));
       }
     }
@@ -1262,6 +1265,64 @@ class NativeRecursiveBackend implements ObservationBackend {
       const signature = this.changeSignatures.get(path);
       if (signature) this.rememberSignature(path, signature);
     }
+    return taken;
+  }
+
+  /**
+   * Reports, once the watch is up, every baseline path changed since the subscriber read it. The
+   * baseline may already hold such a change, made before the watch so that no report of it comes,
+   * and dropping the reports that move nothing would keep it from the subscriber until the next
+   * real change. Stats taken after the watch opened also find a change made between the baseline
+   * and the watch; a later one is the watch's to report. What was added below a changed directory
+   * is walked too, and a path the baseline took that is gone is reported deleted.
+   */
+  private async reportChangesSinceRead(baseline: ReadonlySet<string>): Promise<void> {
+    const readAt = this.host.signatureBaselineReadAt;
+    if (readAt === undefined || !this.filterUnchangedChanges) return;
+    // A change this close before the read may not be in what the read saw.
+    const since = readAt - CHANGE_SIGNATURE_RACY_WINDOW_MS;
+    // A listed path missing from the baseline may have been created since.
+    const visited = new Set([...(this.host.signatureBaseline ?? []), ...baseline]);
+    const pending = [...visited];
+    let added = 0;
+    while (pending.length > 0 && this.host.isActive()) {
+      const batch = pending.splice(0, MAX_CONCURRENT_CLASSIFICATIONS);
+      const found = await Promise.all(batch.map((path) => this.statChangedSince(path, since)));
+      for (const entry of found) {
+        if (entry.state === "missing") {
+          if (baseline.has(entry.path)) this.host.queueEvent("delete", entry.path);
+          continue;
+        }
+        if (entry.state === "unchanged") continue;
+        this.host.queueEvent(baseline.has(entry.path) ? "update" : "create", entry.path);
+        for (const child of entry.children) {
+          const path = join(entry.path, child);
+          if (visited.has(path) || added >= this.maxChangeSignatures) continue;
+          visited.add(path);
+          added += 1;
+          pending.push(path);
+        }
+      }
+    }
+  }
+
+  private async statChangedSince(
+    path: string,
+    since: number,
+  ): Promise<{ path: string; state: "changed" | "unchanged" | "missing"; children: string[] }> {
+    if (this.host.isIgnored(path)) return { path, state: "unchanged", children: [] };
+    let stats: Stats;
+    try {
+      stats = await stat(path);
+    } catch (error) {
+      // Unreadable (a file being written, on Windows) cannot be told unchanged.
+      return { path, state: isMissingPathError(error) ? "missing" : "changed", children: [] };
+    }
+    if (Math.max(stats.mtimeMs, stats.ctimeMs) < since) {
+      return { path, state: "unchanged", children: [] };
+    }
+    const children = stats.isDirectory() ? await readdir(path).catch(() => []) : [];
+    return { path, state: "changed", children };
   }
 
   private async statForBaseline(

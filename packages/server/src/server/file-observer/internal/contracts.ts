@@ -39,6 +39,11 @@ export interface ObservationHost {
    * change that moves nothing about one of them is dropped from the first report on.
    */
   signatureBaseline?: readonly string[];
+  /**
+   * When the subscriber read the baseline paths (epoch ms). Once the watch is up, the backend
+   * reports each one changed since then: the baseline would drop the reports that recovered it.
+   */
+  signatureBaselineReadAt?: number;
   isActive(): boolean;
   isIgnored(path: string): boolean;
   /** The ignored directory covering `path`, or null when the path is observed. */

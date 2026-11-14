@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
 import {
   appendFileSync,
+  mkdirSync,
+  rmSync,
   stat as statWithCallback,
   watch as nativeWatch,
   writeFileSync,
@@ -515,15 +517,22 @@ async function createSignatureFixture(options: {
   platform?: NodeJS.Platform;
   now?: () => number;
   maxChangeSignatures?: number;
-  /** Names HEAD and refs/ as the subscriber's signature baseline. */
+  /** Names HEAD, refs/ and a reftable/ not written yet as the subscriber's signature baseline. */
   baseline?: boolean;
   /** Refs written below refs/ besides main. */
   extraRefs?: number;
+  /** When the subscriber read the baseline; asked once `beforeStart` is done. */
+  readAt?: () => number;
+  /** Runs once the fixture's files are written, before the baseline is taken. */
+  beforeStart?: (fixture: { file: string; directory: string }) => Promise<void>;
+  /** Runs as the root watch opens: after the baseline, before the watch sees anything. */
+  onOpen?: (fixture: { directory: string; reftable: string }) => void;
 }) {
   const root = await mkdtemp(join(tmpdir(), "native-signature-"));
   const directory = join(root, "refs");
   const file = join(root, "HEAD");
   const unlisted = join(root, "packed-refs");
+  const reftable = join(root, "reftable");
   await mkdir(directory);
   await writeFile(join(directory, "main"), "a".repeat(41));
   for (let index = 0; index < (options.extraRefs ?? 0); index += 1) {
@@ -531,6 +540,8 @@ async function createSignatureFixture(options: {
   }
   await writeFile(unlisted, "");
   await writeFile(file, "ref: refs/heads/main\n");
+  await options.beforeStart?.({ file, directory });
+  let onOpen = options.onOpen;
   const paths = createObserverPaths(process.platform);
   const events: FileChange[] = [];
   const notifications = new EventEmitter();
@@ -541,7 +552,8 @@ async function createSignatureFixture(options: {
     {
       root,
       metrics,
-      signatureBaseline: options.baseline ? [file, directory] : [],
+      signatureBaseline: options.baseline ? [file, directory, reftable] : [],
+      signatureBaselineReadAt: options.readAt?.(),
       isActive: () => active,
       isIgnored: () => false,
       isPathInside: paths.isInside,
@@ -552,6 +564,8 @@ async function createSignatureFixture(options: {
     },
     paths,
     (_root, listener) => {
+      onOpen?.({ directory, reftable });
+      onOpen = undefined;
       notifications.on("change", listener);
       return {
         close: () => notifications.removeAllListeners(),
@@ -835,6 +849,123 @@ test("without the signature filter a baseline drops nothing", async () => {
     await fixture.close();
   }
 });
+
+// The baseline is the state when the watch starts. A change made after the subscriber read Git
+// and before the watch (a switch while a recovered watch waited out its delay, or while the first
+// one waited behind a slow working-tree scan) raises no report, and the baseline drops the
+// access-time reports that used to bring it in: it stayed out until the next real change.
+test("baseline paths changed since the subscriber read them are reported once the watch is up", async () => {
+  let readAt = 0;
+  const fixture = await createSignatureFixture({
+    filterUnchangedChanges: true,
+    now: aMinuteLater,
+    baseline: true,
+    readAt: () => readAt,
+    beforeStart: async ({ file, directory }) => {
+      // The fixture's own writes come before the window too close to the read to tell.
+      await new Promise((done) => setTimeout(done, 3_100));
+      // Within that window: the read may not have seen it.
+      await writeFile(join(directory, "topic"), "d".repeat(41));
+      await new Promise((done) => setTimeout(done, 50));
+      readAt = Date.now();
+      // After the read, before the baseline.
+      await writeFile(file, "ref: refs/heads/feature\n");
+    },
+    onOpen: ({ directory, reftable }) => {
+      // After the baseline, before the watch.
+      writeFileSync(join(directory, "feature"), "b".repeat(41));
+      rmSync(join(directory, "main"));
+      mkdirSync(reftable);
+      writeFileSync(join(reftable, "tables.list"), "");
+    },
+  });
+  try {
+    expect(
+      fixture.events
+        .map((event) => `${event.type} ${event.path.slice(fixture.root.length + 1)}`)
+        .sort(),
+    ).toEqual(
+      [
+        "update HEAD",
+        "update refs",
+        `update ${join("refs", "topic")}`,
+        `create ${join("refs", "feature")}`,
+        `delete ${join("refs", "main")}`,
+        "create reftable",
+        `create ${join("reftable", "tables.list")}`,
+      ].sort(),
+    );
+
+    // What is reported stays known: an access-time report on HEAD still moves nothing.
+    fixture.emitChange(fixture.file);
+    await expect.poll(() => fixture.metrics.nativeUnchangedChangeEventCount).toBe(1);
+    expect(fixture.updates(fixture.file)).toBe(1);
+  } finally {
+    await fixture.close();
+  }
+}, 20_000);
+
+test("a subscriber that read after the last change hears nothing when the watch starts", async () => {
+  const fixture = await createSignatureFixture({
+    filterUnchangedChanges: true,
+    now: aMinuteLater,
+    baseline: true,
+    readAt: aMinuteLater,
+  });
+  try {
+    expect(fixture.events).toEqual([]);
+    fixture.emitChange(fixture.file);
+    await expect.poll(() => fixture.metrics.nativeUnchangedChangeEventCount).toBe(1);
+    expect(fixture.updates(fixture.file)).toBe(0);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("what was added below a changed baseline directory is walked within the signature bound", async () => {
+  const fixture = await createSignatureFixture({
+    filterUnchangedChanges: true,
+    now: aMinuteLater,
+    baseline: true,
+    // Read before any of it was written: everything counts as changed.
+    readAt: () => 0,
+    maxChangeSignatures: 2,
+    onOpen: ({ directory }) => {
+      for (let index = 0; index < 5; index += 1) {
+        writeFileSync(join(directory, `new-${index}`), "e".repeat(41));
+      }
+    },
+  });
+  try {
+    // HEAD and refs/ filled the baseline; refs/main and the new refs share a bound of two.
+    expect(fixture.events.filter((event) => event.path.startsWith(fixture.directory))).toHaveLength(
+      3,
+    );
+    expect(fixture.updates(fixture.directory)).toBe(1);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test.each([
+  { name: "a subscriber that reads after the watch starts", filterUnchangedChanges: true },
+  { name: "no signature filter", filterUnchangedChanges: false, readAt: () => 0 },
+])(
+  "with $name, nothing is reported when the watch starts",
+  async ({ filterUnchangedChanges, readAt }) => {
+    // The real clock: the fixture's files are fresh, so any read time before them would report.
+    const fixture = await createSignatureFixture({
+      filterUnchangedChanges,
+      baseline: true,
+      readAt,
+    });
+    try {
+      expect(fixture.events).toEqual([]);
+    } finally {
+      await fixture.close();
+    }
+  },
+);
 
 interface FakeWatch {
   directory: string;

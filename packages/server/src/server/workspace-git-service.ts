@@ -479,6 +479,13 @@ interface WorkspaceGitTarget {
   refreshState: WorkspaceGitRefreshState;
   latestGit: WorkspaceGitRuntimeSnapshot["git"] | null;
   latestGitLoadedAtMs: number | null;
+  /**
+   * When the latest full Git read began, done or not, and when the one `latestGit` shows began
+   * (one that read the index too): Git metadata (HEAD, refs, config, index) changed after the
+   * older of the two may not be in the snapshot yet.
+   */
+  gitReadStartedAtMs: number | null;
+  shownGitReadStartedAtMs: number | null;
   latestForge: WorkspaceGitRuntimeSnapshot["forge"] | null;
   latestForgeLoadedAtMs: number | null;
   latestSnapshot: WorkspaceGitRuntimeSnapshot | null;
@@ -490,6 +497,8 @@ interface WorkspaceGitTarget {
   clientWaiting: boolean;
   latestFacts: CheckoutSnapshotFacts | null;
   factsPromise: Promise<CheckoutSnapshotFacts> | null;
+  /** When the read `factsPromise` holds started. */
+  factsReadStartedAtMs: number | null;
   latestFingerprint: string | null;
   lastShellOutAtMs: number | null;
   lastRefreshFailed: boolean;
@@ -1333,6 +1342,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       refreshState: { status: "idle" },
       latestGit: null,
       latestGitLoadedAtMs: null,
+      gitReadStartedAtMs: null,
+      shownGitReadStartedAtMs: null,
       latestForge: null,
       latestForgeLoadedAtMs: null,
       latestSnapshot: null,
@@ -1340,6 +1351,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       clientWaiting: false,
       latestFacts: null,
       factsPromise: null,
+      factsReadStartedAtMs: null,
       latestFingerprint: null,
       lastShellOutAtMs: null,
       lastRefreshFailed: false,
@@ -1457,6 +1469,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return target.factsPromise;
     }
 
+    target.factsReadStartedAtMs = this.deps.now().getTime();
     const promise = this.deps
       .getCheckoutSnapshotFacts(target.cwd, context)
       .then((facts) => {
@@ -2377,6 +2390,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const signatureBaseline = getGitMetadataBaselinePaths().map((path) =>
       join(target.repoGitRoot, path),
     );
+    // What changed after the workspaces read Git is reported once the watch is up: the baseline
+    // would otherwise drop the reports that brought such a change in (a watch recovered after a
+    // poll, a start that trails the first read).
+    const signatureBaselineReadAt = this.repoMetadataReadAtMs(target);
     const matchesRepoGitRoot = createRealpathAwarePathMatcher(target.repoGitRoot);
     const canary = this.deps.createWatcherLivenessCanary(target.repoGitRoot);
     let openedSubscription: FileObserverSubscription | null = null;
@@ -2442,7 +2459,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             }
           }
         },
-        { ignore, signatureBaseline },
+        { ignore, signatureBaseline, signatureBaselineReadAt },
         markSubscribeSettled,
       );
       openedSubscription = subscription;
@@ -2491,6 +2508,25 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       }
       return false;
     }
+  }
+
+  /**
+   * The oldest start of the full Git read each of the repository's workspaces shows or began last;
+   * now when none has begun, since a read still to come begins later.
+   */
+  private repoMetadataReadAtMs(target: RepoGitTarget): number {
+    let readAtMs = this.deps.now().getTime();
+    for (const workspaceKey of target.workspaceKeys) {
+      const workspaceTarget = this.workspaceTargets.get(workspaceKey);
+      if (!workspaceTarget) continue;
+      for (const startedAtMs of [
+        workspaceTarget.gitReadStartedAtMs,
+        workspaceTarget.shownGitReadStartedAtMs,
+      ]) {
+        if (startedAtMs !== null) readAtMs = Math.min(readAtMs, startedAtMs);
+      }
+    }
+    return readAtMs;
   }
 
   private degradeRepoMetadataWatch(target: RepoGitTarget): void {
@@ -3556,6 +3592,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   ): Promise<CheckoutSnapshotFacts> {
     const now = this.deps.now();
     target.lastShellOutAtMs = now.getTime();
+    // A facts read already running (observation setup starts one) is where this read begins.
+    const startedAtMs = target.factsPromise
+      ? Math.min(now.getTime(), target.factsReadStartedAtMs ?? now.getTime())
+      : now.getTime();
+    target.gitReadStartedAtMs = startedAtMs;
 
     const cwd = target.cwd;
     const previousForgePrStatusPollKey = this.getForgePrStatusPollKey(target);
@@ -3606,6 +3647,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     };
     const loadedAtMs = this.deps.now().getTime();
     target.latestGitLoadedAtMs = loadedAtMs;
+    // A read that kept the previous dirty state did not read the index.
+    if (refreshWorktree) target.shownGitReadStartedAtMs = startedAtMs;
 
     if (previousForgePrStatusPollKey !== this.getForgePrStatusPollKey(target)) {
       target.latestForge = buildForgeUnavailableSnapshot();

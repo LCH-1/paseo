@@ -21,6 +21,15 @@ export interface FileObserverOptions {
    * one on instead of only from the second.
    */
   signatureBaseline?: string[];
+  /**
+   * When the subscriber last read the state of the baseline paths, in epoch milliseconds (the
+   * clock file times use). The baseline is the state when the watch starts and may already hold a
+   * change made after that read, which no report will bring: the filter would then keep it from
+   * the subscriber until the next real change. Once the watch is up, every baseline path changed
+   * after this (or too close before it to tell) is reported. Leave it out only when the subscriber
+   * reads after the watch starts.
+   */
+  signatureBaselineReadAt?: number;
 }
 
 export type FileObserverCallback = (error: Error | null, events: FileChange[]) => void;

@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { CheckoutSnapshotFacts, CheckoutStatusGit } from "../utils/checkout-git.js";
 import { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { FileObserver } from "./file-observer/index.js";
-import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
+import {
+  WORKSPACE_GIT_REFRESH_CONCURRENCY,
+  WorkspaceGitServiceImpl,
+} from "./workspace-git-service.js";
 
 const REPO_CWD = path.resolve("/tmp/paseo-observation-repo");
 const GIT_DIR = path.join(REPO_CWD, ".git");
@@ -24,6 +27,8 @@ interface WatchRecord {
   callback: (error: Error | null, events: WatchEvent[]) => void;
   ignore: Array<string | RegExp>;
   signatureBaseline: string[];
+  signatureBaselineReadAt: number | undefined;
+  subscribedAt: number;
   updateIgnore: ReturnType<typeof vi.fn>;
   unsubscribe: ReturnType<typeof vi.fn>;
 }
@@ -34,7 +39,11 @@ function createWatcherHarness(harnessOptions?: { failDirectories?: Set<string> }
     async (
       directory: string,
       callback: WatchRecord["callback"],
-      options?: { ignore?: Array<string | RegExp>; signatureBaseline?: string[] },
+      options?: {
+        ignore?: Array<string | RegExp>;
+        signatureBaseline?: string[];
+        signatureBaselineReadAt?: number;
+      },
     ) => {
       if (harnessOptions?.failDirectories?.has(directory)) {
         throw new Error(`watch failed: ${directory}`);
@@ -49,6 +58,8 @@ function createWatcherHarness(harnessOptions?: { failDirectories?: Set<string> }
         callback,
         ignore: options?.ignore ?? [],
         signatureBaseline: options?.signatureBaseline ?? [],
+        signatureBaselineReadAt: options?.signatureBaselineReadAt,
+        subscribedAt: Date.now(),
         updateIgnore,
         unsubscribe,
       });
@@ -1566,6 +1577,208 @@ describe("WorkspaceGitService checkout observation", () => {
       // A working tree has no state a subscriber read up front; its watch takes no baseline.
       expect(getWatcherRecordsForDirectory(watcher, REPO_CWD)[0]?.signatureBaseline).toEqual([]);
     } finally {
+      subscription.unsubscribe();
+      await service.dispose();
+    }
+  });
+
+  // The baseline is what Git holds when the watch starts. A change made after the workspace read
+  // Git and before then raises no report, so the watch has to be told when that read was.
+  test("the repository metadata watch is told when its workspace read Git, however late it starts", async () => {
+    const watcher = createWatcherHarness();
+    const workingTreeWatchOpened = createDeferred<void>();
+    const factsReadAt: number[] = [];
+    const service = createService(watcher, {
+      subscribe: async (...args: Parameters<typeof watcher.subscribe>) => {
+        // A slow working-tree scan at a busy boot holds up the repository watch behind it.
+        if (args[0] === REPO_CWD) await workingTreeWatchOpened.promise;
+        return watcher.subscribe(...args);
+      },
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => {
+        factsReadAt.push(Date.now());
+        return createCheckoutFacts(cwd);
+      }),
+    });
+    const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    try {
+      await vi.waitFor(() => {
+        expect(service.peekSnapshot(REPO_CWD)?.git.currentBranch).toBe("main");
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      workingTreeWatchOpened.resolve();
+      await vi.waitFor(() => {
+        expect(getWatcherRecordsForDirectory(watcher, GIT_DIR)).toHaveLength(1);
+      });
+      const [repoWatcher] = getWatcherRecordsForDirectory(watcher, GIT_DIR);
+      expect(factsReadAt).toHaveLength(1);
+      expect(repoWatcher?.signatureBaselineReadAt).toBe(factsReadAt[0]);
+      expect(repoWatcher!.subscribedAt - factsReadAt[0]!).toBeGreaterThanOrEqual(5_000);
+    } finally {
+      workingTreeWatchOpened.resolve();
+      subscription.unsubscribe();
+      await service.dispose();
+    }
+  });
+
+  test("a repository metadata watch that starts during the first read is told when it began", async () => {
+    const watcher = createWatcherHarness();
+    const workingTreeWatchOpened = createDeferred<void>();
+    const statusRead = createDeferred<CheckoutStatusGit>();
+    const factsReadAt: number[] = [];
+    const service = createService(watcher, {
+      subscribe: async (...args: Parameters<typeof watcher.subscribe>) => {
+        if (args[0] === REPO_CWD) await workingTreeWatchOpened.promise;
+        return watcher.subscribe(...args);
+      },
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => {
+        factsReadAt.push(Date.now());
+        return createCheckoutFacts(cwd);
+      }),
+      getCheckoutStatus: vi.fn(() => statusRead.promise),
+    });
+    const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    try {
+      await vi.waitFor(() => {
+        expect(factsReadAt).toHaveLength(1);
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      workingTreeWatchOpened.resolve();
+      await vi.waitFor(() => {
+        expect(getWatcherRecordsForDirectory(watcher, GIT_DIR)).toHaveLength(1);
+      });
+      const [repoWatcher] = getWatcherRecordsForDirectory(watcher, GIT_DIR);
+      expect(service.peekSnapshot(REPO_CWD)).toBeNull();
+      expect(repoWatcher?.signatureBaselineReadAt).toBe(factsReadAt[0]);
+      expect(repoWatcher!.subscribedAt - factsReadAt[0]!).toBeGreaterThanOrEqual(5_000);
+    } finally {
+      workingTreeWatchOpened.resolve();
+      statusRead.resolve(createCheckoutStatus(REPO_CWD));
+      subscription.unsubscribe();
+      await service.dispose();
+    }
+  });
+
+  test("a read that joins a facts read already running is dated from when that one began", async () => {
+    const watcher = createWatcherHarness();
+    // Other workspaces hold every refresh slot, so the first read waits for one.
+    const busyCwds = Array.from({ length: WORKSPACE_GIT_REFRESH_CONCURRENCY }, (_, index) =>
+      path.resolve(`/tmp/paseo-observation-busy-${index}`),
+    );
+    const busyStatuses = createDeferred<void>();
+    const repoFacts = createDeferred<void>();
+    const repoFactsReadAt: number[] = [];
+    const service = createService(watcher, {
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => {
+        if (cwd === REPO_CWD) {
+          repoFactsReadAt.push(Date.now());
+          await repoFacts.promise;
+        }
+        return createCheckoutFacts(cwd);
+      }),
+      getCheckoutStatus: vi.fn(async (cwd: string) => {
+        if (cwd !== REPO_CWD) await busyStatuses.promise;
+        return createCheckoutStatus(cwd);
+      }),
+    });
+    const subscriptions = busyCwds.map((cwd) => service.registerWorkspace({ cwd }, vi.fn()));
+    try {
+      await vi.waitFor(() => {
+        expect(service.getMetrics()).toMatchObject({
+          workspaceRefreshInFlightCount: WORKSPACE_GIT_REFRESH_CONCURRENCY,
+        });
+      });
+      subscriptions.push(service.registerWorkspace({ cwd: REPO_CWD }, vi.fn()));
+      // Observation setup reads the facts while the first read waits for a slot.
+      await vi.waitFor(() => {
+        expect(repoFactsReadAt).toHaveLength(1);
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      busyStatuses.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      repoFacts.resolve();
+      await vi.waitFor(() => {
+        expect(getWatcherRecordsForDirectory(watcher, GIT_DIR)).toHaveLength(1);
+        expect(service.peekSnapshot(REPO_CWD)?.git.currentBranch).toBe("main");
+      });
+      const [repoWatcher] = getWatcherRecordsForDirectory(watcher, GIT_DIR);
+      // The first read took the facts that read began 5 s before it was let in.
+      expect(repoFactsReadAt).toHaveLength(1);
+      expect(repoWatcher?.signatureBaselineReadAt).toBe(repoFactsReadAt[0]);
+      expect(repoWatcher!.subscribedAt - repoFactsReadAt[0]!).toBeGreaterThanOrEqual(5_000);
+    } finally {
+      busyStatuses.resolve();
+      repoFacts.resolve();
+      for (const subscription of subscriptions) subscription.unsubscribe();
+      await service.dispose();
+    }
+  });
+
+  test("a recovered repository metadata watch is told when the fallback polls last read Git", async () => {
+    const watcher = createWatcherHarness();
+    const factsReadAt: number[] = [];
+    const service = createService(watcher, {
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => {
+        factsReadAt.push(Date.now());
+        return createCheckoutFacts(cwd);
+      }),
+    });
+    const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    try {
+      await vi.waitFor(() => {
+        expect(getWatcherRecordsForDirectory(watcher, GIT_DIR)).toHaveLength(1);
+      });
+      getWatcherRecordsForDirectory(watcher, GIT_DIR)[0]?.callback(new Error("watch lost"), []);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => {
+        expect(getWatcherRecordsForDirectory(watcher, GIT_DIR)).toHaveLength(2);
+      });
+      const recovered = getWatcherRecordsForDirectory(watcher, GIT_DIR)[1]!;
+      const readsBefore = factsReadAt.filter((readAt) => readAt <= recovered.subscribedAt);
+      // The polls read Git while the watch was down; the last one is what the workspace shows.
+      expect(readsBefore.length).toBeGreaterThanOrEqual(3);
+      expect(recovered.signatureBaselineReadAt).toBe(readsBefore.at(-1));
+      expect(recovered.subscribedAt - readsBefore.at(-1)!).toBeGreaterThan(0);
+    } finally {
+      subscription.unsubscribe();
+      await service.dispose();
+    }
+  });
+
+  test("a read that kept the dirty state does not count as having read the index", async () => {
+    const watcher = createWatcherHarness();
+    const fetchDone = createDeferred<{ changes: null; error: null }>();
+    const factsReadAt: number[] = [];
+    const service = createService(watcher, {
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => {
+        factsReadAt.push(Date.now());
+        return { ...createCheckoutFacts(cwd), remoteUrl: REMOTE_URL };
+      }),
+      hasOriginRemote: vi.fn(async () => true),
+      runGitFetch: vi.fn(() => fetchDone.promise),
+    });
+    const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    try {
+      await vi.waitFor(() => {
+        expect(service.getMetrics().fetchInFlightCount).toBe(1);
+      });
+      getWatcherRecordsForDirectory(watcher, GIT_DIR)[0]?.callback(new Error("watch lost"), []);
+      // The polls 5 s and 15 s in read everything; the next one is due after the recovery.
+      await vi.advanceTimersByTimeAsync(20_000);
+      const lastFullRead = factsReadAt.at(-1)!;
+      // A fetch whose ref changes went unclassified refreshes the structure and keeps the dirty
+      // state: the index is no more read than before it.
+      fetchDone.resolve({ changes: null, error: null });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(factsReadAt.at(-1)).toBeGreaterThan(lastFullRead);
+      await vi.advanceTimersByTimeAsync(8_000);
+      await vi.waitFor(() => {
+        expect(getWatcherRecordsForDirectory(watcher, GIT_DIR)).toHaveLength(2);
+      });
+      const recovered = getWatcherRecordsForDirectory(watcher, GIT_DIR)[1]!;
+      expect(factsReadAt.filter((readAt) => readAt > lastFullRead)).toHaveLength(1);
+      expect(recovered.signatureBaselineReadAt).toBe(lastFullRead);
+    } finally {
+      fetchDone.resolve({ changes: null, error: null });
       subscription.unsubscribe();
       await service.dispose();
     }
