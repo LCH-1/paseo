@@ -2430,6 +2430,8 @@ class ClaudeAgentSession implements AgentSession {
   private retiringChildProcess: ChildProcess | null = null;
   /** A query prewarmRuntime() started that no turn has used yet. */
   private prewarmedQuery: Query | null = null;
+  /** Control requests in flight to Claude's process, which stopping that process would fail. */
+  private readonly queryControls = new Set<Promise<unknown>>();
   private queryRestartNeeded = false;
   private pendingInterruptTurnId: string | null = null;
   /**
@@ -2796,14 +2798,16 @@ class ClaudeAgentSession implements AgentSession {
     assertClaudeModeCanRun(normalized, this.harnessEnvironment);
     const previousMode = this.currentMode;
     const previousQuery = this.query;
-    const activeQuery = await this.ensureQuery(normalized);
-    try {
-      await activeQuery.setPermissionMode(normalized);
-    } catch (error) {
-      // The query was launched in the rejected mode; relaunch in the current mode next time.
-      if (activeQuery !== previousQuery) this.queryRestartNeeded = true;
-      throw error;
-    }
+    await this.withQueryControl(async () => {
+      const activeQuery = await this.ensureQuery(normalized);
+      try {
+        await activeQuery.setPermissionMode(normalized);
+      } catch (error) {
+        // The query was launched in the rejected mode; relaunch in the current mode next time.
+        if (activeQuery !== previousQuery) this.queryRestartNeeded = true;
+        throw error;
+      }
+    });
     if (normalized === "plan") {
       if (previousMode !== "plan") {
         this.planResumeMode = previousMode;
@@ -2815,6 +2819,11 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async setModel(modelId: string | null): Promise<void> {
+    // A thinking setting the model resets replaces an unused prewarmed process once this is done.
+    await this.withQueryControl(() => this.changeModel(modelId));
+  }
+
+  private async changeModel(modelId: string | null): Promise<void> {
     const normalizedModelId =
       typeof modelId === "string" && modelId.trim().length > 0 ? modelId.trim() : null;
     const activeQuery = await this.ensureQuery();
@@ -2832,8 +2841,6 @@ class ClaudeAgentSession implements AgentSession {
     this.cachedRuntimeInfo = null;
     // Model change affects persistence metadata, so invalidate cached handle.
     this.persistence = null;
-    // Last, so the old process has answered every request above before it is stopped.
-    this.replaceStalePrewarmedQuery();
   }
 
   private reconcileThinkingOptionForModel(modelId: string | null): void {
@@ -2884,7 +2891,7 @@ class ClaudeAgentSession implements AgentSession {
       );
     }
 
-    await this.applyFastModeFeature(enabled);
+    await this.withQueryControl(() => this.applyFastModeFeature(enabled));
   }
 
   private async applyFastModeFeature(enabled: boolean, query?: Query): Promise<void> {
@@ -3145,8 +3152,9 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async listCommands(): Promise<AgentSlashCommand[]> {
-    const q = await this.ensureQuery();
-    const commands = await q.supportedCommands();
+    const commands = await this.withQueryControl(async () =>
+      (await this.ensureQuery()).supportedCommands(),
+    );
     const commandMap = new Map<string, AgentSlashCommand>();
     for (const cmd of commands) {
       if (!commandMap.has(cmd.name)) {
@@ -3186,10 +3194,12 @@ class ClaudeAgentSession implements AgentSession {
 
   async revertFiles(input: { messageId: string }): Promise<void> {
     const messageId = await this.resolveClaudeMessageId(input.messageId);
-    await revertClaudeFiles({
-      query: await this.ensureQuery(),
-      messageId,
-    });
+    await this.withQueryControl(async () =>
+      revertClaudeFiles({
+        query: await this.ensureQuery(),
+        messageId,
+      }),
+    );
   }
 
   async revertBoth(input: { messageId: string }): Promise<void> {
@@ -3322,8 +3332,9 @@ class ClaudeAgentSession implements AgentSession {
     deletions?: number;
   }> {
     try {
-      const activeQuery = await this.ensureFreshQuery();
-      return await activeQuery.rewindFiles(messageId, { dryRun: false });
+      return await this.withQueryControl(async () =>
+        (await this.ensureFreshQuery()).rewindFiles(messageId, { dryRun: false }),
+      );
     } catch (error) {
       // The Claude SDK transport can close after a rewind call.
       // If that happens, mark the query stale so a follow-up attempt uses a fresh query.
@@ -3598,7 +3609,9 @@ class ClaudeAgentSession implements AgentSession {
   /**
    * Stops the process prewarmRuntime() started, unless a turn has used it since. A launch in
    * progress is waited for first: it may be the one that replaces the unused process for a
-   * changed setting, and that one is the prewarm's to stop as well.
+   * changed setting, and that one is the prewarm's to stop as well. A control request in flight
+   * keeps the process: stopping it would fail that request, and waiting for an answer Claude may
+   * never give would hold whoever asked for the release.
    */
   async releasePrewarmedRuntime(): Promise<boolean> {
     for (;;) {
@@ -3611,6 +3624,7 @@ class ClaudeAgentSession implements AgentSession {
       !query ||
       this.closed ||
       this.query !== query ||
+      this.queryControls.size > 0 ||
       this.queryPumpPromise ||
       this.activeForegroundTurnId ||
       this.autonomousTurn
@@ -3625,6 +3639,7 @@ class ClaudeAgentSession implements AgentSession {
    * A launch setting changed while the process prewarmRuntime() started is still unused. Start
    * Claude again with it now, in the background: left to the first send, that send would wait
    * for the old process to exit and then for the new one to start, longer than a cold start.
+   * A control request in flight is let finish first, which tries again.
    */
   private replaceStalePrewarmedQuery(): void {
     const query = this.prewarmedQuery;
@@ -3635,6 +3650,7 @@ class ClaudeAgentSession implements AgentSession {
       this.query !== query ||
       this.queryLaunch ||
       this.queryRetire ||
+      this.queryControls.size > 0 ||
       this.queryPumpPromise ||
       this.activeForegroundTurnId ||
       this.autonomousTurn
@@ -3646,6 +3662,21 @@ class ClaudeAgentSession implements AgentSession {
       if (this.closed) return;
       this.logger.warn({ err: error }, "Failed to start Claude again for a changed setting");
     });
+  }
+
+  /**
+   * Runs `control`, which asks Claude's process for something. Meanwhile an unused prewarmed
+   * process is neither released nor replaced, which would fail what it asked.
+   */
+  private async withQueryControl<T>(control: () => Promise<T>): Promise<T> {
+    const running = control();
+    this.queryControls.add(running);
+    try {
+      return await running;
+    } finally {
+      this.queryControls.delete(running);
+      this.replaceStalePrewarmedQuery();
+    }
   }
 
   /**

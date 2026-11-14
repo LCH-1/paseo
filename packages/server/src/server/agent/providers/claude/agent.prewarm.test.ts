@@ -129,6 +129,35 @@ function spawnProcessFor(launch: LaunchedQuery, child: ChildProcess): void {
   launch.options.spawnClaudeCodeProcess?.(SPAWN_OPTIONS);
 }
 
+type ControlRequest = "setModel" | "setPermissionMode" | "applyFlagSettings" | "supportedCommands";
+
+/**
+ * Holds the launch's next `request` until answered. Closing the query fails it meanwhile, as the
+ * SDK fails every control request still waiting for Claude's answer.
+ */
+function holdControlRequest(
+  launch: LaunchedQuery,
+  request: ControlRequest,
+): { asked: Promise<void>; answer: () => void } {
+  let answer!: () => void;
+  let markAsked!: () => void;
+  const asked = new Promise<void>((resolve) => {
+    markAsked = resolve;
+  });
+  const mock = launch.query[request] as unknown as ReturnType<typeof vi.fn>;
+  mock.mockImplementationOnce(
+    () =>
+      new Promise((resolve, reject) => {
+        answer = () => resolve(request === "supportedCommands" ? [] : undefined);
+        launch.close.mockImplementation(() => {
+          reject(new Error("Query closed before response received"));
+        });
+        markAsked();
+      }),
+  );
+  return { asked, answer: () => answer() };
+}
+
 /** Records `label` in `order` once `promise` settles. */
 async function settledOrder(order: string[], promise: Promise<unknown>, label: string) {
   await promise;
@@ -456,6 +485,66 @@ describe("Claude runtime prewarm", () => {
     }
 
     expect(child.killSignals).not.toEqual([]);
+  });
+
+  test.each<[string, ControlRequest, (session: AgentSession) => Promise<unknown> | undefined]>([
+    ["a model change", "setModel", (session) => session.setModel?.("claude-opus-4-8")],
+    ["a mode change", "setPermissionMode", (session) => session.setMode?.("acceptEdits")],
+    [
+      "a fast mode change",
+      "applyFlagSettings",
+      (session) => session.setFeature?.("fast_mode", true),
+    ],
+    ["the command list", "supportedCommands", (session) => session.listCommands?.()],
+  ])(
+    "a release while %s waits for Claude's answer leaves the process to it instead of failing the request",
+    async (_name, request, ask) => {
+      const { queryFactory, launched } = createQueryFactory();
+      const session = await createSession(queryFactory, { model: "claude-opus-4-8" });
+
+      try {
+        await session.prewarmRuntime?.();
+        const control = holdControlRequest(launched[0]!, request);
+        const asking = ask(session);
+        await control.asked;
+
+        await expect(session.releasePrewarmedRuntime?.()).resolves.toBe(false);
+
+        control.answer();
+        // Answered, not failed by a stopped process.
+        await asking;
+        expect(launched[0]!.close).not.toHaveBeenCalled();
+        await runTurn(session, "summarize the release notes");
+        expect(queryFactory).toHaveBeenCalledTimes(1);
+        expect(launched[0]!.sent).toHaveLength(1);
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test("a thinking change while a control request is in flight replaces the unused prewarmed process once it is answered", async () => {
+    const { queryFactory, launched, order } = createQueryFactory();
+    const session = await createSession(queryFactory, { model: "claude-opus-4-8" });
+
+    try {
+      await session.prewarmRuntime?.();
+      const commands = holdControlRequest(launched[0]!, "supportedCommands");
+      const listing = session.listCommands?.();
+      await commands.asked;
+
+      await session.setThinkingOption?.("high");
+      await tick();
+      expect(launched[0]!.close).not.toHaveBeenCalled();
+
+      commands.answer();
+      await expect(listing).resolves.toEqual(expect.any(Array));
+      await vi.waitFor(() => expect(queryFactory).toHaveBeenCalledTimes(2));
+      expect(order).toEqual(["launch#0", "returned#0", "launch#1"]);
+      expect(launched[1]!.options.effort).toBe("high");
+    } finally {
+      await session.close();
+    }
   });
 
   test("stops an unused prewarmed process on request without reporting it, and the next send starts Claude again", async () => {
