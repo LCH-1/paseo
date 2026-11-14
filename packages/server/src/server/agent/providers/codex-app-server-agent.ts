@@ -27,6 +27,7 @@ import {
   type SteerResult,
   type AgentSlashCommand,
   type AgentStreamEvent,
+  type AgentHistoryStages,
   type AgentTimelineItem,
   type ToolCallTimelineItem,
   type AgentUsage,
@@ -3707,6 +3708,12 @@ export class CodexAppServerAgentSession implements AgentSession {
   private persistedHistory: PersistedTimelineEntry[] = [];
   private loadingPersistedHistory = false;
   private persistedProviderSubagentEvents: AgentStreamEvent[] = [];
+  /** A closed thread's sub-agent histories, read once its own timeline is handed over. */
+  private deferredSubAgentHistory: {
+    load: Promise<void> | null;
+    run: () => Promise<void>;
+    release: () => Promise<void>;
+  } | null = null;
   private pendingPermissions = new Map<string, AgentPermissionRequest>();
   private mcpElicitationPermissionIds = new Map<number, string>();
   private pendingPermissionHandlers = new Map<string, CodexPendingPermissionHandler>();
@@ -4294,27 +4301,64 @@ export class CodexAppServerAgentSession implements AgentSession {
         if (error instanceof CodexHistoryLoadAbandonedError) throw error;
         this.logRolloutFallback(threadIdToRead, error);
       }
+      // A sub-agent read after the session closed must not start an app-server nobody disposes.
+      if (this.closed) throw new CodexHistoryLoadAbandonedError();
       fallback.client ??= await this.openHistoryClient();
       reads.appServer += 1;
       return readCodexThread(fallback.client, threadIdToRead);
     };
+    const release = async (): Promise<void> => {
+      const client = fallback.client;
+      fallback.client = null;
+      await client?.dispose();
+    };
+    let subAgentRoutes: readonly PersistedSubAgentRoute[];
     try {
-      await this.loadThreadHistory(readThread, slicer);
+      subAgentRoutes = await this.loadThreadHistory(readThread, slicer, { deferSubAgents: true });
     } catch (error) {
+      await release();
       if (error instanceof CodexHistoryLoadAbandonedError) throw this.createClosedError();
       throw error;
-    } finally {
-      await fallback.client?.dispose();
     }
-    this.logger.info(
-      {
-        threadId,
-        durationMs: Math.round(performance.now() - startedAt),
-        ...reads,
-        timelineItems: this.persistedHistory.length,
-      },
-      "Loaded Codex history",
-    );
+    const timelineMs = Math.round(performance.now() - startedAt);
+    const timelineItems = this.persistedHistory.length;
+    const finish = async (): Promise<void> => {
+      try {
+        await this.replayPersistedSubAgentHistories(readThread, subAgentRoutes, slicer);
+      } catch (error) {
+        if (error instanceof CodexHistoryLoadAbandonedError) throw this.createClosedError();
+        throw error;
+      } finally {
+        await release();
+      }
+      this.logger.info(
+        {
+          threadId,
+          durationMs: Math.round(performance.now() - startedAt),
+          timelineMs,
+          ...reads,
+          timelineItems,
+        },
+        "Loaded Codex history",
+      );
+    };
+    if (subAgentRoutes.length === 0) {
+      await finish();
+      return;
+    }
+    this.deferredSubAgentHistory = { load: null, run: finish, release };
+  }
+
+  /** Reads the sub-agent histories a closed thread's own timeline was handed over without. */
+  private async loadDeferredSubAgentHistory(): Promise<void> {
+    const deferred = this.deferredSubAgentHistory;
+    if (!deferred) return;
+    deferred.load ??= deferred.run();
+    try {
+      await deferred.load;
+    } finally {
+      if (this.deferredSubAgentHistory === deferred) this.deferredSubAgentHistory = null;
+    }
   }
 
   private logRolloutFallback(threadId: string, error: unknown): void {
@@ -4337,11 +4381,17 @@ export class CodexAppServerAgentSession implements AgentSession {
     );
   }
 
+  /**
+   * With `deferSubAgents` the sub-agents' own histories are left unread and their routes
+   * returned: the thread's timeline does not depend on them, and in a long thread they are most
+   * of the bytes.
+   */
   private async loadThreadHistory(
     readThread: CodexThreadReadRequest,
     slicer: CodexHistorySlicer,
-  ): Promise<void> {
-    if (!this.currentThreadId) return;
+    options?: { deferSubAgents?: boolean },
+  ): Promise<readonly PersistedSubAgentRoute[]> {
+    if (!this.currentThreadId) return [];
     const threadId = this.currentThreadId;
 
     const history = await loadCodexThreadHistoryTimeline({
@@ -4356,11 +4406,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.subAgentCallIdByChildThreadId.clear();
     this.pendingSubAgentNotificationsByThreadId.clear();
     this.persistedProviderSubagentEvents = [];
-    this.loadingPersistedHistory = true;
-    try {
-      await this.loadPersistedSubAgentHistories(readThread, subAgentRoutes, slicer);
-    } finally {
-      this.loadingPersistedHistory = false;
+    if (!options?.deferSubAgents) {
+      await this.replayPersistedSubAgentHistories(readThread, subAgentRoutes, slicer);
     }
     for (const entry of timeline) {
       if (slicer.due) await slicer.pause();
@@ -4378,6 +4425,21 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     this.persistedHistory = timeline;
     this.historyPending = timeline.length > 0;
+    return options?.deferSubAgents ? subAgentRoutes : [];
+  }
+
+  /** Replays sub-agent histories into the events `streamHistory` hands over. */
+  private async replayPersistedSubAgentHistories(
+    readThread: CodexThreadReadRequest,
+    routes: readonly PersistedSubAgentRoute[],
+    slicer: CodexHistorySlicer,
+  ): Promise<void> {
+    this.loadingPersistedHistory = true;
+    try {
+      await this.loadPersistedSubAgentHistories(readThread, routes, slicer);
+    } finally {
+      this.loadingPersistedHistory = false;
+    }
   }
 
   private async loadPersistedSubAgentHistories(
@@ -4975,6 +5037,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+    await this.loadDeferredSubAgentHistory();
     if (
       (!this.historyPending || this.persistedHistory.length === 0) &&
       this.persistedProviderSubagentEvents.length === 0
@@ -5001,6 +5064,42 @@ export class CodexAppServerAgentSession implements AgentSession {
         item: entry.item,
         timestamp: entry.timestamp,
       };
+    }
+  }
+
+  /**
+   * The thread's own timeline is complete before its sub-agents' rollouts are read, so it is
+   * handed over first; those rollouts are read when `rest` is.
+   */
+  streamHistoryTimelineFirst(): AgentHistoryStages {
+    return { timeline: this.streamHistoryTimeline(), rest: this.streamHistoryAfterTimeline() };
+  }
+
+  private async *streamHistoryTimeline(): AsyncGenerator<AgentStreamEvent> {
+    if (!this.historyPending) return;
+    const history = this.persistedHistory;
+    this.persistedHistory = [];
+    const slicer = new CodexHistorySlicer();
+    for (const entry of history) {
+      if (slicer.due) await slicer.pause();
+      yield {
+        type: "timeline",
+        provider: CODEX_PROVIDER,
+        item: entry.item,
+        timestamp: entry.timestamp,
+      };
+    }
+  }
+
+  private async *streamHistoryAfterTimeline(): AsyncGenerator<AgentStreamEvent> {
+    await this.loadDeferredSubAgentHistory();
+    const providerSubagents = this.persistedProviderSubagentEvents;
+    this.persistedProviderSubagentEvents = [];
+    this.historyPending = false;
+    const slicer = new CodexHistorySlicer();
+    for (const event of providerSubagents) {
+      if (slicer.due) await slicer.pause();
+      yield event;
     }
   }
 
@@ -5559,6 +5658,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.activeClientMessageId = null;
     this.pendingForegroundTurnIdentification?.resolve(null);
     this.pendingForegroundTurnIdentification = null;
+    const deferredSubAgentHistory = this.deferredSubAgentHistory;
+    this.deferredSubAgentHistory = null;
+    await deferredSubAgentHistory?.release();
     await this.disposeClient();
     this.currentThreadId = null;
   }

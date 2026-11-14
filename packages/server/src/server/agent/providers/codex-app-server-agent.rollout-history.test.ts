@@ -404,6 +404,119 @@ describe("Codex closed-thread history", () => {
   });
 });
 
+describe("Codex closed-thread history handed over timeline first", () => {
+  interface StagedRead {
+    timeline: AgentStreamEvent[];
+    rest: AgentStreamEvent[];
+    readsAfterTimeline: string[];
+    threadReads: string[];
+    subAgentRoutes: Array<[string, string]>;
+    rewindPoints: RewindPoint[];
+  }
+
+  async function readStaged(
+    threadId: string,
+    home: string,
+    server = threadReadServer(),
+  ): Promise<StagedRead> {
+    const session = historySession(threadId, home, server);
+    try {
+      await session.connect();
+      const stages = session.streamHistoryTimelineFirst();
+      const timeline: AgentStreamEvent[] = [];
+      for await (const event of stages.timeline) timeline.push(event);
+      const readsAfterTimeline = [...server.threadReads];
+      const rest: AgentStreamEvent[] = [];
+      for await (const event of stages.rest) rest.push(event);
+      const internals = asInternals<SessionInternals>(session);
+      return {
+        timeline,
+        rest,
+        readsAfterTimeline,
+        threadReads: server.threadReads,
+        subAgentRoutes: Array.from(internals.subAgentCallIdByChildThreadId.entries()),
+        rewindPoints: timeline.flatMap((event): RewindPoint[] => {
+          if (event.type !== "timeline" || event.item.type !== "user_message") return [];
+          const messageId = event.item.messageId;
+          if (!messageId) return [];
+          return [{ messageId, point: internals.codexUserMessageTurns().resolve(messageId) }];
+        }),
+      };
+    } finally {
+      await session.close();
+    }
+  }
+
+  test.each(FIXTURE_THREADS)(
+    "hands over the %s thread's events as a full read does, its timeline first",
+    async (name) => {
+      if (name === "compressed" && !fixture.compressed) return;
+      const threadId = fixture.threads[name];
+
+      const full = await readHistory(threadId, codexHome);
+      const staged = await readStaged(threadId, codexHome);
+
+      expect(staged.timeline.length).toBeGreaterThan(0);
+      expect(staged.timeline).toEqual(full.events.filter((event) => event.type === "timeline"));
+      expect(staged.rest).toEqual(full.events.filter((event) => event.type !== "timeline"));
+      expect(staged.subAgentRoutes).toEqual(full.subAgentRoutes);
+      expect(staged.rewindPoints).toEqual(full.rewindPoints);
+    },
+  );
+
+  test("reads the sub-agents' threads only once the rest is read", async () => {
+    const threads = ROLLOUT_FIXTURE_THREADS;
+    const server = threadReadServer();
+
+    const staged = await readStaged(threads.root, emptyCodexHome, server);
+
+    expect(staged.readsAfterTimeline).toEqual([threads.root]);
+    expect(staged.threadReads).toEqual([threads.root, threads.child, threads.grandchild]);
+    expect(staged.rest.length).toBeGreaterThan(0);
+    expect(server.appServers()).toBe(1);
+  });
+
+  test("closing before the rest is read stops the app-server the timeline started", async () => {
+    const server = threadReadServer();
+    const exits: boolean[] = [];
+    const session = new CodexAppServerAgentSession(
+      config(),
+      {
+        sessionId: ROLLOUT_FIXTURE_THREADS.root,
+        metadata: { cwd: FIXTURE_CWD, model: "gpt-5.4" },
+      },
+      createTestLogger(),
+      async () => {
+        const child = await server.spawn();
+        const index = exits.push(false) - 1;
+        child.once("exit", () => {
+          exits[index] = true;
+        });
+        return child;
+      },
+      { codexHome: emptyCodexHome },
+      false,
+      false,
+      false,
+      undefined,
+      "history",
+    );
+    await session.connect();
+    const stages = session.streamHistoryTimelineFirst();
+    for await (const _event of stages.timeline) {
+      // The timeline needs only the thread's own read.
+    }
+    // Held for the sub-agents the rest would read.
+    expect(exits).toEqual([false]);
+
+    await session.close();
+
+    expect(exits).toEqual([true]);
+    expect(server.threadReads).toEqual([ROLLOUT_FIXTURE_THREADS.root]);
+    expect(server.appServers()).toBe(1);
+  });
+});
+
 describe("Codex closed-thread history pacing", () => {
   const threadId = "01a30000-0000-7000-8000-0000000000aa";
 

@@ -641,6 +641,17 @@ export interface AgentCreateSessionOptions {
 /** What a resumed session is for: driving the agent, or reading what it already did. */
 export type AgentResumePurpose = "interactive" | "history";
 
+/**
+ * `streamHistory` in two parts. `timeline` yields every `timeline` event `streamHistory` would,
+ * in the same order, and nothing else; `rest` then yields its other events, also in order.
+ * Read `timeline` to its end before `rest`. The split lets a reader show a closed agent's
+ * timeline while the provider is still reading its subagents' transcripts.
+ */
+export interface AgentHistoryStages {
+  timeline: AsyncGenerator<AgentStreamEvent>;
+  rest: AsyncGenerator<AgentStreamEvent>;
+}
+
 /** Runtime-only intent for a persisted-session resume. Never persist this option. */
 export interface AgentResumeSessionOptions {
   /** Defaults to interactive. History loading may be read-only for archived native sessions. */
@@ -678,6 +689,8 @@ export interface AgentSession {
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;
   subscribe(callback: (event: AgentStreamEvent) => void): () => void;
   streamHistory(): AsyncGenerator<AgentStreamEvent>;
+  /** Implemented where a provider can finish the timeline well before the rest of its history. */
+  streamHistoryTimelineFirst?(): AgentHistoryStages;
   getRuntimeInfo(): Promise<AgentRuntimeInfo>;
   getAvailableModes(): Promise<AgentMode[]>;
   getCurrentMode(): Promise<string | null>;

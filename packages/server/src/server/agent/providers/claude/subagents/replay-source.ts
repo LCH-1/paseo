@@ -379,7 +379,34 @@ export function observeReplaySubagents(
 export function* observeReplaySubagentsSteps(
   input: ClaudeReplaySubagentsInput,
 ): ClaudeReplaySteps<ClaudeReplaySubagentsResult> {
-  const observations: SubagentObservation[] = [];
+  const { resolved, toolOwners } = yield* resolveReplaySubagentsSteps(input);
+  const observations = yield* observeResolvedReplaySubagentsSteps(resolved, input.convertEntry);
+  return { observations, toolOwners };
+}
+
+/** A subagent admitted by its parent's declaration, in the order replay admitted it. */
+export interface ClaudeResolvedReplaySubagent {
+  subagent: ClaudeReplaySubagentInput;
+  parent: ClaudeReplayParentFacts;
+  /** The id this subagent is declared under. */
+  id: string;
+  ownerId?: string;
+}
+
+export interface ClaudeResolvedReplaySubagents {
+  resolved: ClaudeResolvedReplaySubagent[];
+  toolOwners: ReadonlyMap<string, string>;
+}
+
+/**
+ * Which subagents replay admits and which tool calls they own: everything the parent's own
+ * timeline depends on. Converting their entries into observations is the costly part of replay
+ * and is left to `observeResolvedReplaySubagentsSteps`, so a caller can show the parent first.
+ */
+export function* resolveReplaySubagentsSteps(
+  input: Omit<ClaudeReplaySubagentsInput, "convertEntry">,
+): ClaudeReplaySteps<ClaudeResolvedReplaySubagents> {
+  const resolvedSubagents: ClaudeResolvedReplaySubagent[] = [];
   const toolOwners = new Map<string, string>();
   const unresolved = [...input.subagents].sort(
     (left, right) => (left.meta?.spawnDepth ?? 1) - (right.meta?.spawnDepth ?? 1),
@@ -401,19 +428,31 @@ export function* observeReplaySubagentsSteps(
 
       // Only proven descendants may own notifications; ambient sidecars cannot claim them.
       yield* recordReplayToolOwnersSteps(toolOwners, subagent.entries, link.id);
-      const subagentObservations = yield* observeSubagentSteps(
-        subagent,
-        parent,
-        input.convertEntry,
-        ownerId,
-      );
-      for (const observation of subagentObservations) observations.push(observation);
+      resolvedSubagents.push({ subagent, parent, id: link.id, ...(ownerId ? { ownerId } : {}) });
       if (subagent.parentFacts) resolvedParents.set(link.id, subagent.parentFacts);
       unresolved.splice(index, 1);
       madeProgress = true;
     }
   }
-  return { observations, toolOwners };
+  return { resolved: resolvedSubagents, toolOwners };
+}
+
+/** The observations of admitted subagents, in admission order. */
+export function* observeResolvedReplaySubagentsSteps(
+  resolved: readonly ClaudeResolvedReplaySubagent[],
+  convertEntry: (entry: ClaudeReplayEntry) => AgentTimelineItem[],
+): ClaudeReplaySteps<SubagentObservation[]> {
+  const observations: SubagentObservation[] = [];
+  for (const { subagent, parent, ownerId } of resolved) {
+    const subagentObservations = yield* observeSubagentSteps(
+      subagent,
+      parent,
+      convertEntry,
+      ownerId,
+    );
+    for (const observation of subagentObservations) observations.push(observation);
+  }
+  return observations;
 }
 
 function resolveReplayOwner(

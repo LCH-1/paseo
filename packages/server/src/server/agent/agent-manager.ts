@@ -1483,7 +1483,26 @@ export class AgentManager {
     record: StoredAgentRecord,
     options?: AgentTimelineFetchOptions,
   ): Promise<AgentTimelineFetchResult> {
-    return this.trackAgentRegistrationOperation(
+    return this.readStoredHistory(record, options, "timeline");
+  }
+
+  /**
+   * With `until: "timeline"` this settles once the requested page can be answered; with
+   * `"complete"` once the history's provider subagents are seeded too. A provider that reads its
+   * subagents after its own timeline answers the page first and finishes the rest in the same
+   * lifecycle lane, so nothing that reads, resumes or changes this agent starts before the read
+   * ends.
+   */
+  private readStoredHistory(
+    record: StoredAgentRecord,
+    options: AgentTimelineFetchOptions | undefined,
+    until: "timeline" | "complete",
+  ): Promise<AgentTimelineFetchResult> {
+    let answerEarly: (result: AgentTimelineFetchResult) => void = () => undefined;
+    const answered = new Promise<AgentTimelineFetchResult>((resolveAnswer) => {
+      answerEarly = resolveAnswer;
+    });
+    const complete = this.trackAgentRegistrationOperation(
       this.runLifecycleMutation(record.id, async () => {
         this.assertAcceptingAgentRegistrations();
         await this.closeTemporaryHistoryReader(record.id);
@@ -1504,10 +1523,37 @@ export class AgentManager {
           if (!this.timelineStore.has(record.id)) this.timelineStore.initialize(record.id);
           return this.timelineStore.fetch(record.id, options);
         }
-        const { rows, providerSubagentEvents } = await this.readClosedProviderHistory(
-          record,
-          handle,
-        );
+        return this.readClosedProviderTimeline(record, handle, options, answerEarly);
+      }),
+    );
+    // A page answered early stays answered; a later failure only discards what it seeded.
+    return until === "complete" ? complete : Promise.race([answered, complete]);
+  }
+
+  private async readClosedProviderTimeline(
+    record: StoredAgentRecord,
+    handle: AgentPersistenceHandle,
+    options: AgentTimelineFetchOptions | undefined,
+    answerEarly: (result: AgentTimelineFetchResult) => void,
+  ): Promise<AgentTimelineFetchResult> {
+    // Seed early only where no timeline exists yet, so a failed read can leave it that way.
+    const canSeedEarly = !this.timelineStore.has(record.id);
+    let seededEarly = false;
+    try {
+      const { rows, providerSubagentEvents } = await this.readClosedProviderHistory(
+        record,
+        handle,
+        canSeedEarly
+          ? (timelineRows) => {
+              // Every row is read; only the provider's subagents remain. The page these
+              // rows give is the page the finished read gives, at the same seqs and epoch.
+              this.timelineStore.initialize(record.id, { rows: timelineRows });
+              seededEarly = true;
+              answerEarly(this.timelineStore.fetch(record.id, options));
+            }
+          : undefined,
+      );
+      if (!seededEarly) {
         // Some providers return an empty stream when the transcript is missing or
         // unreadable. A successful reset would erase the client's cached conversation.
         if (rows.length === 0) {
@@ -1516,15 +1562,28 @@ export class AgentManager {
         // Collect first, then seed once. Concurrent readers share the lifecycle lane
         // and this epoch; no registry write, live session, or timeline deletion occurs.
         this.timelineStore.initialize(record.id, { rows });
-        // A later resume treats the seeded timeline as primed and skips the replay,
-        // so the replay's subagents are seeded here too.
+      }
+      // A later resume treats the seeded timeline as primed and skips the replay,
+      // so the replay's subagents are seeded here too.
+      this.providerSubagents.deleteParent(record.id);
+      for (const event of providerSubagentEvents) {
+        this.providerSubagents.apply(record.id, event.provider, event.event);
+      }
+      return this.timelineStore.fetch(record.id, options);
+    } catch (error) {
+      if (seededEarly) {
+        // A resume would take the early rows as primed and never replay the subagents the
+        // read failed to finish. Leave no timeline, as a read that fails outright does; the
+        // next read starts over under a new epoch, so a client resets instead of mixing.
+        this.timelineStore.delete(record.id);
         this.providerSubagents.deleteParent(record.id);
-        for (const event of providerSubagentEvents) {
-          this.providerSubagents.apply(record.id, event.provider, event.event);
-        }
-        return this.timelineStore.fetch(record.id, options);
-      }),
-    );
+        this.logger.warn(
+          { err: error, agentId: record.id },
+          "Closed agent history failed after its timeline was answered",
+        );
+      }
+      throw error;
+    }
   }
 
   private async readRetainedOrCommittedTimeline(
@@ -1555,9 +1614,14 @@ export class AgentManager {
     return committed.window.maxSeq > 0 ? committed : null;
   }
 
+  /**
+   * `onTimelineComplete` is called once with every row, before the provider's subagents are
+   * read, when the provider can split its history that way and the timeline is not empty.
+   */
   private async readClosedProviderHistory(
     record: StoredAgentRecord,
     handle: AgentPersistenceHandle,
+    onTimelineComplete?: (rows: AgentTimelineRow[]) => void,
   ): Promise<ClosedProviderHistory> {
     const client = this.requireClient(handle.provider);
     const config = await this.normalizeConfig(
@@ -1583,22 +1647,37 @@ export class AgentManager {
     this.temporaryHistoryReaders.set(record.id, session);
     const rows: AgentTimelineRow[] = [];
     const providerSubagentEvents: ProviderSubagentHistoryEvent[] = [];
+    const collect = (rawEvent: AgentStreamEvent): void => {
+      const event = limitAgentStreamEventContent(rawEvent);
+      if (event.type === "provider_subagent") {
+        providerSubagentEvents.push(event);
+        return;
+      }
+      if (event.type !== "timeline") return;
+      const item = projectAgentMessage(event.item);
+      if (!item) return;
+      rows.push({
+        seq: rows.length + 1,
+        timestamp: event.timestamp ?? record.createdAt,
+        item,
+        ...(event.turnId ? { turnId: event.turnId } : {}),
+      });
+    };
     try {
-      for await (const rawEvent of session.streamHistory()) {
-        const event = limitAgentStreamEventContent(rawEvent);
-        if (event.type === "provider_subagent") {
-          providerSubagentEvents.push(event);
-          continue;
+      const stages = onTimelineComplete ? session.streamHistoryTimelineFirst?.() : undefined;
+      if (!stages) {
+        for await (const rawEvent of session.streamHistory()) collect(rawEvent);
+        return { rows, providerSubagentEvents };
+      }
+      for await (const rawEvent of stages.timeline) collect(rawEvent);
+      const timelineRows = rows.length;
+      // An empty timeline stays an error once the reader is closed, as without the split.
+      if (timelineRows > 0) onTimelineComplete?.(rows);
+      for await (const rawEvent of stages.rest) {
+        collect(rawEvent);
+        if (timelineRows > 0 && rows.length !== timelineRows) {
+          throw new Error(`Provider history for agent ${record.id} added rows after its timeline`);
         }
-        if (event.type !== "timeline") continue;
-        const item = projectAgentMessage(event.item);
-        if (!item) continue;
-        rows.push({
-          seq: rows.length + 1,
-          timestamp: event.timestamp ?? record.createdAt,
-          item,
-          ...(event.turnId ? { turnId: event.turnId } : {}),
-        });
       }
       return { rows, providerSubagentEvents };
     } finally {
@@ -1671,7 +1750,7 @@ export class AgentManager {
   async readStoredProviderSubagents(
     record: StoredAgentRecord,
   ): Promise<ProviderSubagentDescriptor[]> {
-    await this.readStoredTimeline(record, { direction: "tail", limit: 1 });
+    await this.readStoredHistory(record, { direction: "tail", limit: 1 }, "complete");
     return this.providerSubagents.list(record.id);
   }
 
@@ -1680,7 +1759,7 @@ export class AgentManager {
     subagentId: string,
     options?: AgentTimelineFetchOptions,
   ): Promise<ProviderSubagentTimelineRead | null> {
-    await this.readStoredTimeline(record, { direction: "tail", limit: 1 });
+    await this.readStoredHistory(record, { direction: "tail", limit: 1 }, "complete");
     const descriptor = this.providerSubagents.get(record.id, subagentId);
     if (!descriptor) return null;
     return {
