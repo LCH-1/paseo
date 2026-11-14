@@ -461,11 +461,13 @@ export class WorkspaceReconciliationService {
     const readCheckout = (cwd: string): Promise<ProjectCheckoutLitePayload> => {
       const existing = checkoutReads.find((read) => areEquivalentPaths(read.cwd, cwd));
       if (existing) return existing.checkout;
-      const waitForObserved =
-        observedWait && observable.some((candidate) => areEquivalentPaths(candidate, cwd))
-          ? observedWait
-          : null;
-      const checkout = this.readCheckout(cwd, checkoutRead, waitForObserved);
+      // Under the workspace's own spelling: that is the directory a client registers and watches.
+      const observedAs = observable.find((candidate) => areEquivalentPaths(candidate, cwd));
+      const checkout = this.readCheckout(
+        cwd,
+        checkoutRead,
+        observedWait && observedAs !== undefined ? { wait: observedWait, cwd: observedAs } : null,
+      );
       checkoutReads.push({ cwd, checkout });
       return checkout;
     };
@@ -785,11 +787,11 @@ export class WorkspaceReconciliationService {
   private async readCheckout(
     cwd: string,
     checkoutRead?: WorkspaceGitCheckoutOptions,
-    observedWait?: ObservedCheckoutWait | null,
+    observable?: { wait: ObservedCheckoutWait; cwd: string } | null,
   ): Promise<ProjectCheckoutLitePayload> {
-    if (observedWait) {
-      const observed = await observedWait.wait(cwd);
-      if (observed) return observed;
+    if (observable) {
+      const observed = await observable.wait.wait(observable.cwd);
+      if (observed) return { ...observed, cwd };
     }
     if (!this.workspaceGitService) {
       return {

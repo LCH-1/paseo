@@ -1960,7 +1960,7 @@ describe("WorkspaceReconciliationService boot pass and the first client's refres
    * A Git project with its main checkout, and a plain directory project. The Git checkout counts
    * as observed once `observe` names it; timers run only when the test runs them.
    */
-  function createBootHarness(options: { bootObservedWaitMs?: number } = {}) {
+  function createBootHarness(options: { bootObservedWaitMs?: number; rootSuffix?: string } = {}) {
     const gitRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-boot-git-")));
     const plainRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-boot-plain-")));
     tempDirs.push(gitRoot, plainRoot);
@@ -1969,7 +1969,7 @@ describe("WorkspaceReconciliationService boot pass and the first client's refres
       "p-git",
       createPersistedProjectRecord({
         projectId: "p-git",
-        rootPath: gitRoot,
+        rootPath: `${gitRoot}${options.rootSuffix ?? ""}`,
         kind: "git",
         displayName: "git",
         createdAt: timestamp,
@@ -2100,6 +2100,16 @@ describe("WorkspaceReconciliationService boot pass and the first client's refres
     // Converged from the observed checkout all the same.
     expect(harness.workspaces.get("w-git")).toMatchObject({ branch: "new-branch" });
     expect(harness.pendingTimerCount()).toBe(0);
+    harness.service.dispose();
+  });
+
+  test("takes the observed checkout for a project root spelled apart from its workspace", async () => {
+    const harness = createBootHarness({ rootSuffix: path.sep });
+    harness.observed.add(harness.gitRoot);
+    await harness.service.start();
+    await harness.service.reconcileNow();
+
+    expect(harness.readCwds()).toEqual([harness.plainRoot]);
     harness.service.dispose();
   });
 
