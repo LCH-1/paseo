@@ -129,6 +129,14 @@ function spawnProcessFor(launch: LaunchedQuery, child: ChildProcess): void {
   launch.options.spawnClaudeCodeProcess?.(SPAWN_OPTIONS);
 }
 
+/** Records `label` in `order` once `promise` settles. */
+async function settledOrder(order: string[], promise: Promise<unknown>, label: string) {
+  await promise;
+  order.push(label);
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+
 async function createSession(
   queryFactory: (input: ClaudeQueryInput) => Query,
   config: Partial<AgentSessionConfig> = {},
@@ -339,6 +347,57 @@ describe("Claude runtime prewarm", () => {
     } finally {
       await session.close();
     }
+  });
+
+  test("a prewarm that arrives while an unused prewarmed process is being stopped starts no second process", async () => {
+    let finishReturn!: () => void;
+    const returnHeld = new Promise<void>((resolve) => {
+      finishReturn = resolve;
+    });
+    const { queryFactory, order } = createQueryFactory({
+      holdReturn: (launchIndex) => (launchIndex === 0 ? returnHeld : undefined),
+    });
+    const session = await createSession(queryFactory);
+
+    try {
+      await session.prewarmRuntime?.();
+      const release = session.releasePrewarmedRuntime?.();
+
+      // Started now, it would resume the conversation the stopping process still holds.
+      await expect(session.prewarmRuntime?.()).resolves.toBe(false);
+
+      finishReturn();
+      await expect(release).resolves.toBe(true);
+      expect(order).toEqual(["launch#0", "returned#0"]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("closing the session while an unused prewarmed process is being stopped returns only once that process is gone", async () => {
+    let finishReturn!: () => void;
+    const returnHeld = new Promise<void>((resolve) => {
+      finishReturn = resolve;
+    });
+    const { queryFactory, launched, order } = createQueryFactory({
+      holdReturn: (launchIndex) => (launchIndex === 0 ? returnHeld : undefined),
+    });
+    const session = await createSession(queryFactory);
+    const child = createChildProcessStub();
+
+    await session.prewarmRuntime?.();
+    spawnProcessFor(launched[0]!, child);
+    const release = session.releasePrewarmedRuntime?.();
+    const closed = settledOrder(order, session.close(), "closed");
+    await tick();
+    expect(order).toEqual(["launch#0"]);
+
+    finishReturn();
+    await closed;
+    await expect(release).resolves.toBe(true);
+
+    expect(order).toEqual(["launch#0", "returned#0", "closed"]);
+    expect(child.killSignals).not.toEqual([]);
   });
 
   test("stops an unused prewarmed process on request without reporting it, and the next send starts Claude again", async () => {
