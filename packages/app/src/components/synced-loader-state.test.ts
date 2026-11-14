@@ -1,7 +1,42 @@
 import { describe, expect, test } from "vitest";
-import { getSyncedLoaderDotOpacity, getSyncedLoaderStep } from "./synced-loader-state";
+import {
+  getSyncedLoaderDotOpacity,
+  getSyncedLoaderMsUntilNextStep,
+  getSyncedLoaderStep,
+} from "./synced-loader-state";
 
 describe("synced loader state", () => {
+  test("waits exactly until the next step begins", () => {
+    // Step starts within one 950ms cycle: 0, 159, 317, 475, 634, 792, then 950 wraps to step 0.
+    const cases: [nowMs: number, waitMs: number][] = [
+      [0, 159],
+      [158, 1],
+      [159, 158],
+      [316, 1],
+      [317, 158],
+      [700, 92],
+      [949, 1],
+      [950, 159],
+      [1_000_000, 34],
+    ];
+
+    for (const [nowMs, waitMs] of cases) {
+      expect(getSyncedLoaderMsUntilNextStep(nowMs)).toBe(waitMs);
+      const step = getSyncedLoaderStep(nowMs);
+      expect(getSyncedLoaderStep(nowMs + waitMs - 1)).toBe(step);
+      expect(getSyncedLoaderStep(nowMs + waitMs)).toBe((step + 1) % 6);
+    }
+  });
+
+  test("never waits longer than one step", () => {
+    for (let nowMs = 0; nowMs < 2_000; nowMs += 1) {
+      const waitMs = getSyncedLoaderMsUntilNextStep(nowMs);
+      expect(waitMs).toBeGreaterThanOrEqual(1);
+      expect(waitMs).toBeLessThanOrEqual(159);
+      expect(getSyncedLoaderStep(nowMs + waitMs)).not.toBe(getSyncedLoaderStep(nowMs));
+    }
+  });
+
   test("advances through six wall-clock-aligned steps every 950 milliseconds", () => {
     const sampleTimes = [0, 158, 159, 316, 317, 474, 475, 633, 634, 791, 792, 949, 950];
 
