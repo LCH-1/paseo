@@ -2392,6 +2392,8 @@ class ClaudeAgentSession implements AgentSession {
   private compacting = false;
   private compactionMarkerOpen = false;
   private queryPumpPromise: Promise<void> | null = null;
+  /** The launch in progress, which every caller that needs Claude meanwhile shares. */
+  private queryLaunch: Promise<Query> | null = null;
   private queryRestartNeeded = false;
   private pendingInterruptTurnId: string | null = null;
   /**
@@ -3478,12 +3480,33 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private async ensureQuery(launchMode: PermissionMode = this.currentMode): Promise<Query> {
-    // Controls use the running turn's query. Pending launch settings take effect
-    // after that turn finishes, when its active query handle has been cleared.
-    if (this.query && (!this.queryRestartNeeded || this.activeForegroundQuery === this.query)) {
-      return this.query;
+    for (;;) {
+      // One Claude process per session. A caller that arrives while another starts it waits for
+      // that launch, then looks again: the launch may have failed, or a setting it already read
+      // may have changed meanwhile.
+      const pending = this.queryLaunch;
+      if (pending) {
+        await pending.catch(() => undefined);
+        continue;
+      }
+      // Controls use the running turn's query. Pending launch settings take effect
+      // after that turn finishes, when its active query handle has been cleared.
+      if (this.query && (!this.queryRestartNeeded || this.activeForegroundQuery === this.query)) {
+        return this.query;
+      }
+      return await this.startQueryLaunch(launchMode);
     }
+  }
 
+  private startQueryLaunch(launchMode: PermissionMode): Promise<Query> {
+    const launch = this.timeQueryLaunch(launchMode).finally(() => {
+      if (this.queryLaunch === launch) this.queryLaunch = null;
+    });
+    this.queryLaunch = launch;
+    return launch;
+  }
+
+  private async timeQueryLaunch(launchMode: PermissionMode): Promise<Query> {
     const launch = new ClaudeQueryLaunchTimer(this.queryRestartNeeded && this.query !== null);
     try {
       const query = await this.launchQuery(launchMode, launch);
@@ -3544,13 +3567,18 @@ class ClaudeAgentSession implements AgentSession {
     this.persistence = null;
 
     const input = createAsyncMessageInput<SDKUserMessage>();
+    // Cleared before the options are read, so a setting changed while they are built marks
+    // this launch stale and the next ensureQuery() starts Claude again.
+    this.queryRestartNeeded = false;
     const options = await this.buildOptions(launchMode);
     launch.lap("buildOptionsMs");
+    if (this.closed) {
+      throw new Error("Claude session is closed");
+    }
     this.logger.debug({ options: summarizeClaudeOptionsForLog(options) }, "claude query");
     this.input = input;
     // A fresh Claude process has no turn of its own in flight.
     this.mainTurnInFlight = false;
-    this.queryRestartNeeded = false;
     this.query = claudeQuery(
       { prompt: input.iterable, options },
       {
