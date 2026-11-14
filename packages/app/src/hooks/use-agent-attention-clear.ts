@@ -6,6 +6,7 @@ import {
   type AgentAttentionClearTrigger,
 } from "@/utils/agent-attention";
 import { getIsAppActivelyVisible } from "@/utils/app-visibility";
+import { subscribeToScreenLock } from "@/utils/screen-lock";
 import { isWeb } from "@/constants/platform";
 
 type AttentionReason = "finished" | "error" | "permission" | null | undefined;
@@ -112,6 +113,11 @@ export function useAgentAttentionClear({
     };
 
     const appStateSubscription = AppState.addEventListener("change", updateVisibility);
+    // A desktop unlock can reach this window with no DOM event behind it: a window opened on a
+    // locked session gets none from Chromium, and the main process's unlock may land after the
+    // window's own visibility and focus events. Without this the conversation on screen stays
+    // unread until the window happens to blur and focus again.
+    const stopWatchingScreenLock = subscribeToScreenLock(updateVisibility);
 
     if (isWeb && typeof document !== "undefined") {
       document.addEventListener("visibilitychange", updateVisibility);
@@ -120,6 +126,7 @@ export function useAgentAttentionClear({
 
       return () => {
         appStateSubscription.remove();
+        stopWatchingScreenLock();
         document.removeEventListener("visibilitychange", updateVisibility);
         window.removeEventListener("focus", updateVisibility);
         window.removeEventListener("blur", updateVisibility);
@@ -128,6 +135,7 @@ export function useAgentAttentionClear({
 
     return () => {
       appStateSubscription.remove();
+      stopWatchingScreenLock();
     };
   }, []);
 
