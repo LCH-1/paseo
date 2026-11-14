@@ -542,7 +542,11 @@ export class UsageSourceRegistry {
   }
 
   private noteQuietRenewal(line: RenewalLine): void {
-    const window = (this.quietRenewals ??= { from: this.now(), reasons: {}, groups: new Map() });
+    const window: QuietRenewalWindow = (this.quietRenewals ??= {
+      from: this.now(),
+      reasons: {},
+      groups: new Map(),
+    });
     window.reasons[line.reason] = (window.reasons[line.reason] ?? 0) + 1;
     const group = window.groups.get(line.group) ?? {
       renewals: 0,
