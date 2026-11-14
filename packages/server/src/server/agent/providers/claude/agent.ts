@@ -2333,6 +2333,10 @@ class ClaudeAgentSession implements AgentSession {
   private readonly resolveBinary: () => Promise<string>;
   private query: Query | null = null;
   private readonly exitedQueries = new WeakSet<Query>();
+  /** Queries a turn has been sent to. */
+  private readonly queriesWithTurn = new WeakSet<Query>();
+  /** The first turn sent to a query, until Claude's first message for it; see logFirstOutput. */
+  private firstOutputWait: { query: Query; startedAt: number; prewarmed: boolean } | null = null;
   private readonly harnessEnvironment: Record<string, string>;
   private readonly usageSessionKey = randomUUID();
   private childProcess: ChildProcess | null = null;
@@ -2576,6 +2580,7 @@ class ClaudeAgentSession implements AgentSession {
     this.activeTurnHasAssistantText = false;
     this.contextUsage.beginTurn();
     this.transitionTurnState("foreground", "foreground turn started");
+    const turnStartedAt = performance.now();
     this.clearRecentStderr();
     if (sdkUserMessageId) this.unstartedMessageUuids.add(sdkUserMessageId);
 
@@ -2625,6 +2630,7 @@ class ClaudeAgentSession implements AgentSession {
       }
       this.activeForegroundQuery = this.query;
       this.activeForegroundInput = this.input;
+      this.watchFirstOutput(turnStartedAt);
       this.startQueryPump();
       this.input.push(sdkMessage);
       setTimeout(() => {
@@ -4343,6 +4349,34 @@ class ClaudeAgentSession implements AgentSession {
     );
   }
 
+  /** Notes the first turn sent to the current query, before startQueryPump marks it used. */
+  private watchFirstOutput(turnStartedAt: number): void {
+    const query = this.query;
+    if (!query || this.queriesWithTurn.has(query)) return;
+    this.queriesWithTurn.add(query);
+    this.firstOutputWait = {
+      query,
+      startedAt: turnStartedAt,
+      prewarmed: this.prewarmedQuery === query,
+    };
+  }
+
+  /**
+   * How long the first send to a Claude process waited for its first message: the start-up it
+   * sat through, or none when the process was prewarmed, plus whatever else holds the first
+   * message back, such as reading the transcript. A launch line no longer shows that start-up
+   * once the flag-settings request is skipped. Logged when slow, and for every prewarmed
+   * process, so the gain shows next to the cold starts.
+   */
+  private logFirstOutput(query: Query): void {
+    const wait = this.firstOutputWait;
+    if (wait?.query !== query) return;
+    this.firstOutputWait = null;
+    const waitedMs = Math.round(performance.now() - wait.startedAt);
+    if (waitedMs <= SLOW_QUERY_LAUNCH_MS && !wait.prewarmed) return;
+    this.logger.info({ waitedMs, prewarmed: wait.prewarmed }, "Claude first output");
+  }
+
   private startQueryPump(): void {
     // Only a turn starts the pump, so a prewarmed query that gets one is in use.
     this.prewarmedQuery = null;
@@ -4412,6 +4446,7 @@ class ClaudeAgentSession implements AgentSession {
     };
     const handlePumpedMessage = async (message: SDKMessage): Promise<boolean> => {
       if (!ownsQuery()) return true;
+      this.logFirstOutput(activeQuery);
       logRawMessage(message);
       consecutiveInterruptAbortRecoveries = 0;
       if (await this.handleMissingResumedConversation(message, activeQuery)) {
