@@ -27,6 +27,10 @@ const mocks = vi.hoisted(() => ({
   logError: vi.fn(),
   appLogPath: "",
   getElectronLogFile: vi.fn(),
+  screenLock: {
+    refresh: vi.fn(() => true),
+    isLocked: vi.fn(() => false),
+  },
 }));
 
 vi.mock("electron", () => ({
@@ -73,6 +77,10 @@ vi.mock("./runtime-paths.js", () => ({
   })),
 }));
 
+vi.mock("../window/screen-lock/index.js", () => ({
+  getScreenLockTracker: () => mocks.screenLock,
+}));
+
 vi.mock("./cli/external.js", () => ({
   runExternalCliJsonCommand: mocks.runExternalCliJsonCommand,
   runExternalCliTextCommand: mocks.runExternalCliTextCommand,
@@ -114,6 +122,16 @@ describe("daemon-manager commands", () => {
         "\n",
       ),
     });
+  });
+
+  it("answers a renderer's screen-lock question from the OS, not the last state it heard", () => {
+    // The renderer asks when it regains focus after a missed unlock-screen; the tracker's cached
+    // state is what missed it.
+    mocks.screenLock.refresh.mockClear().mockReturnValueOnce(false);
+    mocks.screenLock.isLocked.mockClear().mockReturnValue(true);
+
+    expect(createDaemonCommandHandlers().desktop_get_screen_locked()).toBe(false);
+    expect(mocks.screenLock.refresh).toHaveBeenCalledTimes(1);
   });
 
   it("exposes updater diagnostics through the desktop command boundary", () => {
