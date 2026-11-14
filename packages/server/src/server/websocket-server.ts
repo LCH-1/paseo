@@ -94,6 +94,7 @@ import { resolveSessionAdmission } from "./session-admission-auth.js";
 import {
   compactRuntimeMetricsForLog,
   isNotableRuntimeMetricsWindow,
+  RUNTIME_METRICS_WINDOW_MS,
   WebSocketRuntimeMetricsWindow,
   type WebSocketRuntimeCounters,
   type WebSocketRuntimeDiagnosticSnapshot,
@@ -537,13 +538,14 @@ const WS_CLOSE_INVALID_HELLO = 4002;
 const WS_CLOSE_INCOMPATIBLE_PROTOCOL = 4003;
 const WS_CLOSE_SERVER_SHUTDOWN = 1001;
 const WS_PROTOCOL_VERSION = 1;
-const WS_RUNTIME_METRICS_FLUSH_MS = 30_000;
+const WS_RUNTIME_METRICS_FLUSH_MS = RUNTIME_METRICS_WINDOW_MS;
 // A metrics window without agent output or terminal frames looks like the one before it, so up to
 // this many are merged into one line (5 minutes). The merged line still counts the whole span.
 const WS_RUNTIME_METRICS_QUIET_WINDOWS = 10;
 // Standing state (sessions, memory, agents, Git service gauges) is logged with a notable window
-// and otherwise once per this many windows; each window still logs its own measurements.
-const WS_RUNTIME_METRICS_GAUGE_WINDOWS = 10;
+// and otherwise once per this many windows (30 minutes); each window still logs its own
+// measurements. Idle, every five-minute line carried the same state again (v1.0.14, measured).
+const WS_RUNTIME_METRICS_GAUGE_WINDOWS = 60;
 const LOG_DIGEST_FLUSH_MS = 60_000;
 const UNUSED_SOCKET_MAX_LIFETIME_MS = 5_000;
 const SLOW_REQUEST_METHOD_MAX_LENGTH = 120;
@@ -674,6 +676,8 @@ export class VoiceAssistantWebSocketServer {
   private applicationSocketLeaseInterval: ReturnType<typeof setInterval> | null = null;
   private readonly applicationSocketLease = new ApplicationSocketLease<WebSocketLike>();
   private eventLoopStalls: EventLoopStallObservers | null = null;
+  // Session requests started and not yet finished, by type: a stuck request's type stays visible.
+  private readonly inflightRequestTypes = new Map<string, number>();
   private unsubscribeSpeechReadiness: (() => void) | null = null;
   private unsubscribeDaemonConfigChange: (() => void) | null = null;
   private unsubscribeTerminalActivity: (() => void) | null = null;
@@ -2494,10 +2498,23 @@ export class VoiceAssistantWebSocketServer {
     if (controlRpc) {
       this.socketLogger(ws).warn(controlRpc, "ws_control_rpc_received");
     }
+    const requestType = message.message.type;
+    this.inflightRequestTypes.set(
+      requestType,
+      (this.inflightRequestTypes.get(requestType) ?? 0) + 1,
+    );
     const startMs = performance.now();
-    await activeConnection.session.handleMessage(message.message, ws);
-    const durationMs = performance.now() - startMs;
-    this.recordRequestLatency(message.message.type, durationMs);
+    let durationMs: number;
+    try {
+      await activeConnection.session.handleMessage(message.message, ws);
+    } finally {
+      // A request that failed took its time too; latency counts every finished request.
+      durationMs = performance.now() - startMs;
+      this.recordRequestLatency(requestType, durationMs);
+      const inflight = (this.inflightRequestTypes.get(requestType) ?? 1) - 1;
+      if (inflight > 0) this.inflightRequestTypes.set(requestType, inflight);
+      else this.inflightRequestTypes.delete(requestType);
+    }
 
     if (durationMs >= SLOW_REQUEST_THRESHOLD_MS) {
       await this.logSlowRequest(ws, activeConnection, message.message, durationMs);
@@ -2717,6 +2734,9 @@ export class VoiceAssistantWebSocketServer {
       memory: getProcessMemoryDiagnostics(),
       runtime: sessionMetrics,
       latency: runtimeMetrics.latency,
+      inflightRequestTypesTop: [...this.inflightRequestTypes]
+        .sort((left, right) => right[1] - left[1])
+        .slice(0, 12),
       agents: agentSnapshot,
       git: {
         commands: gitCommandMetrics,

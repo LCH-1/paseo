@@ -194,6 +194,20 @@ describe("WebSocketRuntimeMetricsWindow", () => {
     expect(metrics.hasStreamActivity()).toBe(true);
   });
 
+  // The log line counts requests by their latency entries, so they cover the inbound top 20.
+  it("keeps latency for as many request types as the inbound counts", () => {
+    const { metrics } = createMetricsWindow();
+    for (let index = 0; index < 22; index += 1) {
+      metrics.recordInboundSessionRequest(`request_${index}`);
+      metrics.recordRequestLatency(`request_${index}`, index + 1);
+    }
+
+    const snapshot = metrics.snapshotAndReset();
+
+    expect(snapshot.inboundSessionRequestTypesTop).toHaveLength(20);
+    expect(snapshot.latency).toHaveLength(20);
+  });
+
   it("resets the runtime window after producing a snapshot", () => {
     const { metrics, advanceClock } = createMetricsWindow();
     metrics.incrementCounter("helloNew");
@@ -230,6 +244,7 @@ describe("WebSocketRuntimeMetricsWindow", () => {
 function logPayload() {
   const { metrics, advanceClock } = createMetricsWindow();
   metrics.recordInboundMessage("session");
+  metrics.recordInboundSessionRequest("fetch_agent_timeline_request");
   metrics.recordRequestLatency("fetch_agent_timeline_request", 120);
   advanceClock(30_000);
   const window = metrics.snapshotAndReset();
@@ -238,15 +253,22 @@ function logPayload() {
     final: false,
     sessions: { activeConnections: 2, externalSessionKeys: 1, reconnectGraceSessions: 0 },
     sockets: { activeSockets: 2, pendingConnections: 0 },
-    eventLoopDelay: { p50Ms: 20.1, p99Ms: 31.4, maxMs: 40.2 },
-    uptimeSeconds: 120.5,
+    eventLoopDelay: { p50Ms: 20.1, p99Ms: 31.4, maxMs: 40.2, maxAt: 1_794_650_160_000 },
+    gc: { major: 0, majorMaxMs: 0, maxMs: 2.34, maxAt: 1_794_650_150_000 },
+    uptimeSeconds: 120.4,
     memory: { rss: 1, heapTotal: 1, heapUsed: 1, external: 1, arrayBuffers: 1 },
     runtime: { inflightRequests: 0, peakInflightRequests: 1 },
     agents: { total: 3 },
     git: {
       commands: {
+        concurrencyLimit: 8,
+        maxProcessesPerSecond: 64,
         submitted: 4,
+        started: 4,
+        completed: 4,
         failed: 0,
+        queueWaitMs: { count: 4, p50Ms: 0, p95Ms: 2, maxMs: 2 },
+        executionMs: { count: 4, p50Ms: 31, p95Ms: 40, maxMs: 40 },
         operationsTop: [["status", 4]],
         pendingProvenanceTop: [],
       },
@@ -273,7 +295,11 @@ describe("runtime metrics log lines", () => {
       sessions: { activeConnections: 2, externalSessionKeys: 1 },
       runtime: { peakInflightRequests: 1 },
       git: {
-        commands: { submitted: 4, operationsTop: [["status", 4]] },
+        commands: {
+          concurrencyLimit: 8,
+          maxProcessesPerSecond: 64,
+          operationsTop: [["status", 4]],
+        },
         workspaceService: {
           workspaceTargetCount: 6,
           fileObserver: { nativeEventCount: 12, lastReconciliationDurationMs: 0.2 },
@@ -294,10 +320,21 @@ describe("runtime metrics log lines", () => {
     }
     // The in-flight peak starts over every window; only the standing count is a gauge.
     expect(logged.runtime).toEqual({ peakInflightRequests: 1 });
-    expect(logged.git).toEqual({ commands: { submitted: 4, operationsTop: [["status", 4]] } });
+    // The Git limits are settings, not measurements: they are standing state.
+    expect(logged.git).toEqual({
+      commands: {
+        submitted: 4,
+        started: 4,
+        completed: 4,
+        queueWaitMs: { p95Ms: 2, maxMs: 2 },
+        executionMs: { p50Ms: 31, p95Ms: 40, maxMs: 40 },
+        operationsTop: [["status", 4]],
+      },
+    });
     expect(logged).toMatchObject({
-      eventLoopDelay: { maxMs: 40.2 },
-      uptimeSeconds: 120.5,
+      eventLoopDelay: { maxMs: 40.2, maxAt: 1_794_650_160_000 },
+      gc: { maxMs: 2.3, maxAt: 1_794_650_150_000 },
+      uptimeSeconds: 120,
       elided: "zeros+gauges",
     });
 
@@ -318,6 +355,23 @@ describe("runtime metrics log lines", () => {
         eventLoopDelay: { maxMs: 104.2, maxAt: 1_794_650_160_000 },
         gc: { major: 1, majorMaxMs: 98.7, maxMs: 98.7, maxAt: 1_794_650_159_902 },
       });
+    }
+  });
+
+  it("leaves out what another field of the line already says", () => {
+    for (const includeGauges of [true, false]) {
+      const logged = compactRuntimeMetricsForLog(logPayload(), { includeGauges });
+
+      // Every request a window finished is counted in its latency entry.
+      expect(logged).not.toHaveProperty("inboundSessionRequestTypesTop");
+      expect(logged.latency).toEqual([
+        { type: "fetch_agent_timeline_request", count: 1, maxMs: 120, p50Ms: 120, totalMs: 120 },
+      ]);
+      // A duration's sample count is the started or completed count beside it.
+      const commands = (logged.git as { commands: Record<string, Record<string, number>> })
+        .commands;
+      expect(commands.queueWaitMs).not.toHaveProperty("count");
+      expect(commands.executionMs).not.toHaveProperty("count");
     }
   });
 
@@ -352,6 +406,22 @@ describe("runtime metrics log lines", () => {
         git: { ...calm.git, commands: { ...calm.git.commands, submitted: 21 } },
       }),
     ).toBe(true);
+    // A merged quiet window spans ten windows: its Git count is a burst only at a burst's pace.
+    const merged = (submitted: number) =>
+      isNotableRuntimeMetricsWindow({
+        ...calm,
+        windowMs: 300_000,
+        git: { ...calm.git, commands: { ...calm.git.commands, submitted } },
+      });
+    expect(merged(150)).toBe(false);
+    expect(merged(201)).toBe(true);
+    // Five-minute windows reach 100ms most of the time while idle; a stall is twice that.
+    expect(
+      isNotableRuntimeMetricsWindow({
+        ...calm,
+        eventLoopDelay: { ...calm.eventLoopDelay, maxMs: 150 },
+      }),
+    ).toBe(false);
     expect(
       isNotableRuntimeMetricsWindow({ ...calm, counters: { ...calm.counters, originRejected: 1 } }),
     ).toBe(true);

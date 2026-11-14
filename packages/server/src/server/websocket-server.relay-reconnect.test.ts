@@ -1672,7 +1672,7 @@ describe("relay external socket reconnect behavior", () => {
     await server.close();
   });
 
-  test("logs each window's measurements every 30 seconds and standing state every 5 minutes", async () => {
+  test("logs each window's measurements every 30 seconds and standing state every 30 minutes", async () => {
     const { log, lines } = createCapturingLog();
     const server = createServer({ log });
     const socket = new MockSocket();
@@ -1689,25 +1689,26 @@ describe("relay external socket reconnect behavior", () => {
       await vi.advanceTimersByTimeAsync(30_000);
     };
 
-    for (let window = 0; window < 11; window += 1) await streamOneWindow();
+    for (let window = 0; window < 61; window += 1) await streamOneWindow();
 
     const logged = linesWithMessage(lines, "ws_runtime_metrics");
-    expect(logged).toHaveLength(11);
+    expect(logged).toHaveLength(61);
     expect(logged.map((line) => line.elided)).toEqual([
       "zeros",
-      ...Array.from({ length: 9 }, () => "zeros+gauges"),
+      ...Array.from({ length: 59 }, () => "zeros+gauges"),
       "zeros",
     ]);
     expect(logged[0]).toHaveProperty("runtime");
     expect(logged[0]).toHaveProperty("sessions.activeConnections", 1);
-    expect(logged[10]).toHaveProperty("sessions.activeConnections", 1);
-    for (const line of logged.slice(1, 10)) {
+    expect(logged[60]).toHaveProperty("sessions.activeConnections", 1);
+    for (const line of logged.slice(1, 60)) {
       expect(line).toMatchObject({
         windowMs: 30_000,
         outboundAgentStreamTypesTop: [["turn_completed", 1]],
-        git: { commands: expect.any(Object) },
       });
       expect(line).toHaveProperty("eventLoopDelay");
+      // The Git limits are settings; they ride with the standing state.
+      expect(line).not.toHaveProperty("git.commands.concurrencyLimit");
       expect(line).not.toHaveProperty("runtime");
       expect(line).not.toHaveProperty("sessions");
       expect(line).not.toHaveProperty("counters");
@@ -1719,6 +1720,25 @@ describe("relay external socket reconnect behavior", () => {
     };
     expect(getMetrics().counters).toMatchObject({ validationFailed: 0, helloNew: 0 });
     expect(getMetrics().git.workspaceService).toEqual(expect.any(Object));
+
+    await server.close();
+  });
+
+  // Idle, every merged line spans ten windows; it must not carry the same standing state each time.
+  test("logs standing state on a quiet five-minute line only every 30 minutes", async () => {
+    const { log, lines } = createCapturingLog();
+    const server = createServer({ log });
+    const socket = new MockSocket();
+    await attachRelayAndHello({ server, socket, clientId: "cid-runtime-metrics-quiet-gauges" });
+
+    await vi.advanceTimersByTimeAsync(30_000 + 6 * 300_000);
+
+    const logged = linesWithMessage(lines, "ws_runtime_metrics");
+    expect(logged.map((line) => [line.windowMs, line.elided])).toEqual([
+      [30_000, "zeros"],
+      ...Array.from({ length: 5 }, () => [300_000, "zeros+gauges"]),
+      [300_000, "zeros"],
+    ]);
 
     await server.close();
   });
@@ -1772,6 +1792,46 @@ describe("relay external socket reconnect behavior", () => {
     } finally {
       stallObserversMock.create = null;
     }
+  });
+
+  test("counts failed and running requests by type, not their arrivals", async () => {
+    const { log, lines } = createCapturingLog();
+    const server = createServer({ log });
+    const socket = new MockSocket();
+    await attachRelayAndHello({ server, socket, clientId: "cid-runtime-metrics-requests" });
+    const session = sessionMock.instances[0];
+
+    session.handleMessage.mockImplementationOnce(async () => {
+      throw new Error("provider exploded");
+    });
+    socket.emit(
+      "message",
+      JSON.stringify({ type: "session", message: providerDiagnosticRequest() }),
+    );
+    const held = holdNextSessionMessage(session);
+    socket.emit(
+      "message",
+      JSON.stringify({ type: "session", message: refreshAgentRequest("agent-stuck") }),
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    const [line] = linesWithMessage(lines, "ws_runtime_metrics");
+    expect(line).toMatchObject({
+      latency: [expect.objectContaining({ type: "provider_diagnostic_request", count: 1 })],
+      inflightRequestTypesTop: [["refresh_agent_request", 1]],
+    });
+    expect(line).not.toHaveProperty("inboundSessionRequestTypesTop");
+    expect((line!.latency as Array<Record<string, unknown>>)[0]).not.toHaveProperty("minMs");
+
+    held.finish();
+    await vi.advanceTimersByTimeAsync(300_000);
+    const [, next] = linesWithMessage(lines, "ws_runtime_metrics");
+    expect(next).toMatchObject({
+      latency: [expect.objectContaining({ type: "refresh_agent_request", count: 1 })],
+    });
+    expect(next).not.toHaveProperty("inflightRequestTypesTop");
+
+    await server.close();
   });
 
   test("reports the latest user activity any connected client reported", async () => {

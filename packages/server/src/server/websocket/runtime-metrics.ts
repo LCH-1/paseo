@@ -2,6 +2,9 @@ import type { SessionOutboundMessage, WSOutboundMessage } from "../messages.js";
 import type { ProcessMemoryDiagnostics } from "../process-diagnostics.js";
 import type { EventLoopDelaySnapshot, GcPauseSnapshot } from "./event-loop-stalls.js";
 
+/** One metrics window; quiet windows are merged into one line of several. */
+export const RUNTIME_METRICS_WINDOW_MS = 30_000;
+
 export interface WebSocketRuntimeCounters {
   connectedAwaitingHello: number;
   helloResumed: number;
@@ -65,6 +68,8 @@ export interface WebSocketRuntimeDiagnosticSnapshot<
   eventLoopDelay: EventLoopDelaySnapshot | null;
   /** The window's garbage collection pauses; absent where they are not observed. */
   gc?: GcPauseSnapshot | null;
+  /** Session requests running when the window closed, by type; absent where not tracked. */
+  inflightRequestTypesTop?: Array<[string, number]>;
   uptimeSeconds: number;
   memory: ProcessMemoryDiagnostics;
   runtime: TRuntime;
@@ -188,7 +193,8 @@ export class WebSocketRuntimeMetricsWindow {
       stats.push({ type, count, minMs, maxMs, p50Ms, totalMs });
     }
     stats.sort((a, b) => b.totalMs - a.totalMs);
-    return stats.slice(0, 15);
+    // As many types as the inbound request counts keep: the log line counts requests by these.
+    return stats.slice(0, 20);
   }
 
   private computeBufferedAmountStats(): WebSocketRuntimeMetricsSnapshot["bufferedAmount"] {
@@ -232,8 +238,12 @@ const CONNECTION_CHURN_COUNTERS: ReadonlySet<keyof WebSocketRuntimeCounters> = n
   "sessionCleanup",
   "relayExternalSocketAttached",
 ] as const);
-const NOTABLE_EVENT_LOOP_DELAY_MS = 100;
+// A five-minute idle line reached 100ms in three of four windows (v1.0.14, measured), so a stall
+// worth the full state is twice that. What any delay was is on every line: see `gc` and
+// `eventLoopDelay.maxAt`.
+const NOTABLE_EVENT_LOOP_DELAY_MS = 200;
 const NOTABLE_REQUEST_MS = 1_000;
+/** Git commands in one 30 second window; a merged window counts several windows' worth. */
 const NOTABLE_GIT_COMMANDS = 20;
 /** Blocks that describe standing state rather than what happened during the window. */
 const GAUGE_KEYS: ReadonlySet<string> = new Set([
@@ -257,12 +267,20 @@ const ZERO_ELIDED_KEYS: ReadonlySet<string> = new Set([
   "bufferedAmount",
   "gc",
 ]);
+/**
+ * Blocks the line leaves out because another block says the same: every request a window finished
+ * is counted in its latency entry. The diagnostics snapshot keeps them.
+ */
+const LOG_OMITTED_KEYS: ReadonlySet<string> = new Set(["inboundSessionRequestTypesTop"]);
+/** Git command fields that are settings rather than measurements, logged with standing state. */
+const GIT_COMMAND_SETTINGS = ["concurrencyLimit", "maxProcessesPerSecond"] as const;
 
 export interface RuntimeMetricsLogInput {
+  windowMs: number;
   final: boolean;
   counters: WebSocketRuntimeCounters;
   eventLoopDelay: { maxMs: number } | null;
-  latency: Array<{ maxMs: number }>;
+  latency: Array<{ maxMs: number; minMs?: number }>;
   git: { commands: { submitted: number }; workspaceService?: unknown };
 }
 
@@ -271,7 +289,8 @@ export function isNotableRuntimeMetricsWindow(payload: RuntimeMetricsLogInput): 
   if (payload.final) return true;
   if ((payload.eventLoopDelay?.maxMs ?? 0) >= NOTABLE_EVENT_LOOP_DELAY_MS) return true;
   if (payload.latency.some((entry) => entry.maxMs >= NOTABLE_REQUEST_MS)) return true;
-  if (payload.git.commands.submitted > NOTABLE_GIT_COMMANDS) return true;
+  const windows = Math.max(1, Math.round(payload.windowMs / RUNTIME_METRICS_WINDOW_MS));
+  if (payload.git.commands.submitted > NOTABLE_GIT_COMMANDS * windows) return true;
   return (Object.keys(payload.counters) as Array<keyof WebSocketRuntimeCounters>).some(
     (counter) => payload.counters[counter] > 0 && !CONNECTION_CHURN_COUNTERS.has(counter),
   );
@@ -281,9 +300,14 @@ export function isNotableRuntimeMetricsWindow(payload: RuntimeMetricsLogInput): 
  * The logged form of a metrics window. Zero counts, empty lists, and a false `final` are left
  * out, so a missing number reads as 0 and a missing list as empty; fractional values in those
  * blocks keep one decimal. Without gauges the standing-state blocks (sessions, sockets, memory,
- * runtime, agents, git.workspaceService) are left out too; the window's own measurements
- * (event loop delay, GC pauses, Git commands, latency, message counts,
- * runtime.peakInflightRequests) are always there. `elided` names what was left out. The diagnostics snapshot keeps the full payload.
+ * runtime, agents, git.workspaceService, the Git command limits) are left out too; the window's
+ * own measurements (event loop delay, GC pauses, Git commands, latency, message counts,
+ * runtime.peakInflightRequests) are always there. `elided` names what was left out.
+ *
+ * Fields another one already says are left out of every line: the inbound session request counts
+ * (latency counts each finished request), a latency entry's minimum, and the sample count of a Git
+ * duration (the started or completed count). Uptime is in whole seconds. The diagnostics snapshot
+ * keeps the full payload.
  */
 export function compactRuntimeMetricsForLog(
   payload: RuntimeMetricsLogInput,
@@ -292,21 +316,40 @@ export function compactRuntimeMetricsForLog(
   const compact: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(payload)) {
     if (key === "final" && value === false) continue;
+    if (LOG_OMITTED_KEYS.has(key)) continue;
     let next: unknown = value;
     if (!options.includeGauges && GAUGE_KEYS.has(key)) {
       next = pickWindowFields(key, value);
       if (next === undefined) continue;
     }
-    if (key === "git" && !options.includeGauges) {
-      const { workspaceService: _gauges, ...windowGit } = payload.git;
-      next = windowGit;
-    }
+    if (key === "git") next = compactGitForLog(payload.git, options.includeGauges);
+    if (key === "latency") next = payload.latency.map(({ minMs: _min, ...entry }) => entry);
+    if (key === "uptimeSeconds" && typeof value === "number") next = Math.round(value);
     if (ZERO_ELIDED_KEYS.has(key)) next = elideZeros(next);
     if (isEmptyContainer(next)) continue;
     compact[key] = next;
   }
   compact.elided = options.includeGauges ? "zeros" : "zeros+gauges";
   return compact;
+}
+
+function compactGitForLog(
+  git: RuntimeMetricsLogInput["git"],
+  includeGauges: boolean,
+): Record<string, unknown> {
+  const { workspaceService, commands } = git;
+  const logged: Record<string, unknown> = { ...commands };
+  if (!includeGauges) for (const setting of GIT_COMMAND_SETTINGS) delete logged[setting];
+  for (const duration of ["queueWaitMs", "executionMs"]) {
+    const stats = logged[duration];
+    if (stats !== null && typeof stats === "object") {
+      const { count: _count, ...rest } = stats as Record<string, unknown>;
+      logged[duration] = rest;
+    }
+  }
+  return includeGauges && workspaceService !== undefined
+    ? { commands: logged, workspaceService }
+    : { commands: logged };
 }
 
 function pickWindowFields(key: string, value: unknown): Record<string, unknown> | undefined {
