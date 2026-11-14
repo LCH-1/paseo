@@ -65,8 +65,9 @@ type ReleaseReason = "unused" | "evicted";
  * Starts the provider process of the agent a client looks at, so the first send to it does not
  * wait for the process to start. Only sessions that implement prewarmRuntime take part: Claude
  * does, Codex does not. A started process nobody sends to within `unusedReleaseMs` is stopped
- * again, and at most `maxUnused` such processes wait at once: making room for another stops the
- * oldest, which may still be exiting while the new one starts.
+ * again, and at most `maxUnused` such processes wait at once. Making room for another stops the
+ * oldest, which exits while the new one starts; until it has exited no further one starts, so at
+ * most `maxUnused` + 1 run at once, counting those still exiting.
  */
 export class AgentRuntimePrewarmer {
   private readonly host: AgentRuntimePrewarmHost;
@@ -86,6 +87,10 @@ export class AgentRuntimePrewarmer {
   private readonly loading = new Set<string>();
   /** When the starts of the last minute happened. */
   private readonly recentStarts: number[] = [];
+  /** Started processes being stopped, until they have exited. */
+  private stopping = 0;
+  /** The agent whose start waits for a process to finish stopping. */
+  private deferred: string | null = null;
   private disposed = false;
 
   constructor(options: AgentRuntimePrewarmerOptions) {
@@ -132,6 +137,7 @@ export class AgentRuntimePrewarmer {
 
   dispose(): void {
     this.disposed = true;
+    this.deferred = null;
     for (const timer of this.dwellTimers.values()) this.timers.clearTimeout(timer);
     this.dwellTimers.clear();
     this.focusBySource.clear();
@@ -163,6 +169,7 @@ export class AgentRuntimePrewarmer {
       return false;
     }
     this.dropUsedEntries();
+    if (this.waitsForStopping(agentId)) return false;
     if (this.entries.size >= this.maxUnused && !this.evictOldestUnused()) {
       this.logger.debug({ agentId }, "Skipped agent runtime prewarm: limit reached");
       return false;
@@ -228,7 +235,7 @@ export class AgentRuntimePrewarmer {
    */
   private async loadForPrewarm(agentId: string): Promise<AgentSession | null> {
     if (!this.host.loadAgent) return null;
-    if (!this.couldStart()) {
+    if (!this.couldStart(agentId)) {
       this.logger.debug({ agentId }, "Skipped loading agent for runtime prewarm");
       return null;
     }
@@ -250,13 +257,43 @@ export class AgentRuntimePrewarmer {
    * Whether a start could go ahead now: the start rate allows it, the limit has room or room to
    * make, and memory suffices.
    */
-  private couldStart(): boolean {
+  private couldStart(agentId: string): boolean {
     if (this.startRateReached()) return false;
     this.dropUsedEntries();
+    if (this.waitsForStopping(agentId)) return false;
     const room =
       this.entries.size < this.maxUnused ||
       [...this.entries.values()].some((entry) => entry.state === "unused");
     return room && this.freeMemoryBytes() >= this.minFreeMemoryBytes;
+  }
+
+  /**
+   * Whether processes still stopping leave no room for another start: stopping the oldest to make
+   * room frees its place only once it has exited. The agent then starts once a process has
+   * stopped, if a client still shows it.
+   */
+  private waitsForStopping(agentId: string): boolean {
+    if (this.entries.size + this.stopping <= this.maxUnused) return false;
+    this.deferred = agentId;
+    this.logger.debug(
+      { agentId, stopping: this.stopping },
+      "Deferred agent runtime prewarm: processes still stopping",
+    );
+    return true;
+  }
+
+  private startDeferred(): void {
+    const agentId = this.deferred;
+    if (!agentId) return;
+    this.deferred = null;
+    if (this.isShown(agentId)) void this.prewarm(agentId);
+  }
+
+  private isShown(agentId: string): boolean {
+    for (const shown of this.focusBySource.values()) {
+      if (shown === agentId) return true;
+    }
+    return false;
   }
 
   private startRateReached(): boolean {
@@ -311,6 +348,7 @@ export class AgentRuntimePrewarmer {
     reason: ReleaseReason,
   ): Promise<void> {
     this.forgetEntry(agentId, entry);
+    this.stopping += 1;
     try {
       await this.host.runExclusive(agentId, async () => {
         if (this.host.currentSession(agentId) !== entry.session) return;
@@ -327,6 +365,9 @@ export class AgentRuntimePrewarmer {
         { err: error, agentId, reason },
         "Failed to release prewarmed agent runtime",
       );
+    } finally {
+      this.stopping -= 1;
+      this.startDeferred();
     }
   }
 }

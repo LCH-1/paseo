@@ -20,6 +20,11 @@ interface FakeSession {
   failNext: Error | null;
   /** Answers prewarmRuntime with this, as a session with nothing to start answers false. */
   startResult: boolean;
+  /** While set, a release resolves only once exitProcess() is called, as a process exits slowly. */
+  slowExit: boolean;
+  exitProcess: () => void;
+  /** Processes started and not yet exited. */
+  running: number;
 }
 
 function createFakeSession(provider = "claude", canPrewarm = true): FakeSession {
@@ -29,6 +34,9 @@ function createFakeSession(provider = "claude", canPrewarm = true): FakeSession 
     releases: 0,
     failNext: null,
     startResult: true,
+    slowExit: false,
+    exitProcess: () => undefined,
+    running: 0,
   };
   fake.session = {
     provider,
@@ -39,10 +47,17 @@ function createFakeSession(provider = "claude", canPrewarm = true): FakeSession 
             const failure = fake.failNext;
             fake.failNext = null;
             if (failure) throw failure;
+            if (fake.startResult) fake.running += 1;
             return fake.startResult;
           },
           releasePrewarmedRuntime: async () => {
             fake.releases += 1;
+            if (fake.slowExit) {
+              await new Promise<void>((resolve) => {
+                fake.exitProcess = resolve;
+              });
+            }
+            fake.running -= 1;
             return true;
           },
         }
@@ -133,6 +148,11 @@ function prewarms(fixture: Fixture): Record<string, number> {
 
 function releases(fixture: Fixture): Record<string, number> {
   return Object.fromEntries([...fixture.sessions].map(([id, fake]) => [id, fake.releases]));
+}
+
+/** Processes started and not yet exited, across all agents. */
+function running(fixture: Fixture): number {
+  return [...fixture.sessions.values()].reduce((sum, fake) => sum + fake.running, 0);
 }
 
 async function focus(fixture: Fixture, agentId: string | null, source = fixture.source) {
@@ -248,6 +268,50 @@ describe("AgentRuntimePrewarmer", () => {
         reason: "evicted",
       }),
     );
+  });
+
+  test("while a process stopped for room still exits, the next agent starts only once it has exited, so at most three run", async () => {
+    const fixture = createFixture(["a", "b", "c", "d"]);
+    for (const fake of fixture.sessions.values()) fake.slowExit = true;
+    await focus(fixture, "a");
+    await focus(fixture, "b");
+    // Room for c stops a, which exits while c starts.
+    await focus(fixture, "c");
+    expect(prewarms(fixture)).toEqual({ a: 1, b: 1, c: 1, d: 0 });
+    expect(running(fixture)).toBe(3);
+
+    // Room for d would stop b while a still exits.
+    await focus(fixture, "d");
+    expect(prewarms(fixture)).toEqual({ a: 1, b: 1, c: 1, d: 0 });
+    expect(releases(fixture)).toEqual({ a: 1, b: 0, c: 0, d: 0 });
+    expect(running(fixture)).toBe(3);
+
+    fixture.sessions.get("a")!.exitProcess();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(prewarms(fixture)).toEqual({ a: 1, b: 1, c: 1, d: 1 });
+    expect(releases(fixture)).toEqual({ a: 1, b: 1, c: 0, d: 0 });
+    expect(running(fixture)).toBe(3);
+  });
+
+  test("processes stopped after the wait count until they exit, and a start that waited for them is dropped once the client looks away", async () => {
+    const fixture = createFixture(["a", "b", "c", "d"]);
+    for (const fake of fixture.sessions.values()) fake.slowExit = true;
+    await focus(fixture, "a");
+    await focus(fixture, "b");
+    await vi.advanceTimersByTimeAsync(UNUSED_MS);
+    expect(releases(fixture)).toEqual({ a: 1, b: 1, c: 0, d: 0 });
+
+    await focus(fixture, "c");
+    await focus(fixture, "d");
+    expect(prewarms(fixture)).toEqual({ a: 1, b: 1, c: 1, d: 0 });
+    expect(running(fixture)).toBe(3);
+
+    await focus(fixture, null);
+    fixture.sessions.get("a")!.exitProcess();
+    fixture.sessions.get("b")!.exitProcess();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(prewarms(fixture)).toEqual({ a: 1, b: 1, c: 1, d: 0 });
+    expect(running(fixture)).toBe(1);
   });
 
   test("an agent whose process got used or replaced no longer counts toward the limit", async () => {
