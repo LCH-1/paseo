@@ -37,6 +37,8 @@ export function asAgentManager(stub: {
     listProviderSubagentActivity: () => [],
     getRetiredInternalAgent: () => null,
     getModelChangeReopen: () => undefined,
+    observeClientFocus: () => {},
+    forgetClientFocus: () => {},
     ...stub,
   });
 }

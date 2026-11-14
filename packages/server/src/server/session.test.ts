@@ -2548,6 +2548,33 @@ test("push token registration can be revoked by the connected client", async () 
   ]);
 });
 
+test("heartbeats tell the agent manager which agent the client shows, and a hidden app shows none", async () => {
+  const observeClientFocus = vi.fn();
+  const forgetClientFocus = vi.fn();
+  const session = createSessionForTest({
+    agentManager: { observeClientFocus, forgetClientFocus },
+  });
+  const heartbeat = {
+    type: "client_heartbeat" as const,
+    deviceType: "web" as const,
+    focusedAgentId: "agent-in-view",
+    lastActivityAt: "2026-11-15T00:00:00.000Z",
+  };
+
+  await session.handleMessage({ ...heartbeat, appVisible: true });
+  await session.handleMessage({ ...heartbeat, appVisible: false });
+
+  expect(observeClientFocus.mock.calls.map(([, agentId]) => agentId)).toEqual([
+    "agent-in-view",
+    null,
+  ]);
+  const source = observeClientFocus.mock.calls[0]?.[0] as object;
+  expect(observeClientFocus.mock.calls[1]?.[0]).toBe(source);
+
+  session.clearAgentTimelineSubscription(source);
+  expect(forgetClientFocus).toHaveBeenCalledWith(source);
+});
+
 test("push token revocation only acknowledges durable removal", async () => {
   const renewed: string[] = [];
   const messages: SessionOutboundMessage[] = [];

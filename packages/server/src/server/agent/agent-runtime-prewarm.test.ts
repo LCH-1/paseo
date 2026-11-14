@@ -1,0 +1,313 @@
+import pino from "pino";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+
+import type { AgentSession } from "./agent-sdk-types.js";
+import {
+  AgentRuntimePrewarmer,
+  type AgentRuntimePrewarmerOptions,
+  type AgentRuntimePrewarmHost,
+} from "./agent-runtime-prewarm.js";
+
+const DWELL_MS = 1_000;
+const UNUSED_MS = 10 * 60_000;
+const GIB = 1024 * 1024 * 1024;
+
+interface FakeSession {
+  session: AgentSession;
+  prewarms: number;
+  releases: number;
+  /** Rejects the next prewarm with this error. */
+  failNext: Error | null;
+  /** Answers prewarmRuntime with this, as a session with nothing to start answers false. */
+  startResult: boolean;
+}
+
+function createFakeSession(provider = "claude", canPrewarm = true): FakeSession {
+  const fake: FakeSession = {
+    session: undefined as unknown as AgentSession,
+    prewarms: 0,
+    releases: 0,
+    failNext: null,
+    startResult: true,
+  };
+  fake.session = {
+    provider,
+    ...(canPrewarm
+      ? {
+          prewarmRuntime: async () => {
+            fake.prewarms += 1;
+            const failure = fake.failNext;
+            fake.failNext = null;
+            if (failure) throw failure;
+            return fake.startResult;
+          },
+          releasePrewarmedRuntime: async () => {
+            fake.releases += 1;
+            return true;
+          },
+        }
+      : {}),
+  } as unknown as AgentSession;
+  return fake;
+}
+
+interface Fixture {
+  prewarmer: AgentRuntimePrewarmer;
+  sessions: Map<string, FakeSession>;
+  busy: Set<string>;
+  exclusive: string[];
+  logs: Array<{ msg: string; [key: string]: unknown }>;
+  freeMemory: { bytes: number };
+  source: object;
+}
+
+function createFixture(
+  agentIds: string[],
+  options: Partial<AgentRuntimePrewarmerOptions> = {},
+): Fixture {
+  const sessions = new Map(agentIds.map((id) => [id, createFakeSession()]));
+  const busy = new Set<string>();
+  const exclusive: string[] = [];
+  const logs: Fixture["logs"] = [];
+  const freeMemory = { bytes: 8 * GIB };
+  const host: AgentRuntimePrewarmHost = {
+    currentSession: (agentId) => sessions.get(agentId)?.session ?? null,
+    isQuiet: (agentId) => sessions.has(agentId) && !busy.has(agentId),
+    runExclusive: async (agentId, action) => {
+      exclusive.push(agentId);
+      await action();
+    },
+  };
+  const logger = pino(
+    { level: "debug" },
+    {
+      write(line: string) {
+        logs.push(JSON.parse(line));
+      },
+    },
+  );
+  const prewarmer = new AgentRuntimePrewarmer({
+    host,
+    logger,
+    unusedReleaseMs: UNUSED_MS,
+    focusDwellMs: DWELL_MS,
+    freeMemoryBytes: () => freeMemory.bytes,
+    ...options,
+  });
+  return { prewarmer, sessions, busy, exclusive, logs, freeMemory, source: {} };
+}
+
+function prewarms(fixture: Fixture): Record<string, number> {
+  return Object.fromEntries([...fixture.sessions].map(([id, fake]) => [id, fake.prewarms]));
+}
+
+function releases(fixture: Fixture): Record<string, number> {
+  return Object.fromEntries([...fixture.sessions].map(([id, fake]) => [id, fake.releases]));
+}
+
+async function focus(fixture: Fixture, agentId: string | null, source = fixture.source) {
+  fixture.prewarmer.observeFocus(source, agentId);
+  await vi.advanceTimersByTimeAsync(DWELL_MS);
+}
+
+describe("AgentRuntimePrewarmer", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("starts the process of an agent a client stays on, once the client has stayed a moment", async () => {
+    const fixture = createFixture(["a"]);
+
+    fixture.prewarmer.observeFocus(fixture.source, "a");
+    await vi.advanceTimersByTimeAsync(DWELL_MS - 1);
+    expect(prewarms(fixture)).toEqual({ a: 0 });
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(prewarms(fixture)).toEqual({ a: 1 });
+    expect(fixture.logs).toContainEqual(
+      expect.objectContaining({ msg: "Prewarmed agent runtime", agentId: "a", provider: "claude" }),
+    );
+  });
+
+  test("flicking through agents starts only the one the client stays on", async () => {
+    const fixture = createFixture(["a", "b", "c"]);
+
+    fixture.prewarmer.observeFocus(fixture.source, "a");
+    await vi.advanceTimersByTimeAsync(300);
+    fixture.prewarmer.observeFocus(fixture.source, "b");
+    await vi.advanceTimersByTimeAsync(300);
+    fixture.prewarmer.observeFocus(fixture.source, "c");
+    await vi.advanceTimersByTimeAsync(DWELL_MS);
+
+    expect(prewarms(fixture)).toEqual({ a: 0, b: 0, c: 1 });
+  });
+
+  test("a hidden app or no agent in view starts nothing", async () => {
+    const fixture = createFixture(["a"]);
+
+    fixture.prewarmer.observeFocus(fixture.source, "a");
+    fixture.prewarmer.observeFocus(fixture.source, null);
+    await vi.advanceTimersByTimeAsync(DWELL_MS * 5);
+
+    expect(prewarms(fixture)).toEqual({ a: 0 });
+  });
+
+  test("stops a process nobody sent to after the wait, under the agent's lifecycle lock", async () => {
+    const fixture = createFixture(["a"]);
+    await focus(fixture, "a");
+
+    await vi.advanceTimersByTimeAsync(UNUSED_MS - 1);
+    expect(releases(fixture)).toEqual({ a: 0 });
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(releases(fixture)).toEqual({ a: 1 });
+    expect(fixture.exclusive).toEqual(["a"]);
+    expect(fixture.logs).toContainEqual(
+      expect.objectContaining({
+        msg: "Released unused prewarmed agent runtime",
+        agentId: "a",
+        reason: "unused",
+        unusedForMs: UNUSED_MS,
+      }),
+    );
+  });
+
+  test("heartbeats repeating the same focus do not start a stopped process again; looking away and back does", async () => {
+    const fixture = createFixture(["a"]);
+    await focus(fixture, "a");
+    await vi.advanceTimersByTimeAsync(UNUSED_MS);
+    expect(releases(fixture)).toEqual({ a: 1 });
+
+    await focus(fixture, "a");
+    await focus(fixture, "a");
+    expect(prewarms(fixture)).toEqual({ a: 1 });
+
+    await focus(fixture, null);
+    await focus(fixture, "a");
+    expect(prewarms(fixture)).toEqual({ a: 2 });
+  });
+
+  test("leaves the process of an agent that got work by the time the wait ends", async () => {
+    const fixture = createFixture(["a"]);
+    await focus(fixture, "a");
+
+    fixture.busy.add("a");
+    await vi.advanceTimersByTimeAsync(UNUSED_MS);
+
+    expect(releases(fixture)).toEqual({ a: 0 });
+  });
+
+  test("keeps at most two unused processes: a third agent stops the oldest", async () => {
+    const fixture = createFixture(["a", "b", "c"]);
+    const other = {};
+    await focus(fixture, "a");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await focus(fixture, "b", other);
+    await focus(fixture, "c");
+
+    expect(prewarms(fixture)).toEqual({ a: 1, b: 1, c: 1 });
+    expect(releases(fixture)).toEqual({ a: 1, b: 0, c: 0 });
+    expect(fixture.logs).toContainEqual(
+      expect.objectContaining({
+        msg: "Released unused prewarmed agent runtime",
+        agentId: "a",
+        reason: "evicted",
+      }),
+    );
+  });
+
+  test("an agent whose process got used or replaced no longer counts toward the limit", async () => {
+    const fixture = createFixture(["a", "b", "c", "d"]);
+    await focus(fixture, "a");
+    await focus(fixture, "b");
+
+    fixture.busy.add("a");
+    const replaced = fixture.sessions.get("b")!;
+    fixture.sessions.set("b", createFakeSession());
+    await focus(fixture, "c");
+    await focus(fixture, "d");
+
+    expect(prewarms(fixture)).toEqual({ a: 1, b: 0, c: 1, d: 1 });
+    expect(releases(fixture)).toEqual({ a: 0, b: 0, c: 0, d: 0 });
+    // Replacing a session closes the old one, which stops its process.
+    expect(replaced.releases).toBe(0);
+  });
+
+  test("starts nothing while free memory is low", async () => {
+    const fixture = createFixture(["a"]);
+    fixture.freeMemory.bytes = 512 * 1024 * 1024;
+
+    await focus(fixture, "a");
+
+    expect(prewarms(fixture)).toEqual({ a: 0 });
+    expect(fixture.logs).toContainEqual(
+      expect.objectContaining({
+        msg: "Skipped agent runtime prewarm: low memory",
+        agentId: "a",
+        freeMb: 512,
+      }),
+    );
+  });
+
+  test("a failed start is only logged, and a later look tries again", async () => {
+    const fixture = createFixture(["a"]);
+    fixture.sessions.get("a")!.failNext = new Error("Claude binary not found");
+
+    await focus(fixture, "a");
+    expect(fixture.logs).toContainEqual(
+      expect.objectContaining({ msg: "Failed to prewarm agent runtime", agentId: "a" }),
+    );
+    await vi.advanceTimersByTimeAsync(UNUSED_MS);
+    expect(releases(fixture)).toEqual({ a: 0 });
+
+    await focus(fixture, null);
+    await focus(fixture, "a");
+    expect(prewarms(fixture)).toEqual({ a: 2 });
+  });
+
+  test("an agent with its process already running is left alone", async () => {
+    const fixture = createFixture(["a"]);
+    fixture.sessions.get("a")!.startResult = false;
+
+    await focus(fixture, "a");
+    await vi.advanceTimersByTimeAsync(UNUSED_MS);
+
+    expect(prewarms(fixture)).toEqual({ a: 1 });
+    expect(releases(fixture)).toEqual({ a: 0 });
+    expect(fixture.logs.map((line) => line.msg)).not.toContain("Prewarmed agent runtime");
+  });
+
+  test("sessions that cannot prewarm, busy agents and a zero wait start nothing", async () => {
+    const codex = createFixture(["a"]);
+    codex.sessions.set("a", createFakeSession("codex", false));
+    await focus(codex, "a");
+    expect(codex.logs.map((line) => line.msg)).not.toContain("Prewarmed agent runtime");
+
+    const busy = createFixture(["a"]);
+    busy.busy.add("a");
+    await focus(busy, "a");
+    expect(prewarms(busy)).toEqual({ a: 0 });
+
+    const off = createFixture(["a"], { unusedReleaseMs: 0 });
+    await focus(off, "a");
+    expect(prewarms(off)).toEqual({ a: 0 });
+  });
+
+  test("a disconnected client or a shut-down daemon starts nothing more", async () => {
+    const fixture = createFixture(["a", "b"]);
+    fixture.prewarmer.observeFocus(fixture.source, "a");
+    fixture.prewarmer.forgetSource(fixture.source);
+    await vi.advanceTimersByTimeAsync(DWELL_MS);
+    expect(prewarms(fixture)).toEqual({ a: 0, b: 0 });
+
+    fixture.prewarmer.observeFocus(fixture.source, "b");
+    fixture.prewarmer.dispose();
+    await vi.advanceTimersByTimeAsync(UNUSED_MS);
+    expect(prewarms(fixture)).toEqual({ a: 0, b: 0 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

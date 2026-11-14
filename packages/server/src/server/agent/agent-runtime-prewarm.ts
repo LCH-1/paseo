@@ -1,0 +1,235 @@
+import type { Logger } from "pino";
+
+import type { AgentSession } from "./agent-sdk-types.js";
+
+/** How long a client has to stay on an agent before its process starts, so flicking through tabs starts none. */
+export const RUNTIME_PREWARM_FOCUS_DWELL_MS = 1_000;
+/** Processes started ahead of a send at once. Each Claude process holds about 100 MB. */
+export const RUNTIME_PREWARM_MAX_UNUSED = 2;
+/** Below this much free memory no process is started ahead of a send. */
+export const RUNTIME_PREWARM_MIN_FREE_MEMORY_BYTES = 1024 * 1024 * 1024;
+
+export interface AgentRuntimePrewarmHost {
+  /** The agent's live session, or null once the agent is gone. */
+  currentSession(agentId: string): AgentSession | null;
+  /** Whether the agent is idle with nothing in flight that would use or replace its process. */
+  isQuiet(agentId: string): boolean;
+  /** Runs `action` while the agent's lifecycle changes wait. */
+  runExclusive(agentId: string, action: () => Promise<void>): Promise<void>;
+}
+
+interface PrewarmTimers {
+  setTimeout(callback: () => void, ms: number): ReturnType<typeof setTimeout>;
+  clearTimeout(timer: ReturnType<typeof setTimeout>): void;
+}
+
+export interface AgentRuntimePrewarmerOptions {
+  host: AgentRuntimePrewarmHost;
+  logger: Logger;
+  /** How long a started process waits for a send before it is stopped. 0 turns prewarming off. */
+  unusedReleaseMs: number;
+  focusDwellMs?: number;
+  maxUnused?: number;
+  minFreeMemoryBytes?: number;
+  freeMemoryBytes: () => number;
+  timers?: PrewarmTimers;
+  now?: () => number;
+}
+
+interface PrewarmEntry {
+  session: AgentSession;
+  state: "starting" | "unused";
+  startedAt: number;
+  releaseTimer: ReturnType<typeof setTimeout> | null;
+}
+
+type ReleaseReason = "unused" | "evicted";
+
+/**
+ * Starts the provider process of the agent a client looks at, so the first send to it does not
+ * wait for the process to start. Only sessions that implement prewarmRuntime take part: Claude
+ * does, Codex does not. A started process nobody sends to within `unusedReleaseMs` is stopped
+ * again, and at most `maxUnused` such processes run at once.
+ */
+export class AgentRuntimePrewarmer {
+  private readonly host: AgentRuntimePrewarmHost;
+  private readonly logger: Logger;
+  private readonly unusedReleaseMs: number;
+  private readonly focusDwellMs: number;
+  private readonly maxUnused: number;
+  private readonly minFreeMemoryBytes: number;
+  private readonly freeMemoryBytes: () => number;
+  private readonly timers: PrewarmTimers;
+  private readonly now: () => number;
+  private readonly focusBySource = new Map<object, string | null>();
+  private readonly dwellTimers = new Map<object, ReturnType<typeof setTimeout>>();
+  private readonly entries = new Map<string, PrewarmEntry>();
+  private disposed = false;
+
+  constructor(options: AgentRuntimePrewarmerOptions) {
+    this.host = options.host;
+    this.logger = options.logger;
+    this.unusedReleaseMs = options.unusedReleaseMs;
+    this.focusDwellMs = options.focusDwellMs ?? RUNTIME_PREWARM_FOCUS_DWELL_MS;
+    this.maxUnused = options.maxUnused ?? RUNTIME_PREWARM_MAX_UNUSED;
+    this.minFreeMemoryBytes = options.minFreeMemoryBytes ?? RUNTIME_PREWARM_MIN_FREE_MEMORY_BYTES;
+    this.freeMemoryBytes = options.freeMemoryBytes;
+    this.timers = options.timers ?? { setTimeout, clearTimeout };
+    this.now = options.now ?? Date.now;
+  }
+
+  private get enabled(): boolean {
+    return !this.disposed && this.unusedReleaseMs > 0 && this.maxUnused > 0;
+  }
+
+  /**
+   * Takes the agent a client shows, or null when it shows none or is hidden. Only a change starts
+   * anything: heartbeats repeat the focus, and an agent whose process was stopped unused is not
+   * started again until the client looks away and back.
+   */
+  observeFocus(source: object, agentId: string | null): void {
+    if (this.focusBySource.has(source) && this.focusBySource.get(source) === agentId) return;
+    this.focusBySource.set(source, agentId);
+    this.cancelDwell(source);
+    if (!agentId || !this.enabled) return;
+    const timer = this.timers.setTimeout(() => {
+      this.dwellTimers.delete(source);
+      if (this.focusBySource.get(source) !== agentId) return;
+      void this.prewarm(agentId);
+    }, this.focusDwellMs);
+    timer.unref?.();
+    this.dwellTimers.set(source, timer);
+  }
+
+  /** The client disconnected. */
+  forgetSource(source: object): void {
+    this.cancelDwell(source);
+    this.focusBySource.delete(source);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    for (const timer of this.dwellTimers.values()) this.timers.clearTimeout(timer);
+    this.dwellTimers.clear();
+    this.focusBySource.clear();
+    for (const entry of this.entries.values()) {
+      if (entry.releaseTimer) this.timers.clearTimeout(entry.releaseTimer);
+    }
+    // Closing the sessions stops their processes.
+    this.entries.clear();
+  }
+
+  async prewarm(agentId: string): Promise<void> {
+    if (!this.enabled || this.entries.has(agentId)) return;
+    const session = this.host.currentSession(agentId);
+    if (!session?.prewarmRuntime || !this.host.isQuiet(agentId)) return;
+    this.dropUsedEntries();
+    if (this.entries.size >= this.maxUnused && !this.evictOldestUnused()) {
+      this.logger.debug({ agentId }, "Skipped agent runtime prewarm: limit reached");
+      return;
+    }
+    const freeBytes = this.freeMemoryBytes();
+    if (freeBytes < this.minFreeMemoryBytes) {
+      this.logger.info(
+        { agentId, freeMb: Math.round(freeBytes / (1024 * 1024)) },
+        "Skipped agent runtime prewarm: low memory",
+      );
+      return;
+    }
+
+    const entry: PrewarmEntry = {
+      session,
+      state: "starting",
+      startedAt: this.now(),
+      releaseTimer: null,
+    };
+    this.entries.set(agentId, entry);
+    let started: boolean;
+    try {
+      started = await session.prewarmRuntime();
+    } catch (error) {
+      if (this.entries.get(agentId) === entry) this.entries.delete(agentId);
+      // The first send starts the process itself.
+      this.logger.warn({ err: error, agentId }, "Failed to prewarm agent runtime");
+      return;
+    }
+    if (this.entries.get(agentId) !== entry) return;
+    if (!started || this.disposed) {
+      this.entries.delete(agentId);
+      return;
+    }
+    entry.state = "unused";
+    entry.startedAt = this.now();
+    entry.releaseTimer = this.timers.setTimeout(() => {
+      void this.release(agentId, entry, "unused");
+    }, this.unusedReleaseMs);
+    entry.releaseTimer.unref?.();
+    this.logger.info(
+      { agentId, provider: session.provider, waitsForMs: this.unusedReleaseMs },
+      "Prewarmed agent runtime",
+    );
+  }
+
+  private cancelDwell(source: object): void {
+    const timer = this.dwellTimers.get(source);
+    if (!timer) return;
+    this.timers.clearTimeout(timer);
+    this.dwellTimers.delete(source);
+  }
+
+  /**
+   * A started process stops counting once its agent closed, was given a new session, or got work:
+   * a turn uses the process, and anything else in flight either leads to a turn or replaces it.
+   */
+  private dropUsedEntries(): void {
+    for (const [agentId, entry] of this.entries) {
+      if (entry.state !== "unused") continue;
+      if (this.host.currentSession(agentId) === entry.session && this.host.isQuiet(agentId)) {
+        continue;
+      }
+      this.forgetEntry(agentId, entry);
+    }
+  }
+
+  private evictOldestUnused(): boolean {
+    let oldest: [string, PrewarmEntry] | null = null;
+    for (const candidate of this.entries) {
+      if (candidate[1].state !== "unused") continue;
+      if (!oldest || candidate[1].startedAt < oldest[1].startedAt) oldest = candidate;
+    }
+    if (!oldest) return false;
+    void this.release(oldest[0], oldest[1], "evicted");
+    return true;
+  }
+
+  private forgetEntry(agentId: string, entry: PrewarmEntry): void {
+    if (this.entries.get(agentId) !== entry) return;
+    if (entry.releaseTimer) this.timers.clearTimeout(entry.releaseTimer);
+    this.entries.delete(agentId);
+  }
+
+  private async release(
+    agentId: string,
+    entry: PrewarmEntry,
+    reason: ReleaseReason,
+  ): Promise<void> {
+    this.forgetEntry(agentId, entry);
+    try {
+      await this.host.runExclusive(agentId, async () => {
+        if (this.host.currentSession(agentId) !== entry.session) return;
+        if (!this.host.isQuiet(agentId) || !entry.session.releasePrewarmedRuntime) return;
+        if (await entry.session.releasePrewarmedRuntime()) {
+          this.logger.info(
+            { agentId, reason, unusedForMs: this.now() - entry.startedAt },
+            "Released unused prewarmed agent runtime",
+          );
+        }
+      });
+    } catch (error) {
+      this.logger.warn(
+        { err: error, agentId, reason },
+        "Failed to release prewarmed agent runtime",
+      );
+    }
+  }
+}

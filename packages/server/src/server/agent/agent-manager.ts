@@ -6,6 +6,7 @@ import type { PluginSessionModelChange, PluginSessionOpenRequest } from "@getpas
 import { randomUUID } from "node:crypto";
 import { basename, resolve } from "node:path";
 import { stat } from "node:fs/promises";
+import { freemem } from "node:os";
 import {
   AGENT_LIFECYCLE_STATUSES,
   type AgentLifecycleStatus,
@@ -18,6 +19,10 @@ import {
   PARENT_AGENT_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
 import type { Logger } from "pino";
+import {
+  AgentRuntimePrewarmer,
+  type AgentRuntimePrewarmerOptions,
+} from "./agent-runtime-prewarm.js";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import { z } from "zod";
@@ -434,6 +439,16 @@ export interface AgentManagerOptions {
    * The agent stays registered and idle. Unset or 0 keeps idle processes running.
    */
   idleRuntimeReleaseMs?: number;
+  /**
+   * Start the provider process of an idle agent a client focuses, and stop it again when no send
+   * arrives within `unusedReleaseMs`. Unset or 0 starts nothing ahead of a send.
+   */
+  runtimePrewarm?: Partial<
+    Pick<
+      AgentRuntimePrewarmerOptions,
+      "focusDwellMs" | "maxUnused" | "minFreeMemoryBytes" | "freeMemoryBytes" | "timers" | "now"
+    >
+  > & { unusedReleaseMs: number };
   beforeSteerUnavailableFallback?: (input: {
     agentId: string;
     expectedTurnId: string;
@@ -954,6 +969,7 @@ export class AgentManager {
   private readonly beforeSteerUnavailableFallback?: AgentManagerOptions["beforeSteerUnavailableFallback"];
   private idleRuntimeReleaseMs: number | null = null;
   private idleRuntimeSweepTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly runtimePrewarmer: AgentRuntimePrewarmer;
   private acceptingAgentRegistrations = true;
 
   constructor(options: AgentManagerOptions) {
@@ -989,6 +1005,38 @@ export class AgentManager {
       clients: options.clients ?? {},
     });
     this.startIdleRuntimeSweep(options.idleRuntimeReleaseMs);
+    this.runtimePrewarmer = this.createRuntimePrewarmer(options.runtimePrewarm);
+  }
+
+  private createRuntimePrewarmer(
+    options: AgentManagerOptions["runtimePrewarm"],
+  ): AgentRuntimePrewarmer {
+    return new AgentRuntimePrewarmer({
+      ...options,
+      unusedReleaseMs: options?.unusedReleaseMs ?? 0,
+      freeMemoryBytes: options?.freeMemoryBytes ?? freemem,
+      logger: this.logger,
+      host: {
+        currentSession: (agentId) => this.agents.get(agentId)?.session ?? null,
+        isQuiet: (agentId) => {
+          const agent = this.agents.get(agentId);
+          return !!agent && !agent.internal && this.hasNothingInFlight(agent);
+        },
+        runExclusive: (agentId, action) => this.runLifecycleMutation(agentId, action),
+      },
+    });
+  }
+
+  /**
+   * The agent a client shows, or null when it shows none or is hidden. Starting that agent's
+   * process now spares its first send the wait; see AgentRuntimePrewarmer.
+   */
+  observeClientFocus(source: object, agentId: string | null): void {
+    this.runtimePrewarmer.observeFocus(source, agentId);
+  }
+
+  forgetClientFocus(source: object): void {
+    this.runtimePrewarmer.forgetSource(source);
   }
 
   private startIdleRuntimeSweep(idleRuntimeReleaseMs: number | undefined): void {
@@ -1062,6 +1110,7 @@ export class AgentManager {
 
   prepareForShutdown(): void {
     this.acceptingAgentRegistrations = false;
+    this.runtimePrewarmer.dispose();
     if (this.idleRuntimeSweepTimer) {
       clearInterval(this.idleRuntimeSweepTimer);
       this.idleRuntimeSweepTimer = null;
