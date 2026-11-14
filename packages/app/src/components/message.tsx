@@ -1519,7 +1519,7 @@ function WebShimmerText({
 }) {
   const shimmerRef = useWebShimmerTextRef(track);
   return (
-    <Text ref={shimmerRef} style={style} numberOfLines={1}>
+    <Text ref={shimmerRef} style={style} numberOfLines={1} testID="tool-call-shimmer-text">
       {text}
     </Text>
   );
