@@ -68,6 +68,11 @@ function createHarness(input: { nowMs?: number; visible?: boolean } = {}) {
   };
 }
 
+// A distinct listener per indicator, as each ring or shimmer subscribes its own.
+function createIndicator(): (nowMs: number) => void {
+  return () => {};
+}
+
 describe("running indicator ticker", () => {
   it("calls at once and then on every wall-clock multiple of the tick", () => {
     const harness = createHarness({ nowMs: 1_000_010 });
@@ -82,7 +87,9 @@ describe("running indicator ticker", () => {
 
   it("wakes about 13 times a second however many indicators listen", () => {
     const harness = createHarness();
-    const unsubscribes = Array.from({ length: 25 }, () => harness.ticker.subscribe(() => {}));
+    const unsubscribes = Array.from({ length: 25 }, () =>
+      harness.ticker.subscribe(createIndicator()),
+    );
 
     harness.advance(9_000);
 
