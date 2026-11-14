@@ -698,6 +698,18 @@ function mergeClaudeSettings(
   return { ...settings, ...updates };
 }
 
+/**
+ * Whether Claude starts with this fast-mode value already in its flag-settings layer. Inline
+ * launch settings load into that layer, the one applyFlagSettings() writes to, so the value needs
+ * no second request. A settings file passed through extraArgs may replace the inline settings, and
+ * a value changed after the options were built is not in them; both still need the request.
+ */
+function launchSettingsCarryFastMode(options: ClaudeOptions, fastMode: boolean): boolean {
+  if (options.extraArgs && Object.hasOwn(options.extraArgs, "settings")) return false;
+  const settings = options.settings;
+  return typeof settings === "object" && settings !== null && settings.fastMode === fastMode;
+}
+
 function isToolResultTextBlock(value: unknown): value is { type: "text"; text: string } {
   return (
     !!value &&
@@ -3593,7 +3605,9 @@ class ClaudeAgentSession implements AgentSession {
     );
     launch.lap("startQueryMs");
     const fastMode = this.resolveFastModeSetting();
-    if (fastMode !== null) {
+    // Asking a launch that already carries the value only waits for Claude to start: the first
+    // send then holds back its own message for the whole start-up.
+    if (fastMode !== null && !launchSettingsCarryFastMode(options, fastMode)) {
       await this.query.applyFlagSettings({ fastMode });
       launch.lap("flagSettingsMs");
     }

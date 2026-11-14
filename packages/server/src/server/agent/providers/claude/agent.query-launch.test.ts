@@ -108,6 +108,10 @@ const SPAWN_OPTIONS: ClaudeSpawnOptions = {
 
 const PROMPT = "rewrite the payroll export";
 
+// A launch asks Claude for fast mode separately only when a settings file passed through extraArgs
+// may replace its inline settings. The tests below time that request.
+const SETTINGS_FILE_OPTIONS = { extraArgs: { settings: "/etc/claude/team-settings.json" } };
+
 describe("Claude query launch timing", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -236,6 +240,7 @@ describe("Claude query launch timing", () => {
       provider: "claude",
       cwd: process.cwd(),
       model: "claude-opus-5-5",
+      providerOptions: SETTINGS_FILE_OPTIONS,
     });
 
     try {
@@ -277,6 +282,7 @@ describe("Claude query launch timing", () => {
       provider: "claude",
       cwd: process.cwd(),
       model: "claude-opus-5-5",
+      providerOptions: SETTINGS_FILE_OPTIONS,
     });
 
     try {
