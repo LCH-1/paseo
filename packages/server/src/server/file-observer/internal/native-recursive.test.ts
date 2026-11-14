@@ -8,6 +8,7 @@ import { createFileObserver, type FileChange } from "../index.js";
 import { createNativeRecursiveBackend } from "./native-recursive.js";
 import { createManagedObservation } from "./observation.js";
 import { createObserverPaths } from "./paths.js";
+import { createNativeWatchRegistry, type NativeWatchRegistry } from "./watch-registry.js";
 
 // Native watchers may coalesce file removals into change notifications. Keep the
 // filesystem real while controlling which notifications reach reconciliation.
@@ -859,24 +860,40 @@ function createFakeWatches() {
 }
 
 /**
- * A root with a kept directory (src), an ignored one (node_modules) and a file, observed through
- * the real host with native reports delivered by hand (or by the platform with `real`).
+ * A checkout with a kept directory (src), ignored ones (node_modules, .git) and a file, observed
+ * through the real host with native reports delivered by hand (or by the platform with `real`).
+ * Unless `lockedByAnotherWatch` is false, another observation holds its .git directory, the way
+ * the repository metadata watch does, so a split locks nothing new.
  */
 async function createSplitFixture(options: {
   splitWatchAfterIgnoredEvents?: number;
   maxSplitWatches?: number;
   platform?: NodeJS.Platform;
   real?: boolean;
+  lockedByAnotherWatch?: boolean;
+  watchRegistry?: NativeWatchRegistry;
+  /** The root's own name, below a fresh temporary directory. */
+  rootName?: string;
+  /** Observes another fixture's root a second time instead of a fresh one. */
+  sharedRoot?: string;
 }) {
-  const root = await mkdtemp(join(tmpdir(), "native-split-"));
+  const parent = options.sharedRoot ?? (await mkdtemp(join(tmpdir(), "native-split-")));
+  const root = options.rootName ? join(parent, options.rootName) : parent;
   const src = join(root, "src");
   const nodeModules = join(root, "node_modules");
-  await mkdir(join(src, "deep"), { recursive: true });
-  await mkdir(join(nodeModules, "pkg"), { recursive: true });
-  await writeFile(join(src, "deep", "a.txt"), "a");
-  await writeFile(join(nodeModules, "pkg", "index.js"), "x");
-  await writeFile(join(root, "top.txt"), "t");
+  const gitDirectory = join(root, ".git");
+  if (!options.sharedRoot) {
+    await mkdir(join(src, "deep"), { recursive: true });
+    await mkdir(join(nodeModules, "pkg"), { recursive: true });
+    await mkdir(gitDirectory);
+    await writeFile(join(src, "deep", "a.txt"), "a");
+    await writeFile(join(nodeModules, "pkg", "index.js"), "x");
+    await writeFile(join(root, "top.txt"), "t");
+  }
   const paths = createObserverPaths(process.platform);
+  const watchRegistry = options.watchRegistry ?? createNativeWatchRegistry(paths);
+  const releaseGitDirectory =
+    options.lockedByAnotherWatch === false ? null : watchRegistry.hold({}, gitDirectory);
   const observer = createFileObserver();
   const metrics = observer.getDiagnostics();
   const events: FileChange[] = [];
@@ -888,7 +905,7 @@ async function createSplitFixture(options: {
       if (error) errors.push(error);
       events.push(...batch);
     },
-    options: { ignore: [nodeModules] },
+    options: { ignore: [nodeModules, gitDirectory] },
     paths,
     metrics,
     createBackend: (host) =>
@@ -896,6 +913,7 @@ async function createSplitFixture(options: {
         // The signature filter is not under test here: every change is announced.
         filterUnchangedChanges: false,
         platform: options.platform ?? "win32",
+        watchRegistry,
         ...(options.splitWatchAfterIgnoredEvents === undefined
           ? {}
           : { splitWatchAfterIgnoredEvents: options.splitWatchAfterIgnoredEvents }),
@@ -926,6 +944,7 @@ async function createSplitFixture(options: {
     root,
     src,
     nodeModules,
+    gitDirectory,
     fake,
     metrics,
     events,
@@ -937,7 +956,8 @@ async function createSplitFixture(options: {
     close: async () => {
       await observation.close();
       await observer.close();
-      await rm(root, { recursive: true, force: true });
+      releaseGitDirectory?.();
+      if (!options.sharedRoot) await rm(parent, { recursive: true, force: true });
     },
   };
 }
@@ -1175,9 +1195,9 @@ test("an ignore update closes the watch of a directory it now ignores and reopen
   const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
   try {
     const subscription = fixture.observation.subscription();
-    await subscription.updateIgnore([fixture.nodeModules, fixture.src]);
+    await subscription.updateIgnore([fixture.nodeModules, fixture.gitDirectory, fixture.src]);
     expect(fixture.fake.live()).toEqual([{ directory: fixture.root, recursive: false }]);
-    await subscription.updateIgnore([fixture.nodeModules]);
+    await subscription.updateIgnore([fixture.nodeModules, fixture.gitDirectory]);
     expect(fixture.fake.live()).toEqual([
       { directory: fixture.root, recursive: false },
       { directory: fixture.src, recursive: true },
@@ -1318,6 +1338,110 @@ test("a split that cannot reopen its recursive watch on the way back fails the o
   }
 });
 
+test("a root no other watch holds stays on one recursive watch, and splits while one does", async () => {
+  const watchRegistry = createNativeWatchRegistry(createObserverPaths(process.platform));
+  const fixture = await createSplitFixture({
+    splitWatchAfterIgnoredEvents: 3,
+    lockedByAnotherWatch: false,
+    watchRegistry,
+  });
+  const reportIgnored = () => {
+    const rootWatch = fixture.fake.liveFor(fixture.root);
+    for (let index = 0; index < 3; index += 1) {
+      rootWatch.emit("change", join("node_modules", "pkg", `file-${index}.js`));
+    }
+  };
+  try {
+    // A linked worktree: nothing else holds anything below it, and a split would lock it.
+    reportIgnored();
+    await nextTurns();
+    expect(fixture.diagnostics().splitWatch).toBe(false);
+    expect(fixture.fake.live()).toEqual([{ directory: fixture.root, recursive: true }]);
+
+    // Its .git directory is watched now: the root cannot move anyway.
+    const releaseGitDirectory = watchRegistry.hold({}, fixture.gitDirectory);
+    reportIgnored();
+    await expect.poll(() => fixture.diagnostics().splitWatch).toBe(true);
+
+    // That watch closes: the split must not be what keeps the root locked.
+    releaseGitDirectory();
+    await expect.poll(() => fixture.diagnostics().splitWatch).toBe(false);
+    expect(fixture.fake.live()).toEqual([{ directory: fixture.root, recursive: true }]);
+
+    // Counted afresh: held again, it splits again.
+    const heldAgain = watchRegistry.hold({}, fixture.gitDirectory);
+    reportIgnored();
+    await expect.poll(() => fixture.diagnostics().splitWatch).toBe(true);
+    heldAgain();
+    expect(fixture.errors).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("two splits of one root do not keep it locked once what held it is gone", async () => {
+  const watchRegistry = createNativeWatchRegistry(createObserverPaths(process.platform));
+  const first = await createSplitFixture({
+    splitWatchAfterIgnoredEvents: 0,
+    lockedByAnotherWatch: false,
+    watchRegistry,
+  });
+  const releaseGitDirectory = watchRegistry.hold({}, first.gitDirectory);
+  const second = await createSplitFixture({
+    splitWatchAfterIgnoredEvents: 0,
+    lockedByAnotherWatch: false,
+    watchRegistry,
+    sharedRoot: first.root,
+  });
+  const splits = () => [first.diagnostics().splitWatch, second.diagnostics().splitWatch];
+  try {
+    first.fake.liveFor(first.root).emit("change", join("node_modules", "pkg", "index.js"));
+    await expect.poll(splits).toEqual([true, true]);
+    // Each split watches src below the root, but neither holds the root for the other.
+    releaseGitDirectory();
+    await expect.poll(splits).toEqual([false, false]);
+  } finally {
+    await second.close();
+    await first.close();
+  }
+});
+
+test("a split that loses its lock but cannot reopen its recursive watch fails the observation", async () => {
+  const watchRegistry = createNativeWatchRegistry(createObserverPaths(process.platform));
+  const fixture = await createSplitFixture({
+    splitWatchAfterIgnoredEvents: 0,
+    lockedByAnotherWatch: false,
+    watchRegistry,
+  });
+  const releaseGitDirectory = watchRegistry.hold({}, fixture.gitDirectory);
+  try {
+    fixture.fake.liveFor(fixture.root).emit("change", join("node_modules", "pkg", "index.js"));
+    await expect.poll(() => fixture.diagnostics().splitWatch).toBe(true);
+    fixture.fake.refused.add(fixture.root);
+    releaseGitDirectory();
+    await expect.poll(() => fixture.errors.map((error) => error.message)).toEqual(["EMFILE"]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("a checkout's .git directory is split with nothing else holding it", async () => {
+  const fixture = await createSplitFixture({
+    splitWatchAfterIgnoredEvents: 0,
+    lockedByAnotherWatch: false,
+    rootName: ".git",
+  });
+  try {
+    expect(fixture.diagnostics().splitWatch).toBe(true);
+    expect(fixture.fake.live()).toEqual([
+      { directory: fixture.root, recursive: false },
+      { directory: fixture.src, recursive: true },
+    ]);
+  } finally {
+    await fixture.close();
+  }
+});
+
 // The platform's own watcher, where its behaviour (absolute names for a vanished directory, a
 // handle that follows a rename) is what the split has to get right.
 const onWindows = process.platform === "win32";
@@ -1430,4 +1554,98 @@ test.runIf(onWindows)(
     }
   },
   40_000,
+);
+
+/** A real native observation of `directory`, the way the repository metadata watch holds .git. */
+async function observeDirectory(directory: string, watchRegistry: NativeWatchRegistry) {
+  const paths = createObserverPaths(process.platform);
+  const observer = createFileObserver();
+  const observation = createManagedObservation({
+    root: directory,
+    callback: () => {},
+    options: {},
+    paths,
+    metrics: observer.getDiagnostics(),
+    createBackend: (host) =>
+      createNativeRecursiveBackend(host, paths, undefined, { watchRegistry }),
+    onClosed: () => {},
+  });
+  await observation.start();
+  return {
+    close: async () => {
+      await observation.close();
+      await observer.close();
+    },
+  };
+}
+
+/**
+ * Moves a directory and back: null if it moved, the error code if the platform kept refusing. A
+ * scanner opening a file just written holds the directory for a moment; a watch holds it for good.
+ */
+async function tryMove(directory: string, attempts = 1): Promise<string | null> {
+  const moved = `${directory}-moved`;
+  const move = async (from: string, to: string) => {
+    let code: string | null = null;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      if (attempt > 0) await new Promise((done) => setTimeout(done, 200));
+      try {
+        await rename(from, to);
+        return null;
+      } catch (error) {
+        code = (error as NodeJS.ErrnoException).code ?? "unknown";
+      }
+    }
+    return code;
+  };
+  const refused = await move(directory, moved);
+  if (refused !== null) return refused;
+  const back = await move(moved, directory);
+  if (back !== null) throw new Error(`Could not move ${moved} back: ${back}`);
+  return null;
+}
+
+test.runIf(onWindows)(
+  "on Windows a split never locks a root that its recursive watch leaves movable",
+  async () => {
+    const watchRegistry = createNativeWatchRegistry(createObserverPaths(process.platform));
+    const fixture = await createSplitFixture({
+      real: true,
+      splitWatchAfterIgnoredEvents: 0,
+      lockedByAnotherWatch: false,
+      watchRegistry,
+      rootName: "checkout",
+    });
+    let metadata: Awaited<ReturnType<typeof observeDirectory>> | null = null;
+    const writeIgnored = async () => {
+      const before = fixture.metrics.nativeIgnoredEventCount;
+      await writeFile(join(fixture.nodeModules, "pkg", `file-${before}.js`), "x");
+      await expect.poll(() => fixture.metrics.nativeIgnoredEventCount).toBeGreaterThan(before);
+      await nextTurns();
+    };
+    try {
+      // A linked worktree: nothing below it is watched. Its ignored directory keeps reporting,
+      // yet it stays on one recursive watch and can still be moved (git worktree move, Explorer).
+      await writeIgnored();
+      expect(fixture.diagnostics().splitWatch).toBe(false);
+      expect(await tryMove(fixture.root, 10)).toBeNull();
+
+      // A checkout whose .git directory is watched cannot be moved before any split either.
+      metadata = await observeDirectory(fixture.gitDirectory, watchRegistry);
+      expect(await tryMove(fixture.root)).toBe("EPERM");
+      await writeIgnored();
+      await expect.poll(() => fixture.diagnostics().splitWatch).toBe(true);
+
+      // Once that watch closes, the split gives way and the checkout can be moved again.
+      await metadata.close();
+      metadata = null;
+      await expect.poll(() => fixture.diagnostics().splitWatch).toBe(false);
+      expect(await tryMove(fixture.root, 10)).toBeNull();
+      expect(fixture.errors).toEqual([]);
+    } finally {
+      await metadata?.close();
+      await fixture.close();
+    }
+  },
+  30_000,
 );

@@ -1,9 +1,10 @@
 import { type Dirent, type Stats, watch } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { BackendDiagnostics, ObservationBackend, ObservationHost } from "./contracts.js";
 import type { ObserverPaths } from "./paths.js";
 import { isMissingPathError, toError } from "./paths.js";
+import { getSharedNativeWatchRegistry, type NativeWatchRegistry } from "./watch-registry.js";
 
 const MAX_TRACKED_ENTRIES = 250_000;
 // fs.stat runs on the libuv threadpool, which is four threads and shared by the
@@ -84,6 +85,8 @@ export interface NativeRecursiveOptions {
    */
   splitWatchAfterIgnoredEvents?: number;
   maxSplitWatches?: number;
+  /** Where this backend records its watches and learns of the others'; shared by the process. */
+  watchRegistry?: NativeWatchRegistry;
 }
 
 interface SubWatch {
@@ -126,6 +129,9 @@ class NativeRecursiveBackend implements ObservationBackend {
   private readonly suspectSubWatches = new Set<string>();
   private splitSyncTail: Promise<void> = Promise.resolve();
   private queuedSplitSync: Promise<void> | null = null;
+  private readonly watchRegistry: NativeWatchRegistry;
+  private stopSplitLockChecks: (() => void) | null = null;
+  private splitLockCheckQueued = false;
   private files = new Set<string>();
   // Files classified before their parent directory has an entries bucket.
   // walkSubtree can only reach files through that bucket, so these stay
@@ -181,11 +187,15 @@ class NativeRecursiveBackend implements ObservationBackend {
     this.maxSplitWatches = options.maxSplitWatches ?? MAX_SPLIT_WATCHES;
     this.maxChangeSignatures = options.maxChangeSignatures ?? MAX_CHANGE_SIGNATURES;
     this.now = options.now ?? Date.now;
+    this.watchRegistry = options.watchRegistry ?? getSharedNativeWatchRegistry();
   }
 
   async start(): Promise<void> {
     // Before the watch: whatever changes after this has to come back different.
     await this.takeSignatureBaseline();
+    if (Number.isFinite(this.splitWatchAfterIgnoredEvents)) {
+      this.stopSplitLockChecks = this.watchRegistry.onRelease(this, () => this.checkSplitLock());
+    }
     this.watcher = this.openRootWatch(true);
     this.fullAuditRequested = true;
     this.auditQueued = true;
@@ -208,6 +218,8 @@ class NativeRecursiveBackend implements ObservationBackend {
 
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
+    this.stopSplitLockChecks?.();
+    this.stopSplitLockChecks = null;
     this.cancelAudits();
     this.closeWatches();
     this.closePromise = this.finishClose();
@@ -257,10 +269,11 @@ class NativeRecursiveBackend implements ObservationBackend {
     this.changeSignatures.clear();
   }
 
+  /** Opens a watch on the root, recorded in the registry until it closes. */
   private openRootWatch(recursive: boolean): DirectoryWatch {
     const root = this.host.root;
     let watcher: DirectoryWatch | null = null;
-    watcher = this.observe(
+    const handle = this.observe(
       root,
       (eventType, filename) => {
         // A replaced root watch can still deliver what it read before it closed.
@@ -269,6 +282,14 @@ class NativeRecursiveBackend implements ObservationBackend {
       },
       { recursive },
     );
+    const release = this.watchRegistry.hold(this, root);
+    watcher = {
+      close: () => {
+        handle.close();
+        release();
+      },
+      on: (event, onError) => handle.on(event, onError),
+    };
     watcher.on("error", (error) => {
       if (this.host.isActive()) this.host.fail(toError(error));
     });
@@ -370,6 +391,12 @@ class NativeRecursiveBackend implements ObservationBackend {
    */
   private async enterSplitWatch(): Promise<void> {
     if (this.splitWatch || this.splitDisabled || !this.host.isActive()) return;
+    if (!this.splitLocksNothingNew()) {
+      // Counted afresh: by the next count another watch may hold the root already.
+      this.splitRequested = false;
+      this.rootLevelIgnoredEventCount = 0;
+      return;
+    }
     this.splitWatch = true;
     this.retiringWatcher = this.watcher;
     this.watcher = this.openRootWatch(false);
@@ -381,13 +408,45 @@ class NativeRecursiveBackend implements ObservationBackend {
   }
 
   /**
-   * Back to one recursive watch, for good: it opens before the split ones close, so nothing goes
-   * unwatched. A split that cannot keep up with its directories is never worse than no split.
+   * Windows keeps a directory from being renamed or moved while a handle is open on anything below
+   * it. A recursive watch holds the root alone, which leaves the root free to move; a split holds
+   * each kept directory, which would lock the root itself (a linked worktree that `git worktree
+   * move` or Explorer could no longer move). So a root is split only where that locks nothing new:
+   * another watch below it holds it already (a checkout whose .git directory is watched), or it is
+   * a checkout's .git directory, which nothing renames in use and whose own watch is what locks
+   * the checkout around it.
    */
-  private leaveSplitWatch(): void {
+  private splitLocksNothingNew(): boolean {
+    const root = this.host.root;
+    return this.paths.key(basename(root)) === ".git" || this.watchRegistry.isHeldBelow(root, this);
+  }
+
+  /** Another watch closed: if it was what held a split root, the split must not hold it instead. */
+  private checkSplitLock(): void {
+    if (!this.splitWatch || this.splitLockCheckQueued) return;
+    this.splitLockCheckQueued = true;
+    // After whatever closed it has opened its replacement (a watch reopened, a split left).
+    setImmediate(() => {
+      this.splitLockCheckQueued = false;
+      if (!this.splitWatch || !this.host.isActive() || this.splitLocksNothingNew()) return;
+      this.leaveSplitWatch(false);
+    });
+  }
+
+  /**
+   * Back to one recursive watch: it opens before the split ones close, so nothing goes unwatched.
+   * For good when the split could not keep up with its directories (it is never worse than no
+   * split); otherwise counting starts over, for when another watch holds the root again.
+   */
+  private leaveSplitWatch(permanently: boolean): void {
     if (!this.splitWatch) return;
-    this.splitDisabled = true;
     this.splitWatch = false;
+    if (permanently) {
+      this.splitDisabled = true;
+    } else {
+      this.splitRequested = false;
+      this.rootLevelIgnoredEventCount = 0;
+    }
     const split = this.watcher;
     let recursive = this.retiringWatcher;
     this.retiringWatcher = null;
@@ -443,7 +502,7 @@ class NativeRecursiveBackend implements ObservationBackend {
       children = await readdir(root, { withFileTypes: true });
     } catch (error) {
       // A vanished root is the audit's to report; anything else, the recursive watch handles.
-      if (!isMissingPathError(error)) this.leaveSplitWatch();
+      if (!isMissingPathError(error)) this.leaveSplitWatch(true);
       return null;
     }
     const kept = new Map<string, string>();
@@ -462,7 +521,7 @@ class NativeRecursiveBackend implements ObservationBackend {
     const kept = await this.listKeptDirectories();
     if (!kept || !this.splitWatch || !this.host.isActive()) return;
     if (kept.size > this.maxSplitWatches) {
-      this.leaveSplitWatch();
+      this.leaveSplitWatch(true);
       return;
     }
     for (const [key, subWatch] of this.subWatches) {
@@ -481,7 +540,7 @@ class NativeRecursiveBackend implements ObservationBackend {
         subWatch = this.attachSubWatch(key, directory);
       } catch {
         // Out of handles or refused: the recursive watch never needed more than one.
-        this.leaveSplitWatch();
+        this.leaveSplitWatch(true);
         return;
       }
       if (!subWatch) continue;
