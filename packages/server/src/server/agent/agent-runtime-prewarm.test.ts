@@ -269,6 +269,24 @@ describe("AgentRuntimePrewarmer", () => {
     expect(prewarms(fixture)).toEqual({ a: 2 });
   });
 
+  test("a start cut short by the session closing is not reported as a failure", async () => {
+    const fixture = createFixture(["a"]);
+    const fake = fixture.sessions.get("a")!;
+    const start = fake.session.prewarmRuntime!;
+    fake.failNext = new Error("Claude session is closed");
+    // A model change reopens the agent's session while its process starts.
+    (fake.session as { prewarmRuntime: () => Promise<boolean> }).prewarmRuntime = async () => {
+      fixture.sessions.set("a", createFakeSession());
+      return start();
+    };
+
+    await focus(fixture, "a");
+
+    const messages = fixture.logs.map((line) => line.msg);
+    expect(messages).toContain("Abandoned agent runtime prewarm: session closed");
+    expect(messages).not.toContain("Failed to prewarm agent runtime");
+  });
+
   test("an agent with its process already running is left alone", async () => {
     const fixture = createFixture(["a"]);
     fixture.sessions.get("a")!.startResult = false;

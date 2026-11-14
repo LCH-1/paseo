@@ -149,6 +149,11 @@ export class AgentRuntimePrewarmer {
       started = await session.prewarmRuntime();
     } catch (error) {
       if (this.entries.get(agentId) === entry) this.entries.delete(agentId);
+      if (this.host.currentSession(agentId) !== session) {
+        // Closed or replaced while it started, which stops whatever it started.
+        this.logger.debug({ agentId }, "Abandoned agent runtime prewarm: session closed");
+        return;
+      }
       // The first send starts the process itself.
       this.logger.warn({ err: error, agentId }, "Failed to prewarm agent runtime");
       return;
