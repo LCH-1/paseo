@@ -4639,10 +4639,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     };
     let root: CodexRootHistoryRead | null;
     try {
-      root = await this.loadThreadHistory(readThread, slicer, {
-        rolloutStamps,
-        deferSubAgents: true,
-      });
+      root = await this.loadThreadHistory(readThread, slicer, { deferSubAgents: true });
     } catch (error) {
       await release();
       if (error instanceof CodexHistoryLoadAbandonedError) throw this.createClosedError();
@@ -4735,20 +4732,17 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   /**
-   * `rolloutStamps` holds the rollout each thread was read from, when it was read from one; the
-   * index this read leaves can vouch only for sub-agent threads it has a rollout for.
-   *
    * With `deferSubAgents` the sub-agents' own histories are left unread, and so is the index,
    * whose routes would miss theirs: the thread's timeline does not depend on them, and in a long
    * thread they are most of the bytes. {@link loadSubAgentHistories} reads them and leaves it.
+   *
+   * Otherwise this read leaves the index itself, with no rollouts: the reads that do not defer
+   * go through the session's app-server, so the index vouches for none of the sub-agent threads.
    */
   private async loadThreadHistory(
     readThread: CodexThreadReadRequest,
     slicer: CodexHistorySlicer,
-    options?: {
-      rolloutStamps?: ReadonlyMap<string, CodexRolloutStamp>;
-      deferSubAgents?: boolean;
-    },
+    options?: { deferSubAgents?: boolean },
   ): Promise<CodexRootHistoryRead | null> {
     if (!this.currentThreadId) return null;
     const threadId = this.currentThreadId;
@@ -4800,7 +4794,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         userMessageTurns,
       },
     };
-    if (subAgents) this.rememberHistoryIndex(root, subAgents, options?.rolloutStamps);
+    if (subAgents) this.rememberHistoryIndex(root, subAgents);
     return root;
   }
 
@@ -4840,12 +4834,14 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   /**
    * Leaves the index a later resume of the same thread may take instead of reading it again,
-   * once every sub-agent thread below the root was read.
+   * once every sub-agent thread below the root was read. `rolloutStamps` holds the rollout each
+   * thread was read from, when it was read from one; the index can vouch only for sub-agent
+   * threads it has a rollout for.
    */
   private rememberHistoryIndex(
     root: CodexRootHistoryRead,
     subAgents: CodexSubAgentHistoryLoad,
-    rolloutStamps: ReadonlyMap<string, CodexRolloutStamp> | undefined,
+    rolloutStamps?: ReadonlyMap<string, CodexRolloutStamp>,
   ): void {
     if (!subAgents.complete) return;
     this.deps.historyIndexes?.set(this.historyIndexKey(root.threadId), {
