@@ -107,6 +107,7 @@ import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js
 import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/window-state.js";
 import {
   isDesktopManagedDaemonRunningSync,
+  startBuiltInDaemonEarly,
   stopDesktopDaemonViaCli,
 } from "./daemon/daemon-manager.js";
 import {
@@ -1071,6 +1072,9 @@ async function bootstrap(): Promise<void> {
       home,
       isDaemonRunning: async () => (await readDaemonInstance(home)) !== null,
     });
+    // The daemon boots while the window is created; the renderer's own request joins this start.
+    // A development build leaves it to the renderer, which may point at a daemon of its own.
+    void startBuiltInDaemonEarly();
     if (process.platform === "win32") {
       // Each Suite install has its own versioned folder, so the installed `paseo` command would
       // keep calling the previous install after an update.
