@@ -2421,10 +2421,13 @@ class ClaudeAgentSession implements AgentSession {
   /** The launch in progress, which every caller that needs Claude meanwhile shares. */
   private queryLaunch: Promise<Query> | null = null;
   /**
-   * An unused prewarmed process being stopped. A launch waits for it, so two processes never
-   * resume the same conversation at once.
+   * A process being stopped on purpose: an unused prewarmed one, or one a launch replaces. A
+   * launch waits for it, so two processes never resume the same conversation at once, and so
+   * does close(), which cannot reach that process otherwise.
    */
   private queryRetire: Promise<void> | null = null;
+  /** The process queryRetire stops, until its tree is gone. */
+  private retiringChildProcess: ChildProcess | null = null;
   /** A query prewarmRuntime() started that no turn has used yet. */
   private prewarmedQuery: Query | null = null;
   private queryRestartNeeded = false;
@@ -3112,8 +3115,7 @@ class ClaudeAgentSession implements AgentSession {
       }
       this.childProcess = null;
     }
-    // An unused prewarmed process that was already stopping is gone too once close returns.
-    await this.queryRetire?.catch(() => undefined);
+    await this.closeRetiringQuery();
     if (this.persistSession === false && this.claudeSessionId) {
       // Claude Code currently ignores --no-session-persistence outside --print mode
       // (see `claude --help`), so the SDK's persistSession=false is silently dropped
@@ -3615,12 +3617,7 @@ class ClaudeAgentSession implements AgentSession {
     ) {
       return false;
     }
-    this.prewarmedQuery = null;
-    const retire = this.retireQuery().finally(() => {
-      if (this.queryRetire === retire) this.queryRetire = null;
-    });
-    this.queryRetire = retire;
-    await retire;
+    await this.retireQuery();
     return true;
   }
 
@@ -3651,8 +3648,19 @@ class ClaudeAgentSession implements AgentSession {
     });
   }
 
-  /** Ends the current query's process on purpose, so its exit is not reported as a crash. */
-  private async retireQuery(launch?: ClaudeQueryLaunchTimer): Promise<void> {
+  /**
+   * Ends the current query's process on purpose, so its exit is not reported as a crash. The
+   * retire is registered as queryRetire whoever asked for it.
+   */
+  private retireQuery(launch?: ClaudeQueryLaunchTimer): Promise<void> {
+    const retire = this.stopCurrentQuery(launch).finally(() => {
+      if (this.queryRetire === retire) this.queryRetire = null;
+    });
+    this.queryRetire = retire;
+    return retire;
+  }
+
+  private async stopCurrentQuery(launch?: ClaudeQueryLaunchTimer): Promise<void> {
     const oldQuery = this.query;
     const oldInput = this.input;
     // Null out query/input BEFORE awaiting the old iterator's return so the
@@ -3666,6 +3674,7 @@ class ClaudeAgentSession implements AgentSession {
     // exit is not reported as a crash.
     const retiredChild = this.childProcess;
     this.childProcess = null;
+    this.retiringChildProcess = retiredChild;
     if (retiredChild) this.failRunningRuntimeTasks();
     oldInput?.end();
     oldQuery?.close?.();
@@ -3690,7 +3699,27 @@ class ClaudeAgentSession implements AgentSession {
         /* process may already be dead */
       });
     }
+    if (this.retiringChildProcess === retiredChild) this.retiringChildProcess = null;
     launch?.lap("treeKillMs");
+  }
+
+  /**
+   * close() reaches neither the query nor the process being retired: both were detached when
+   * the retire began. Its retire gets as long as close gives a running query's return, then its
+   * tree is killed here, since the daemon may exit as soon as close returns.
+   */
+  private async closeRetiringQuery(): Promise<void> {
+    const retire = this.queryRetire;
+    if (!retire) return;
+    await this.awaitWithTimeout(retire, "close retiring query");
+    const child = this.retiringChildProcess;
+    if (!child) return;
+    await terminateWithTreeKill(child, {
+      gracefulTimeoutMs: 2_000,
+      forceTimeoutMs: 2_000,
+    }).catch(() => {
+      /* process may already be dead */
+    });
   }
 
   /** Retires the previous query when its launch settings changed, then starts a new one. */

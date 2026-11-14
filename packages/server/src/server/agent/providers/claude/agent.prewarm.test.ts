@@ -170,6 +170,8 @@ async function runTurn(session: AgentSession, prompt: string): Promise<AgentStre
 
 describe("Claude runtime prewarm", () => {
   afterEach(() => {
+    // A test that timed out under fake timers must not leave them to the next one.
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -397,6 +399,62 @@ describe("Claude runtime prewarm", () => {
     await expect(release).resolves.toBe(true);
 
     expect(order).toEqual(["launch#0", "returned#0", "closed"]);
+    expect(child.killSignals).not.toEqual([]);
+  });
+
+  test("closing the session while a changed setting replaces the unused prewarmed process stops the old process before close returns", async () => {
+    let finishReturn!: () => void;
+    const returnHeld = new Promise<void>((resolve) => {
+      finishReturn = resolve;
+    });
+    const { queryFactory, launched, order } = createQueryFactory({
+      holdReturn: (launchIndex) => (launchIndex === 0 ? returnHeld : undefined),
+    });
+    const session = await createSession(queryFactory, { model: "claude-opus-4-8" });
+    const child = createChildProcessStub();
+
+    await session.prewarmRuntime?.();
+    spawnProcessFor(launched[0]!, child);
+    // The replacement stops the old process first, which is still exiting when close comes.
+    await session.setThinkingOption?.("high");
+    const closed = settledOrder(order, session.close(), "closed");
+    await tick();
+    expect(order).toEqual(["launch#0"]);
+    expect(child.killSignals).toEqual([]);
+
+    finishReturn();
+    await closed;
+
+    expect(order).toEqual(["launch#0", "returned#0", "closed"]);
+    expect(child.killSignals).not.toEqual([]);
+    // Nothing starts once the session is closed.
+    await tick();
+    expect(queryFactory).toHaveBeenCalledTimes(1);
+  });
+
+  test("closing the session kills a process being stopped that does not exit within the close's wait", async () => {
+    const { queryFactory, launched } = createQueryFactory({
+      // Its exit never finishes by itself, as a Claude stuck in its end hooks.
+      holdReturn: (launchIndex) => (launchIndex === 0 ? new Promise(() => undefined) : undefined),
+    });
+    const session = await createSession(queryFactory);
+    const child = createChildProcessStub();
+
+    await session.prewarmRuntime?.();
+    spawnProcessFor(launched[0]!, child);
+    void session.releasePrewarmedRuntime?.();
+    await tick();
+    expect(child.killSignals).toEqual([]);
+
+    vi.useFakeTimers();
+    try {
+      const closed = session.close();
+      await vi.advanceTimersByTimeAsync(3_000);
+      await closed;
+    } finally {
+      vi.useRealTimers();
+    }
+
     expect(child.killSignals).not.toEqual([]);
   });
 
