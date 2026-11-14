@@ -1,4 +1,4 @@
-import { constants as perfConstants, monitorEventLoopDelay } from "node:perf_hooks";
+import { constants as perfConstants, monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
@@ -137,6 +137,32 @@ describe("observeGcPauses", () => {
       expect(full!.durationMs).toBeGreaterThanOrEqual(0);
       expect(full!.at).toBeGreaterThanOrEqual(before - 5);
       expect(full!.at).toBeLessThanOrEqual(Date.now());
+    } finally {
+      stop();
+    }
+  });
+
+  it("dates a pause on the wall clock after it drifted from the monotonic timeline", async () => {
+    setFlagsFromString("--expose-gc");
+    const collectGarbage = runInNewContext("gc") as () => void;
+    // The wall clock of a daemon up for two days, adjusted 7.7s away from performance.timeOrigin
+    // plus the monotonic time.
+    const driftMs = 7_671;
+    const wallNow = () => Date.now() + driftMs;
+    const pauses: GcPause[] = [];
+    const stop = observeGcPauses((pause) => pauses.push(pause), {
+      wallNow,
+      monotonicNow: () => performance.now(),
+    });
+    try {
+      const before = wallNow();
+      collectGarbage();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      const full = pauses.find((pause) => pause.kind === perfConstants.NODE_PERFORMANCE_GC_MAJOR);
+      expect(full).toBeDefined();
+      expect(full!.at).toBeGreaterThanOrEqual(before - 5);
+      expect(full!.at).toBeLessThanOrEqual(wallNow());
     } finally {
       stop();
     }

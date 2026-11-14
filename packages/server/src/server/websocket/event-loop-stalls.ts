@@ -117,16 +117,43 @@ export class GcPauseWindow {
   }
 }
 
-/** Reports every garbage collection pause until the returned function is called. */
-export function observeGcPauses(onPause: (pause: GcPause) => void): () => void {
+/** The clocks a pause on the performance timeline is dated with. */
+export interface PerformanceTimelineClocks {
+  /** The wall clock the log's own time and eventLoopDelay.maxAt are read from (epoch ms). */
+  wallNow: Clock;
+  /** The monotonic clock the timeline's entries are timed on (ms since performance.timeOrigin). */
+  monotonicNow: Clock;
+}
+
+const systemClocks: PerformanceTimelineClocks = {
+  wallNow: () => Date.now(),
+  monotonicNow: () => performance.now(),
+};
+
+/**
+ * Reports every garbage collection pause until the returned function is called.
+ *
+ * A pause is dated by how long before the wall clock's now it started, not by
+ * performance.timeOrigin plus its start: the monotonic timeline does not follow the adjustments
+ * made to the wall clock, and in a long-running daemon the two drift seconds apart (2.6s after 5
+ * hours and 7.7s after 51 hours, measured on Windows). Dated that way, a GC pause would follow the
+ * event loop stall it caused.
+ */
+export function observeGcPauses(
+  onPause: (pause: GcPause) => void,
+  clocks: PerformanceTimelineClocks = systemClocks,
+): () => void {
   const observer = new PerformanceObserver((list) => {
+    // Entries reach the observer shortly after their pause; the clocks do not drift apart by
+    // anything worth naming in between.
+    const wallMinusMonotonic = clocks.wallNow() - clocks.monotonicNow();
     for (const entry of list.getEntries()) {
       // Node 16 and later put the collection kind in `detail`; the typings predate it.
       const { detail } = entry as { detail?: { kind?: unknown } | null };
       onPause({
         kind: typeof detail?.kind === "number" ? detail.kind : 0,
         durationMs: entry.duration,
-        at: performance.timeOrigin + entry.startTime,
+        at: wallMinusMonotonic + entry.startTime,
       });
     }
   });
