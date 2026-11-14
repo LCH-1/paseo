@@ -1642,7 +1642,7 @@ describe("WorkspaceReconciliationService", () => {
     expect(infoRecords).toEqual([]);
   });
 
-  test("only the timer-driven rescan may take a watched checkout", async () => {
+  test("a root watch always reads Git while the rescan and the boot pass may take a watched checkout", async () => {
     const projectRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-triggers-")));
     tempDirs.push(projectRoot);
     const { projects, projectRegistry, workspaceRegistry } = createTestRegistries();
@@ -1698,7 +1698,7 @@ describe("WorkspaceReconciliationService", () => {
     service.dispose();
 
     expect(reads).toEqual([
-      { allowObserved: false, reason: "reconcile-boot" },
+      { allowObserved: true, reason: "reconcile-boot" },
       { allowObserved: true, reason: "reconcile-rescan" },
       { allowObserved: false, reason: "reconcile-watch" },
     ]);
@@ -1929,5 +1929,225 @@ describe("WorkspaceReconciliationService", () => {
       isPaseoOwnedWorktree: true,
       mainRepoRoot: "/tmp/main-repo",
     });
+  });
+});
+
+function trackSettled(promise: Promise<void>): { promise: Promise<void>; settled: boolean } {
+  const state = { promise, settled: false };
+  void promise.finally(() => {
+    state.settled = true;
+  });
+  return state;
+}
+
+function readsWithReason(
+  reads: Array<{ cwd: string; options: WorkspaceGitCheckoutOptions | undefined }>,
+): Array<[string, string | undefined]> {
+  return reads.map((read) => [read.cwd, read.options?.reason]);
+}
+
+describe("WorkspaceReconciliationService boot pass and the first client's refresh", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    tempDirs.length = 0;
+  });
+
+  /**
+   * A Git project with its main checkout, and a plain directory project. The Git checkout counts
+   * as observed once `observe` names it; timers run only when the test runs them.
+   */
+  function createBootHarness(options: { bootObservedWaitMs?: number } = {}) {
+    const gitRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-boot-git-")));
+    const plainRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-boot-plain-")));
+    tempDirs.push(gitRoot, plainRoot);
+    const { projects, workspaces, projectRegistry, workspaceRegistry } = createTestRegistries();
+    projects.set(
+      "p-git",
+      createPersistedProjectRecord({
+        projectId: "p-git",
+        rootPath: gitRoot,
+        kind: "git",
+        displayName: "git",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+    projects.set(
+      "p-plain",
+      createPersistedProjectRecord({
+        projectId: "p-plain",
+        rootPath: plainRoot,
+        kind: "non_git",
+        displayName: "plain",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+    workspaces.set(
+      "w-git",
+      createPersistedWorkspaceRecord({
+        workspaceId: "w-git",
+        projectId: "p-git",
+        cwd: gitRoot,
+        kind: "local_checkout",
+        displayName: "git",
+        branch: "old-branch",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+    workspaces.set(
+      "w-plain",
+      createPersistedWorkspaceRecord({
+        workspaceId: "w-plain",
+        projectId: "p-plain",
+        cwd: plainRoot,
+        kind: "directory",
+        displayName: "plain",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+    const gitCheckout = createCheckout(gitRoot, {
+      isGit: true,
+      currentBranch: "new-branch",
+      worktreeRoot: gitRoot,
+    });
+    const observed = new Set<string>();
+    const reads: Array<{ cwd: string; options: WorkspaceGitCheckoutOptions | undefined }> = [];
+    let nextTimer = 0;
+    const timeouts = new Map<number, () => void | Promise<void>>();
+    const projectRootWatches: Array<(event: string, filename: string | null) => void> = [];
+    const service = new WorkspaceReconciliationService({
+      projectRegistry,
+      workspaceRegistry,
+      logger: createTestLogger(),
+      bootObservedWaitMs: options.bootObservedWaitMs ?? 20_000,
+      bootObservedPollMs: 500,
+      workspaceGitService: {
+        getCheckout: async (cwd, checkoutOptions) => {
+          reads.push({ cwd, options: checkoutOptions });
+          return cwd === gitRoot ? gitCheckout : createCheckout(cwd);
+        },
+        peekObservedCheckout: (cwd) => (observed.has(cwd) ? gitCheckout : null),
+      },
+      clock: {
+        setTimeout: (callback) => {
+          nextTimer += 1;
+          timeouts.set(nextTimer, callback);
+          return { id: nextTimer } as never;
+        },
+        clearTimeout: (timer) => {
+          timeouts.delete((timer as unknown as { id: number }).id);
+        },
+        setInterval: () => ({}),
+        clearInterval: () => undefined,
+      },
+      watchProjectRoot: (_rootPath, _options, onChange) => {
+        projectRootWatches.push(onChange);
+        return { close: () => undefined };
+      },
+    });
+    /** Runs every timer pending now, oldest first. */
+    const runTimers = async () => {
+      const pending = [...timeouts.entries()];
+      for (const [id, callback] of pending) {
+        timeouts.delete(id);
+        await callback();
+      }
+      await new Promise((done) => setImmediate(done));
+    };
+    const readCwds = () => reads.map((read) => read.cwd);
+    return {
+      service,
+      gitRoot,
+      plainRoot,
+      workspaces,
+      observed,
+      reads,
+      readCwds,
+      runTimers,
+      pendingTimerCount: () => timeouts.size,
+      emitRootEvent: (event: string, filename: string | null) => {
+        for (const watch of projectRootWatches) watch(event, filename);
+      },
+    };
+  }
+
+  test("takes the checkout a client's refresh observes instead of reading that Git again", async () => {
+    const harness = createBootHarness();
+    await harness.service.start();
+    const boot = trackSettled(harness.service.reconcileNow());
+    await new Promise((done) => setImmediate(done));
+
+    // A plain directory has no watch to wait for: it is read at once.
+    expect(harness.readCwds()).toEqual([harness.plainRoot]);
+    expect(boot.settled).toBe(false);
+
+    // Nothing observes the Git checkout yet; the pass keeps waiting.
+    await harness.runTimers();
+    expect(harness.readCwds()).toEqual([harness.plainRoot]);
+
+    harness.observed.add(harness.gitRoot);
+    await harness.runTimers();
+    await boot.promise;
+
+    expect(harness.readCwds()).toEqual([harness.plainRoot]);
+    // Converged from the observed checkout all the same.
+    expect(harness.workspaces.get("w-git")).toMatchObject({ branch: "new-branch" });
+    expect(harness.pendingTimerCount()).toBe(0);
+    harness.service.dispose();
+  });
+
+  test("reads Git for what nothing has observed by the deadline", async () => {
+    const harness = createBootHarness({ bootObservedWaitMs: 1_000 });
+    await harness.service.start();
+    const boot = harness.service.reconcileNow();
+    for (let tick = 0; tick < 3; tick += 1) await harness.runTimers();
+    await boot;
+
+    expect(harness.reads).toEqual([
+      { cwd: harness.plainRoot, options: { allowObserved: true, reason: "reconcile-boot" } },
+      { cwd: harness.gitRoot, options: { allowObserved: true, reason: "reconcile-boot" } },
+    ]);
+    expect(harness.workspaces.get("w-git")).toMatchObject({ branch: "new-branch" });
+    harness.service.dispose();
+  });
+
+  test("a root watch event during the wait reads at once and still runs its own pass", async () => {
+    const harness = createBootHarness();
+    await harness.service.start();
+    const boot = harness.service.reconcileNow();
+    await new Promise((done) => setImmediate(done));
+    expect(harness.readCwds()).toEqual([harness.plainRoot]);
+
+    // A repository replaced at a root while the boot pass waits.
+    harness.emitRootEvent("rename", ".git");
+    await harness.runTimers();
+    await boot;
+    await new Promise((done) => setImmediate(done));
+
+    expect(readsWithReason(harness.reads)).toEqual([
+      [harness.plainRoot, "reconcile-boot"],
+      [harness.gitRoot, "reconcile-boot"],
+      // The watch's own pass, queued behind the boot pass, reads Git for both roots.
+      [harness.gitRoot, "reconcile-watch"],
+      [harness.plainRoot, "reconcile-watch"],
+    ]);
+    harness.service.dispose();
+  });
+
+  test("dispose ends a boot pass that is still waiting", async () => {
+    const harness = createBootHarness();
+    await harness.service.start();
+    const boot = harness.service.reconcileNow();
+    await new Promise((done) => setImmediate(done));
+    harness.service.dispose();
+    await boot;
+    expect(harness.pendingTimerCount()).toBe(0);
   });
 });

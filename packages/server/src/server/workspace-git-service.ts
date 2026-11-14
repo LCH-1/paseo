@@ -309,7 +309,8 @@ export interface WorkspaceGitServiceMetrics {
 export interface WorkspaceGitCheckoutOptions {
   /**
    * Accept the snapshot a live repository watcher is already keeping current instead of reading
-   * Git again. For periodic convergence only: a caller reacting to a change needs the fresh read.
+   * Git again. For convergence passes only (the periodic rescan, the boot pass): a caller reacting
+   * to a change needs the fresh read.
    */
   allowObserved?: boolean;
   /** Names the caller in Git runtime metrics. */
@@ -887,9 +888,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
    * The lite checkout projects fields the repository metadata watcher already refreshes on change
    * (HEAD, config, worktree metadata). While that watcher is live, no refresh is pending, and the
    * last one succeeded, the snapshot says what a new read would. Anything else, including a
-   * directory not yet known to be a repository, falls through to the read.
+   * directory not yet known to be a repository, is null: the caller reads.
    */
-  private peekObservedCheckout(cwd: string): ProjectCheckoutLitePayload | null {
+  peekObservedCheckout(cwd: string): ProjectCheckoutLitePayload | null {
+    cwd = resolve(cwd);
     const target = this.workspaceTargets.get(cwd);
     if (
       !target ||
