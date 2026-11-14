@@ -47,6 +47,22 @@ describe("EventLoopDelayWindow", () => {
     });
   });
 
+  it("dates a smaller longest delay in the window after a larger one", () => {
+    let now = 1_000;
+    const histogram = fakeHistogram();
+    const window = new EventLoopDelayWindow(histogram, () => now);
+    histogram.max = 130 * MS;
+    window.poll();
+    expect(window.snapshotAndReset()).toMatchObject({ maxMs: 130, maxAt: 1_000 });
+
+    now = 6_000;
+    histogram.max = 50 * MS;
+    window.poll();
+    now = 11_000;
+
+    expect(window.snapshotAndReset()).toMatchObject({ maxMs: 50, maxAt: 6_000 });
+  });
+
   it("dates a longest delay the polls missed at the window's end, and starts over", () => {
     let now = 1_000;
     const histogram = fakeHistogram();
