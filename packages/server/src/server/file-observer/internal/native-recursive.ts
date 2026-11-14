@@ -1146,7 +1146,8 @@ class NativeRecursiveBackend implements ObservationBackend {
    */
   private async takeSignatureBaseline(): Promise<void> {
     if (!this.filterUnchangedChanges) return;
-    const pending = [...(this.host.signatureBaseline ?? [])];
+    const listed = this.host.signatureBaseline ?? [];
+    const pending = [...listed];
     let taken = 0;
     while (pending.length > 0 && taken < this.maxChangeSignatures && this.host.isActive()) {
       const batch = pending.splice(0, MAX_CONCURRENT_CLASSIFICATIONS);
@@ -1157,6 +1158,12 @@ class NativeRecursiveBackend implements ObservationBackend {
         taken += 1;
         for (const child of entry.children) pending.push(join(entry.path, child));
       }
+    }
+    // The listed paths (HEAD, index, config) move to the recent end of the bound: once reports on
+    // paths the baseline left out need room, what is below a listed directory goes first.
+    for (const path of listed) {
+      const signature = this.changeSignatures.get(path);
+      if (signature) this.rememberSignature(path, signature);
     }
   }
 

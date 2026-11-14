@@ -512,12 +512,19 @@ async function createSignatureFixture(options: {
   maxChangeSignatures?: number;
   /** Names HEAD and refs/ as the subscriber's signature baseline. */
   baseline?: boolean;
+  /** Refs written below refs/ besides main. */
+  extraRefs?: number;
 }) {
   const root = await mkdtemp(join(tmpdir(), "native-signature-"));
   const directory = join(root, "refs");
   const file = join(root, "HEAD");
+  const unlisted = join(root, "packed-refs");
   await mkdir(directory);
   await writeFile(join(directory, "main"), "a".repeat(41));
+  for (let index = 0; index < (options.extraRefs ?? 0); index += 1) {
+    await writeFile(join(directory, `ref-${index}`), "c".repeat(41));
+  }
+  await writeFile(unlisted, "");
   await writeFile(file, "ref: refs/heads/main\n");
   const paths = createObserverPaths(process.platform);
   const events: FileChange[] = [];
@@ -555,6 +562,7 @@ async function createSignatureFixture(options: {
     root,
     directory,
     file,
+    unlisted,
     metrics,
     backend,
     events,
@@ -770,6 +778,28 @@ test("a change that moves nothing about a baseline path is dropped from the firs
     fixture.emitChange(ref);
     await expect.poll(() => fixture.updates(ref)).toBe(1);
     expect(fixture.metrics.nativeUnchangedChangeEventCount).toBe(3);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("a baseline larger than the signature memory keeps the paths it was given longest", async () => {
+  // HEAD and refs/ are listed; what is below refs/ fills the rest of a memory of four.
+  const fixture = await createSignatureFixture({
+    filterUnchangedChanges: true,
+    now: aMinuteLater,
+    baseline: true,
+    extraRefs: 6,
+    maxChangeSignatures: 4,
+  });
+  try {
+    // A path outside the baseline is reported once and needs room of its own...
+    fixture.emitChange(fixture.unlisted);
+    await expect.poll(() => fixture.updates(fixture.unlisted)).toBe(1);
+    // ...which costs a ref below refs/, not HEAD: its first report still moves nothing.
+    fixture.emitChange(fixture.file);
+    await expect.poll(() => fixture.metrics.nativeUnchangedChangeEventCount).toBe(1);
+    expect(fixture.updates(fixture.file)).toBe(0);
   } finally {
     await fixture.close();
   }
