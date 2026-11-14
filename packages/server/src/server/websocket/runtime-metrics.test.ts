@@ -307,6 +307,28 @@ describe("runtime metrics log lines", () => {
     );
   });
 
+  it("keeps a window's GC pauses and the time of its longest delay on every line", () => {
+    const stalled = {
+      ...logPayload(),
+      eventLoopDelay: { p50Ms: 11, p99Ms: 12, maxMs: 104.2, maxAt: 1_794_650_160_000 },
+      gc: { major: 1, majorMaxMs: 98.74, maxMs: 98.74, maxAt: 1_794_650_159_902 },
+    };
+    for (const includeGauges of [true, false]) {
+      expect(compactRuntimeMetricsForLog(stalled, { includeGauges })).toMatchObject({
+        eventLoopDelay: { maxMs: 104.2, maxAt: 1_794_650_160_000 },
+        gc: { major: 1, majorMaxMs: 98.7, maxMs: 98.7, maxAt: 1_794_650_159_902 },
+      });
+    }
+  });
+
+  it("leaves out a GC block for a window without a collection", () => {
+    const logged = compactRuntimeMetricsForLog(
+      { ...logPayload(), gc: { major: 0, majorMaxMs: 0, maxMs: 0 } },
+      { includeGauges: false },
+    );
+    expect(logged).not.toHaveProperty("gc");
+  });
+
   it("calls a window notable for a stall, a slow request, a Git burst, or a rejected socket", () => {
     const calm = logPayload();
     expect(isNotableRuntimeMetricsWindow(calm)).toBe(false);

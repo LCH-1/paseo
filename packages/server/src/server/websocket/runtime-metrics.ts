@@ -1,5 +1,6 @@
 import type { SessionOutboundMessage, WSOutboundMessage } from "../messages.js";
 import type { ProcessMemoryDiagnostics } from "../process-diagnostics.js";
+import type { EventLoopDelaySnapshot, GcPauseSnapshot } from "./event-loop-stalls.js";
 
 export interface WebSocketRuntimeCounters {
   connectedAwaitingHello: number;
@@ -61,11 +62,9 @@ export interface WebSocketRuntimeDiagnosticSnapshot<
     activeSockets: number;
     pendingConnections: number;
   };
-  eventLoopDelay: {
-    p50Ms: number;
-    p99Ms: number;
-    maxMs: number;
-  } | null;
+  eventLoopDelay: EventLoopDelaySnapshot | null;
+  /** The window's garbage collection pauses; absent where they are not observed. */
+  gc?: GcPauseSnapshot | null;
   uptimeSeconds: number;
   memory: ProcessMemoryDiagnostics;
   runtime: TRuntime;
@@ -256,6 +255,7 @@ const ZERO_ELIDED_KEYS: ReadonlySet<string> = new Set([
   "runtime",
   "git",
   "bufferedAmount",
+  "gc",
 ]);
 
 export interface RuntimeMetricsLogInput {
@@ -282,8 +282,8 @@ export function isNotableRuntimeMetricsWindow(payload: RuntimeMetricsLogInput): 
  * out, so a missing number reads as 0 and a missing list as empty; fractional values in those
  * blocks keep one decimal. Without gauges the standing-state blocks (sessions, sockets, memory,
  * runtime, agents, git.workspaceService) are left out too; the window's own measurements
- * (event loop delay, Git commands, latency, message counts, runtime.peakInflightRequests) are
- * always there. `elided` names what was left out. The diagnostics snapshot keeps the full payload.
+ * (event loop delay, GC pauses, Git commands, latency, message counts,
+ * runtime.peakInflightRequests) are always there. `elided` names what was left out. The diagnostics snapshot keeps the full payload.
  */
 export function compactRuntimeMetricsForLog(
   payload: RuntimeMetricsLogInput,

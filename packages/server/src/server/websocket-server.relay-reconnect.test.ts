@@ -121,7 +121,28 @@ vi.mock("./push/index.js", () => ({
   }),
 }));
 
+// A test that drives the event loop delay and GC pauses itself replaces how they are observed.
+const stallObserversMock = vi.hoisted(() => ({
+  create: null as null | (() => EventLoopStallObservers),
+}));
+
+vi.mock("./websocket/event-loop-stalls.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./websocket/event-loop-stalls.js")>();
+  return {
+    ...actual,
+    startEventLoopStallObservers: () =>
+      stallObserversMock.create?.() ?? actual.startEventLoopStallObservers(),
+  };
+});
+
 import { z } from "zod";
+import { constants as perfConstants } from "node:perf_hooks";
+import {
+  EVENT_LOOP_DELAY_POLL_MS,
+  EventLoopDelayWindow,
+  GcPauseWindow,
+  type EventLoopStallObservers,
+} from "./websocket/event-loop-stalls.js";
 import { VoiceAssistantWebSocketServer } from "./websocket-server";
 import { DAEMON_PERMISSIONS, parseServerInfoStatusPayload } from "./messages.js";
 import type { SpeechReadinessSnapshot } from "./speech/speech-runtime.js";
@@ -1700,6 +1721,57 @@ describe("relay external socket reconnect behavior", () => {
     expect(getMetrics().git.workspaceService).toEqual(expect.any(Object));
 
     await server.close();
+  });
+
+  test("names when a merged window's longest delay and GC pause happened", async () => {
+    const histogram = {
+      max: 0,
+      percentile(percentile: number) {
+        return percentile >= 99 ? this.max : 11e6;
+      },
+      reset() {
+        this.max = 0;
+      },
+    };
+    const gc = new GcPauseWindow();
+    stallObserversMock.create = () => {
+      const eventLoop = new EventLoopDelayWindow(histogram);
+      const poll = setInterval(() => eventLoop.poll(), EVENT_LOOP_DELAY_POLL_MS);
+      return { eventLoop, gc, stop: () => clearInterval(poll) };
+    };
+    try {
+      const { log, lines } = createCapturingLog();
+      const server = createServer({ log });
+      const socket = new MockSocket();
+      await attachRelayAndHello({ server, socket, clientId: "cid-runtime-metrics-stalls" });
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      // Two minutes into a quiet window, a full collection holds the main thread for 98ms.
+      await vi.advanceTimersByTimeAsync(120_000 + 2_000);
+      const stalledAt = Date.now();
+      gc.record({
+        kind: perfConstants.NODE_PERFORMANCE_GC_MAJOR,
+        durationMs: 98.74,
+        at: stalledAt - 98,
+      });
+      histogram.max = 104.2e6;
+      await vi.advanceTimersByTimeAsync(300_000 - 122_000);
+
+      const merged = linesWithMessage(lines, "ws_runtime_metrics")[1];
+      expect(merged).toMatchObject({
+        windowMs: 300_000,
+        eventLoopDelay: { maxMs: 104.2 },
+        gc: { major: 1, majorMaxMs: 98.7, maxMs: 98.7, maxAt: stalledAt - 98 },
+      });
+      // The delay is dated by the first poll after it, not by the line five minutes later.
+      const { maxAt } = merged!.eventLoopDelay as { maxAt: number };
+      expect(maxAt).toBeGreaterThan(stalledAt);
+      expect(maxAt).toBeLessThanOrEqual(stalledAt + EVENT_LOOP_DELAY_POLL_MS);
+
+      await server.close();
+    } finally {
+      stallObserversMock.create = null;
+    }
   });
 
   test("reports the latest user activity any connected client reported", async () => {
