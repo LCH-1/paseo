@@ -1326,15 +1326,20 @@ test("renewals with no slow or failed call are summed up in one info line per ho
       debug.push(args);
     },
   });
+  // The longest discovery and fetch of the hour are neither its first nor its last.
+  let discoveries = 0;
+  let fetches = 0;
   registry.register({
     ...source({
       id: "source",
       discover: async () => {
-        now += 40;
+        discoveries += 1;
+        now += discoveries === 4 ? 310 : 40;
         return [{ key: "a", input: "a" }];
       },
       fetch: async () => {
-        now += 25;
+        fetches += 1;
+        now += fetches === 9 ? 480 : 25;
         return { status: "available", windows: [] };
       },
     }),
@@ -1362,7 +1367,7 @@ test("renewals with no slow or failed call are summed up in one info line per ho
         renewals: 15,
         reports: 15,
         reasons: { expired: 1, due: 14 },
-        groups: { group: { renewals: 15, reports: 15, discoveryMaxMs: 40, fetchMaxMs: 25 } },
+        groups: { group: { renewals: 15, reports: 15, discoveryMaxMs: 310, fetchMaxMs: 480 } },
       },
       "Usage source group renewals summary",
     ],

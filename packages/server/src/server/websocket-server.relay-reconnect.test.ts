@@ -276,11 +276,19 @@ interface KnownWorkspace {
 }
 
 // Only the fields a slow request lookup reads; the rest of a record stays out of the fixture.
-function createRegistries(options: { workspaces: KnownWorkspace[]; projectIds: string[] }) {
+function createRegistries(options: {
+  workspaces: KnownWorkspace[];
+  projectIds: string[];
+  archivedProjectIds?: string[];
+}) {
   const workspaces = options.workspaces as unknown as PersistedWorkspaceRecord[];
-  const projects = options.projectIds.map((projectId) => ({
-    projectId,
-  })) as unknown as PersistedProjectRecord[];
+  const projects = [
+    ...options.projectIds.map((projectId) => ({ projectId, archivedAt: null })),
+    ...(options.archivedProjectIds ?? []).map((projectId) => ({
+      projectId,
+      archivedAt: "2026-01-02T03:04:05.000Z",
+    })),
+  ] as unknown as PersistedProjectRecord[];
   return {
     projectRegistry: createStub<ProjectRegistry>({
       list: vi.fn(async () => projects),
@@ -1478,9 +1486,11 @@ describe("relay external socket reconnect behavior", () => {
 
   test("counts the projects a slow project list read", async () => {
     const { log, lines } = createCapturingLog();
+    // An archived project is not listed, so it is not counted either.
     const registries = createRegistries({
       workspaces: [],
       projectIds: ["prj_a", "prj_b", "prj_c"],
+      archivedProjectIds: ["prj_archived"],
     });
     const server = createServer({ log, registries });
     const socket = new MockSocket();
