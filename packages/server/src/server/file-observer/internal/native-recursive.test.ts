@@ -906,14 +906,18 @@ async function createSplitFixture(options: {
   rootName?: string;
   /** Observes another fixture's root a second time instead of a fresh one. */
   sharedRoot?: string;
+  /** Directories below the root, relative to it, ignored besides node_modules and .git. */
+  alsoIgnored?: string[];
 }) {
   const parent = options.sharedRoot ?? (await mkdtemp(join(tmpdir(), "native-split-")));
   const root = options.rootName ? join(parent, options.rootName) : parent;
   const src = join(root, "src");
   const nodeModules = join(root, "node_modules");
   const gitDirectory = join(root, ".git");
+  const alsoIgnored = (options.alsoIgnored ?? []).map((path) => join(root, path));
   if (!options.sharedRoot) {
     await mkdir(join(src, "deep"), { recursive: true });
+    for (const directory of alsoIgnored) await mkdir(directory, { recursive: true });
     await mkdir(join(nodeModules, "pkg"), { recursive: true });
     await mkdir(gitDirectory);
     await writeFile(join(src, "deep", "a.txt"), "a");
@@ -935,7 +939,7 @@ async function createSplitFixture(options: {
       if (error) errors.push(error);
       events.push(...batch);
     },
-    options: { ignore: [nodeModules, gitDirectory] },
+    options: { ignore: [nodeModules, gitDirectory, ...alsoIgnored] },
     paths,
     metrics,
     createBackend: (host) =>
@@ -1064,6 +1068,47 @@ test("a split never happens on its own outside Windows", async () => {
       rootWatch.emit("change", join("node_modules", "pkg", `file-${index}.js`));
     }
     await new Promise((done) => setImmediate(done));
+    expect(fixture.diagnostics().splitWatch).toBe(false);
+    expect(fixture.fake.live()).toEqual([{ directory: fixture.root, recursive: true }]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("on Windows by default the thousandth ignored report directly below the root splits it", async () => {
+  // No threshold given: the platform default decides.
+  const fixture = await createSplitFixture({});
+  try {
+    const rootWatch = fixture.fake.liveFor(fixture.root);
+    const reportIgnored = (from: number, count: number) => {
+      for (let index = from; index < from + count; index += 1) {
+        rootWatch.emit("change", join("node_modules", "pkg", `file-${index}.js`));
+      }
+    };
+    reportIgnored(0, 999);
+    await nextTurns();
+    expect(fixture.diagnostics().splitWatch).toBe(false);
+    expect(fixture.fake.live()).toEqual([{ directory: fixture.root, recursive: true }]);
+
+    reportIgnored(999, 1);
+    await expect.poll(() => fixture.diagnostics().splitWatch).toBe(true);
+    expect(fixture.errors).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("ignored reports from deeper down never split the root, however many arrive", async () => {
+  // A split would not quiet them: the kept directory above them gets a recursive watch of its own.
+  const fixture = await createSplitFixture({ alsoIgnored: [join("src", "node_modules")] });
+  try {
+    const rootWatch = fixture.fake.liveFor(fixture.root);
+    for (let index = 0; index < 5_000; index += 1) {
+      rootWatch.emit("change", join("src", "node_modules", "pkg", `file-${index}.js`));
+    }
+    await nextTurns();
+    expect(fixture.metrics.nativeIgnoredEventCount).toBe(5_000);
+    expect(fixture.diagnostics().ignoredEvents.rootLevelIgnoredEventCount).toBe(0);
     expect(fixture.diagnostics().splitWatch).toBe(false);
     expect(fixture.fake.live()).toEqual([{ directory: fixture.root, recursive: true }]);
   } finally {
