@@ -376,6 +376,45 @@ describe("AgentRuntimePrewarmer", () => {
     expect(running(fixture)).toBe(1);
   });
 
+  test("a stored agent shown while a process stopped for room still exits is loaded only once that one has exited", async () => {
+    const fixture = createFixture(["a", "b", "c"], {}, ["d"]);
+    for (const fake of fixture.sessions.values()) fake.slowExit = true;
+    await focus(fixture, "a");
+    await focus(fixture, "b");
+    await focus(fixture, "c");
+
+    await focus(fixture, "d");
+    expect(fixture.loads).toEqual([]);
+
+    fixture.sessions.get("a")!.exitProcess();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.loads).toEqual(["d"]);
+    expect(prewarms(fixture)).toEqual({ a: 1, b: 1, c: 1, d: 1 });
+    expect(releases(fixture)).toEqual({ a: 1, b: 1, c: 0, d: 0 });
+  });
+
+  test("an agent whose start is still in progress counts toward the limit, and is not stopped for room", async () => {
+    const fixture = createFixture(["a", "b", "c"]);
+    for (const agentId of ["a", "b"]) {
+      (
+        fixture.sessions.get(agentId)!.session as { prewarmRuntime: () => Promise<boolean> }
+      ).prewarmRuntime = () => new Promise<boolean>(() => undefined);
+    }
+    await focus(fixture, "a");
+    await focus(fixture, "b");
+
+    await focus(fixture, "c");
+
+    expect(prewarms(fixture)).toEqual({ a: 0, b: 0, c: 0 });
+    expect(fixture.exclusive).toEqual([]);
+    expect(fixture.logs).toContainEqual(
+      expect.objectContaining({
+        msg: "Skipped agent runtime prewarm: limit reached",
+        agentId: "c",
+      }),
+    );
+  });
+
   test("an agent whose process got used or replaced no longer counts toward the limit", async () => {
     const fixture = createFixture(["a", "b", "c", "d"]);
     await focus(fixture, "a");

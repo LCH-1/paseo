@@ -16,6 +16,13 @@ const logger = createTestLogger();
 const UNUSED_RELEASE_MS = 250;
 const GIB = 1024 * 1024 * 1024;
 
+/** The system's free memory as the manager reads it, when a test sets it. */
+const systemFreeMemory = vi.hoisted(() => ({ bytes: null as number | null }));
+vi.mock("node:os", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:os")>();
+  return { ...actual, freemem: () => systemFreeMemory.bytes ?? actual.freemem() };
+});
+
 interface LaunchedQuery {
   sent: SDKUserMessage[];
   close: ReturnType<typeof vi.fn>;
@@ -107,6 +114,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  systemFreeMemory.bytes = null;
   for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
   manager.prepareForShutdown();
   await manager.flush();
@@ -116,6 +124,8 @@ afterEach(async () => {
 function createManager(
   queryFactory: (input: ClaudeQueryInput) => Query,
   Client: typeof AvailableClaudeClient = AvailableClaudeClient,
+  /** null leaves the manager to read the system free memory itself. */
+  freeMemoryBytes: (() => number) | null = () => 8 * GIB,
 ): AgentManager {
   return new AgentManager({
     clients: {
@@ -130,7 +140,7 @@ function createManager(
     runtimePrewarm: {
       unusedReleaseMs: UNUSED_RELEASE_MS,
       focusDwellMs: 0,
-      freeMemoryBytes: () => 8 * GIB,
+      freeMemoryBytes: freeMemoryBytes ?? undefined,
     },
     pluginLifecycle: {
       emit: () => {},
@@ -299,6 +309,25 @@ test("the manager holds back an internal agent even when its session would prewa
   await new Promise((resolve) => setTimeout(resolve, 100));
 
   expect(queryFactory).not.toHaveBeenCalled();
+});
+
+test("by default the manager reads the system's free memory, and below 1 GiB a look starts nothing", async () => {
+  const { queryFactory } = createQueryFactory();
+  manager = createManager(queryFactory, AvailableClaudeClient, null);
+  const agent = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+
+  systemFreeMemory.bytes = GIB - 1;
+  const source = {};
+  manager.observeClientFocus(source, agent.id);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(queryFactory).not.toHaveBeenCalled();
+
+  systemFreeMemory.bytes = GIB;
+  manager.observeClientFocus(source, null);
+  manager.observeClientFocus(source, agent.id);
+  await vi.waitFor(() => expect(queryFactory).toHaveBeenCalledTimes(1));
 });
 
 test("after the daemon starts shutting down, a look starts nothing", async () => {

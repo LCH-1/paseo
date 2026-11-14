@@ -90,6 +90,7 @@ function createQueryFactory(factoryOptions: QueryFactoryOptions = {}) {
       setPermissionMode: vi.fn(async () => undefined),
       setModel: vi.fn(async () => undefined),
       supportedCommands: vi.fn(async () => []),
+      rewindFiles: vi.fn(async () => ({ canRewind: true })),
       [Symbol.asyncIterator]() {
         return this;
       },
@@ -129,7 +130,17 @@ function spawnProcessFor(launch: LaunchedQuery, child: ChildProcess): void {
   launch.options.spawnClaudeCodeProcess?.(SPAWN_OPTIONS);
 }
 
-type ControlRequest = "setModel" | "setPermissionMode" | "applyFlagSettings" | "supportedCommands";
+type ControlRequest =
+  | "setModel"
+  | "setPermissionMode"
+  | "applyFlagSettings"
+  | "supportedCommands"
+  | "rewindFiles";
+
+const CONTROL_ANSWERS: Partial<Record<ControlRequest, unknown>> = {
+  supportedCommands: [],
+  rewindFiles: { canRewind: true },
+};
 
 /**
  * Holds the launch's next `request` until answered. Closing the query fails it meanwhile, as the
@@ -148,7 +159,7 @@ function holdControlRequest(
   mock.mockImplementationOnce(
     () =>
       new Promise((resolve, reject) => {
-        answer = () => resolve(request === "supportedCommands" ? [] : undefined);
+        answer = () => resolve(CONTROL_ANSWERS[request]);
         launch.close.mockImplementation(() => {
           reject(new Error("Query closed before response received"));
         });
@@ -525,6 +536,11 @@ describe("Claude runtime prewarm", () => {
       (session) => session.setFeature?.("fast_mode", true),
     ],
     ["the command list", "supportedCommands", (session) => session.listCommands?.()],
+    [
+      "a file revert",
+      "rewindFiles",
+      (session) => session.revertFiles?.({ messageId: "00000000-0000-4000-8000-000000000001" }),
+    ],
   ])(
     "a release while %s waits for Claude's answer lets the request finish, then stops the unused process",
     async (_name, request, ask) => {
@@ -557,6 +573,33 @@ describe("Claude runtime prewarm", () => {
       }
     },
   );
+
+  test("a process whose release waited for control requests stops only once the last of them is answered", async () => {
+    const { queryFactory, launched } = createQueryFactory();
+    const session = await createSession(queryFactory, { model: "claude-opus-4-8" });
+
+    try {
+      await session.prewarmRuntime?.();
+      const commands = holdControlRequest(launched[0]!, "supportedCommands");
+      const listing = session.listCommands?.();
+      await commands.asked;
+      const model = holdControlRequest(launched[0]!, "setModel");
+      const changing = session.setModel?.("claude-opus-4-8");
+      await model.asked;
+      await expect(session.releasePrewarmedRuntime?.()).resolves.toBe(false);
+
+      commands.answer();
+      await listing;
+      await tick();
+      expect(launched[0]!.close).not.toHaveBeenCalled();
+
+      model.answer();
+      await changing;
+      await vi.waitFor(() => expect(launched[0]!.close).toHaveBeenCalled());
+    } finally {
+      await session.close();
+    }
+  });
 
   test("a process whose release waited for a control request is kept when a send uses it meanwhile", async () => {
     const { queryFactory, launched } = createQueryFactory();
@@ -728,6 +771,29 @@ describe("Claude runtime prewarm", () => {
       expect(launched[1]!.sent).toHaveLength(1);
     } finally {
       unsubscribe();
+      await session.close();
+    }
+  });
+
+  test("a prewarmed process that a turn used is reported when it dies while idle afterwards", async () => {
+    const { queryFactory, launched } = createQueryFactory();
+    const session = await createSession(queryFactory);
+    const child = createChildProcessStub();
+
+    try {
+      await session.prewarmRuntime?.();
+      spawnProcessFor(launched[0]!, child);
+      await runTurn(session, "summarize the release notes");
+      const events: AgentStreamEvent[] = [];
+      const unsubscribe = session.subscribe((event) => events.push(event));
+
+      child.emit("exit", 1, null);
+      unsubscribe();
+
+      // No longer one started ahead of a send: its background work died with it.
+      expect(events.map((event) => event.type)).toContain("turn_failed");
+      await expect(session.releasePrewarmedRuntime?.()).resolves.toBe(false);
+    } finally {
       await session.close();
     }
   });
