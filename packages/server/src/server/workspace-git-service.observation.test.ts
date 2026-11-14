@@ -6,6 +6,7 @@ import type { CheckoutSnapshotFacts, CheckoutStatusGit } from "../utils/checkout
 import { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import { type FileObserver, SIGNATURE_BASELINE_READ_MARGIN_MS } from "./file-observer/index.js";
 import {
+  REPO_CHECKOUT_METADATA_CHANGE_TIMES_MAX,
   WORKSPACE_GIT_REFRESH_CONCURRENCY,
   WorkspaceGitServiceImpl,
 } from "./workspace-git-service.js";
@@ -271,35 +272,62 @@ const LINKED_BRANCH = path.basename(WORKTREE_A);
 const LINKED_GIT_DIR = createLinkedCheckoutFacts(WORKTREE_A).absoluteGitDir!;
 
 /**
- * The main checkout and a linked worktree whose working-tree watch opens only once `join` lets it:
- * at a busy boot the worktree's scan outlasts the main checkout's, so it joins the repository
- * watch after the main checkout started it.
+ * The main checkout and a linked worktree, one of which (the linked worktree unless `joiner` says
+ * otherwise) finds its working tree to watch only once `join` lets it: at a busy boot its setup
+ * outlasts the other's, so it joins the repository watch after the other started it.
  */
-function createLateJoinService() {
+function createLateJoinService(fixtureOptions?: {
+  joiner?: string;
+  /** The joiner's facts, from the default ones. */
+  joinerFacts?: (facts: CheckoutSnapshotFacts) => CheckoutSnapshotFacts;
+  /** Holds the joiner's first status read, which then returns what it read when it began. */
+  firstJoinerStatus?: Promise<void>;
+  /** Gives the repository an origin, fetched in the background through this. */
+  runGitFetch?: ReturnType<typeof vi.fn>;
+}) {
+  const joiner = fixtureOptions?.joiner ?? WORKTREE_A;
   const watcher = createWatcherHarness();
-  const linkedWatchOpened = createDeferred<void>();
+  const joinAllowed = createDeferred<void>();
   const branches = new Map([[WORKTREE_A, LINKED_BRANCH]]);
-  const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) =>
-    cwd === REPO_CWD ? createCheckoutFacts(cwd) : createLinkedCheckoutFacts(cwd),
-  );
-  const getCheckoutStatus = vi.fn(async (cwd: string) =>
-    createCheckoutStatus(cwd, { currentBranch: branches.get(cwd) ?? "main" }),
-  );
+  /** Status fields per workspace, over the default ones. */
+  const statuses = new Map<string, Partial<CheckoutStatusGit>>();
+  const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) => {
+    const facts = {
+      ...(cwd === REPO_CWD ? createCheckoutFacts(cwd) : createLinkedCheckoutFacts(cwd)),
+      ...(fixtureOptions?.runGitFetch ? { remoteUrl: REMOTE_URL } : {}),
+    };
+    return cwd === joiner && fixtureOptions?.joinerFacts
+      ? fixtureOptions.joinerFacts(facts)
+      : facts;
+  });
+  let joinerStatusReads = 0;
+  const getCheckoutStatus = vi.fn(async (cwd: string) => {
+    const status = createCheckoutStatus(cwd, {
+      currentBranch: branches.get(cwd) ?? "main",
+      ...statuses.get(cwd),
+    });
+    if (cwd === joiner) {
+      joinerStatusReads += 1;
+      if (joinerStatusReads === 1) await fixtureOptions?.firstJoinerStatus;
+    }
+    return status;
+  });
   const service = createService(watcher, {
-    subscribe: async (...args: Parameters<typeof watcher.subscribe>) => {
-      if (args[0] === WORKTREE_A) await linkedWatchOpened.promise;
-      return watcher.subscribe(...args);
-    },
     getCheckoutSnapshotFacts,
     getCheckoutStatus,
     // Each checkout is its own working tree, watched on its own.
-    runGitCommand: vi.fn(async (args: string[], options: { cwd: string }) => ({
-      stdout: `${args.includes("--show-toplevel") ? options.cwd : REPO_CWD}\n`,
-      stderr: "",
-      truncated: false,
-      exitCode: 0,
-      signal: null,
-    })),
+    runGitCommand: vi.fn(async (args: string[], options: { cwd: string }) => {
+      const showToplevel = args.includes("--show-toplevel");
+      if (showToplevel && options.cwd === joiner) await joinAllowed.promise;
+      return {
+        stdout: `${showToplevel ? options.cwd : REPO_CWD}\n`,
+        stderr: "",
+        truncated: false,
+        exitCode: 0,
+        signal: null,
+      };
+    }),
+    ...(fixtureOptions?.runGitFetch ? { runGitFetch: fixtureOptions.runGitFetch } : {}),
   });
   const subscriptions: Array<{ unsubscribe: () => void }> = [];
   /** Facts and status reads per workspace. */
@@ -307,27 +335,36 @@ function createLateJoinService() {
     [getCheckoutSnapshotFacts, getCheckoutStatus].map(
       (read) => getCalledCwds(read).filter((calledCwd) => calledCwd === cwd).length,
     );
+  /** The joiner's observed branch at each step until `settled`. */
+  const observe = async (settled: string) => {
+    const observed: Array<string | null> = [];
+    for (let step = 0; step < 300 && observed.at(-1) !== settled; step += 1) {
+      await vi.advanceTimersByTimeAsync(10);
+      observed.push(service.peekObservedCheckout(joiner)?.currentBranch ?? null);
+    }
+    return observed;
+  };
   return {
     service,
     branches,
+    statuses,
     gitReads,
+    observe,
     register: (cwd: string) => {
       subscriptions.push(service.registerWorkspace({ cwd }, vi.fn()));
     },
     repoWatcher: () => getWatcherRecordsForDirectory(watcher, GIT_DIR)[0],
-    /** Lets the linked worktree join; its observed branch at each step until `settled`. */
+    repoWatchers: () => getWatcherRecordsForDirectory(watcher, GIT_DIR),
+    allowJoin: () => joinAllowed.resolve(),
+    /** Lets the joiner join; its observed branch at each step until `settled`. */
     join: async (settled: string) => {
-      linkedWatchOpened.resolve();
-      const observed: Array<string | null> = [];
-      for (let step = 0; step < 300 && observed.at(-1) !== settled; step += 1) {
-        await vi.advanceTimersByTimeAsync(10);
-        observed.push(service.peekObservedCheckout(WORKTREE_A)?.currentBranch ?? null);
-      }
+      joinAllowed.resolve();
+      const observed = await observe(settled);
       expect(service.getMetrics().repositoryWorkspaceLinkCount).toBe(2);
       return observed;
     },
     dispose: async () => {
-      linkedWatchOpened.resolve();
+      joinAllowed.resolve();
       for (const subscription of subscriptions) subscription.unsubscribe();
       await service.dispose();
     },
@@ -1879,8 +1916,15 @@ describe("WorkspaceGitService checkout observation", () => {
         expect(service.getMetrics().repositoryWorkspaceLinkCount).toBe(2);
         expect(service.peekSnapshot(WORKTREE_A)).not.toBeNull();
       });
+      await vi.advanceTimersByTimeAsync(1_000);
+      // Neither the first workspace nor the last holds the oldest read.
+      subscriptions.push(service.registerWorkspace({ cwd: WORKTREE_B }, vi.fn()));
+      await vi.waitFor(() => {
+        expect(service.getMetrics().repositoryWorkspaceLinkCount).toBe(3);
+        expect(service.peekSnapshot(WORKTREE_B)).not.toBeNull();
+      });
       await vi.advanceTimersByTimeAsync(5_000);
-      // The main checkout, which started the watch, reads Git again from here on.
+      // The main checkout, which started the watch, and the last to join read Git again from here.
       getWatcherRecordsForDirectory(watcher, GIT_DIR)[0]?.callback(new Error("watch lost"), []);
       await vi.advanceTimersByTimeAsync(30_000);
       await vi.waitFor(() => {
@@ -1890,6 +1934,7 @@ describe("WorkspaceGitService checkout observation", () => {
       const linkedFirstRead = factsReadAt.get(WORKTREE_A)![0]!;
       expect(linkedReads).toBe(2);
       expect(factsReadAt.get(REPO_CWD)!.at(-1)!).toBeGreaterThan(linkedFirstRead + 5_000);
+      expect(factsReadAt.get(WORKTREE_B)!.at(-1)!).toBeGreaterThan(linkedFirstRead + 5_000);
       expect(recovered.signatureBaselineReadAt).toBe(linkedFirstRead);
     } finally {
       linkedRead.resolve(createCheckoutStatus(WORKTREE_A));
@@ -1911,12 +1956,17 @@ describe("WorkspaceGitService checkout observation", () => {
         expect(fixture.service.peekSnapshot(WORKTREE_A)?.git.currentBranch).toBe(LINKED_BRANCH);
       });
       await vi.advanceTimersByTimeAsync(1_000);
-      // A switch in the linked worktree to a branch that exists (only its own HEAD moves),
-      // reported while it has not joined yet.
+      // A switch in the linked worktree to a branch that exists (only its own HEAD moves, through
+      // its lock), reported while it has not joined yet, in one batch with another worktree's.
       fixture.branches.set(WORKTREE_A, "feature");
-      fixture
-        .repoWatcher()
-        ?.callback(null, [{ path: path.join(LINKED_GIT_DIR, "HEAD"), type: "update" }]);
+      fixture.repoWatcher()?.callback(null, [
+        {
+          path: path.join(GIT_DIR, "worktrees", path.basename(WORKTREE_B), "index"),
+          type: "update",
+        },
+        { path: path.join(LINKED_GIT_DIR, "HEAD.lock"), type: "create" },
+        { path: path.join(LINKED_GIT_DIR, "HEAD"), type: "update" },
+      ]);
       await vi.advanceTimersByTimeAsync(2_000);
       expect(fixture.gitReads(WORKTREE_A)).toEqual([1, 1]);
 
@@ -1995,6 +2045,350 @@ describe("WorkspaceGitService checkout observation", () => {
       expect(fixture.gitReads(WORKTREE_A)).toEqual([1, 1]);
       expect(fixture.gitReads(REPO_CWD)).toEqual(mainReads);
       expect(fixture.service.peekObservedCheckout(WORKTREE_A)?.currentBranch).toBe(LINKED_BRANCH);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  test.each([
+    {
+      what: "moved its upstream",
+      results: [
+        {
+          changes: [
+            { kind: "moved", ref: `origin/${LINKED_BRANCH}`, beforeOid: "a", afterOid: "b" },
+          ],
+          nonRemoteRefsChanged: false,
+          remoteRefs: new Set(["origin/main", `origin/${LINKED_BRANCH}`]),
+          error: null,
+        },
+      ],
+    },
+    {
+      what: "moved a local branch",
+      results: [
+        {
+          changes: [],
+          nonRemoteRefsChanged: true,
+          remoteRefs: new Set(["origin/main", `origin/${LINKED_BRANCH}`]),
+          error: null,
+        },
+      ],
+    },
+    {
+      what: "could not tell what it moved",
+      results: [{ changes: null, error: new Error("ref listing failed") }],
+    },
+    {
+      what: "found other remote refs than the last one",
+      results: [
+        {
+          changes: [],
+          nonRemoteRefsChanged: false,
+          remoteRefs: new Set(["origin/main"]),
+          error: null,
+        },
+        {
+          changes: [],
+          nonRemoteRefsChanged: false,
+          remoteRefs: new Set(["origin/main", `origin/${LINKED_BRANCH}`]),
+          error: null,
+        },
+      ],
+    },
+  ])(
+    "a workspace joining the repository watch late reads Git again when a background fetch $what",
+    async ({ results }) => {
+      // What a fetch moved goes to the workspaces joined then; the reports it raised are dropped.
+      const fetchIntervalMs = 180_000;
+      const lastFetchReleased = createDeferred<void>();
+      let fetches = 0;
+      const runGitFetch = vi.fn(async (_cwd, observer) => {
+        const result = results[fetches];
+        fetches += 1;
+        observer.onRefSnapshot("before");
+        if (fetches === results.length) await lastFetchReleased.promise;
+        observer.onRefSnapshot("after");
+        return result;
+      });
+      const fixture = createLateJoinService({ runGitFetch });
+      fixture.register(REPO_CWD);
+      fixture.register(WORKTREE_A);
+      try {
+        await vi.waitFor(() => {
+          expect(fixture.service.peekSnapshot(WORKTREE_A)?.git.currentBranch).toBe(LINKED_BRANCH);
+          expect(runGitFetch).toHaveBeenCalledTimes(1);
+        });
+        await vi.advanceTimersByTimeAsync(fetchIntervalMs * (results.length - 1));
+        await vi.waitFor(() => {
+          expect(runGitFetch).toHaveBeenCalledTimes(results.length);
+        });
+        fixture.statuses.set(WORKTREE_A, { behindOfOrigin: 1 });
+        lastFetchReleased.resolve();
+        await vi.waitFor(() => {
+          expect(fixture.service.getMetrics().fetchInFlightCount).toBe(0);
+        });
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(fixture.gitReads(WORKTREE_A)).toEqual([1, 1]);
+
+        await fixture.join(LINKED_BRANCH);
+        expect(fixture.service.peekSnapshot(WORKTREE_A)?.git.behindOfOrigin).toBe(1);
+        expect(fixture.gitReads(WORKTREE_A)).toEqual([2, 2]);
+      } finally {
+        lastFetchReleased.resolve();
+        await fixture.dispose();
+      }
+    },
+  );
+
+  test("a workspace joining the repository watch late reads nothing more after a fetch that moved nothing", async () => {
+    const runGitFetch = vi.fn(async (_cwd, observer) => {
+      observer.onRefSnapshot("before");
+      observer.onRefSnapshot("after");
+      return {
+        changes: [],
+        nonRemoteRefsChanged: false,
+        remoteRefs: new Set(["origin/HEAD", "origin/main"]),
+        error: null,
+      };
+    });
+    const fixture = createLateJoinService({ runGitFetch });
+    fixture.register(REPO_CWD);
+    fixture.register(WORKTREE_A);
+    try {
+      await vi.waitFor(() => {
+        expect(fixture.service.peekSnapshot(WORKTREE_A)?.git.currentBranch).toBe(LINKED_BRANCH);
+        expect(runGitFetch).toHaveBeenCalledTimes(1);
+        expect(fixture.service.getMetrics().fetchInFlightCount).toBe(0);
+      });
+      // What Windows reports after Git takes and drops origin/HEAD.lock: the lock, then the
+      // remote's namespace directory, which is no ref.
+      fixture.repoWatcher()?.callback(null, [
+        { path: path.join(GIT_DIR, "refs", "remotes", "origin", "HEAD.lock"), type: "create" },
+        { path: path.join(GIT_DIR, "refs", "remotes", "origin"), type: "update" },
+        { path: path.join(GIT_DIR, "FETCH_HEAD"), type: "update" },
+      ]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      const mainReads = fixture.gitReads(REPO_CWD);
+      expect(fixture.gitReads(WORKTREE_A)).toEqual([1, 1]);
+
+      const observed = await fixture.join(LINKED_BRANCH);
+      expect(observed.at(-1)).toBe(LINKED_BRANCH);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fixture.gitReads(WORKTREE_A)).toEqual([1, 1]);
+      expect(fixture.gitReads(REPO_CWD)).toEqual(mainReads);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  test("a workspace joining the repository watch after it recovered reads Git again when its read predates the recovered watch's", async () => {
+    const fixture = createLateJoinService();
+    fixture.register(REPO_CWD);
+    fixture.register(WORKTREE_A);
+    try {
+      await vi.waitFor(() => {
+        expect(fixture.repoWatcher()).toBeDefined();
+        expect(fixture.service.peekSnapshot(WORKTREE_A)?.git.currentBranch).toBe(LINKED_BRANCH);
+      });
+      const linkedReadAt = Date.now();
+      await vi.advanceTimersByTimeAsync(1_000);
+      fixture.repoWatcher()?.callback(new Error("watch lost"), []);
+      // Nothing reports a switch while the watch is down, and the watch that recovers reports
+      // from the main checkout's later reads.
+      fixture.branches.set(WORKTREE_A, "feature");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => {
+        expect(fixture.repoWatchers()).toHaveLength(2);
+      });
+      expect(fixture.repoWatchers()[1]!.signatureBaselineReadAt! - linkedReadAt).toBeGreaterThan(
+        SIGNATURE_BASELINE_READ_MARGIN_MS,
+      );
+      expect(fixture.gitReads(WORKTREE_A)).toEqual([1, 1]);
+
+      const observed = await fixture.join("feature");
+      expect(observed.at(-1)).toBe("feature");
+      expect(observed).not.toContain(LINKED_BRANCH);
+      expect(fixture.gitReads(WORKTREE_A)).toEqual([2, 2]);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  test("a workspace joining the repository watch late while its first read runs reads Git again for a change routed meanwhile", async () => {
+    const firstJoinerStatus = createDeferred<void>();
+    const fixture = createLateJoinService({ firstJoinerStatus: firstJoinerStatus.promise });
+    fixture.register(REPO_CWD);
+    fixture.register(WORKTREE_A);
+    try {
+      await vi.waitFor(() => {
+        expect(fixture.repoWatcher()).toBeDefined();
+        expect(fixture.gitReads(WORKTREE_A)).toEqual([1, 1]);
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      fixture.branches.set(WORKTREE_A, "feature");
+      fixture
+        .repoWatcher()
+        ?.callback(null, [{ path: path.join(LINKED_GIT_DIR, "HEAD"), type: "update" }]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      fixture.allowJoin();
+      await vi.waitFor(() => {
+        expect(fixture.service.getMetrics().repositoryWorkspaceLinkCount).toBe(2);
+      });
+      expect(fixture.service.peekSnapshot(WORKTREE_A)).toBeNull();
+
+      // The first read lands what it read before the switch.
+      firstJoinerStatus.resolve();
+      const observed = await fixture.observe("feature");
+      expect(observed.at(-1)).toBe("feature");
+      expect(observed).not.toContain(LINKED_BRANCH);
+      expect(fixture.gitReads(WORKTREE_A)).toEqual([2, 2]);
+    } finally {
+      firstJoinerStatus.resolve();
+      await fixture.dispose();
+    }
+  });
+
+  test("a workspace joining the repository watch late reads its working tree again for its own index changed meanwhile", async () => {
+    const fixture = createLateJoinService();
+    fixture.register(REPO_CWD);
+    fixture.register(WORKTREE_A);
+    try {
+      await vi.waitFor(() => {
+        expect(fixture.repoWatcher()).toBeDefined();
+        expect(fixture.service.peekSnapshot(WORKTREE_A)?.git.isDirty).toBe(false);
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      // `git rm --cached` in the linked worktree: only its index moves, so nothing in its working
+      // tree reports it.
+      fixture.statuses.set(WORKTREE_A, { isDirty: true });
+      fixture
+        .repoWatcher()
+        ?.callback(null, [{ path: path.join(LINKED_GIT_DIR, "index"), type: "update" }]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(fixture.gitReads(WORKTREE_A)).toEqual([1, 1]);
+
+      await fixture.join(LINKED_BRANCH);
+      await vi.waitFor(() => {
+        expect(fixture.service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
+      });
+      expect(fixture.service.peekSnapshot(WORKTREE_A)?.git.isDirty).toBe(true);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  test("a workspace joining the repository watch late reads nothing more for another checkout's own HEAD or index", async () => {
+    const fixture = createLateJoinService();
+    fixture.register(REPO_CWD);
+    fixture.register(WORKTREE_A);
+    try {
+      await vi.waitFor(() => {
+        expect(fixture.repoWatcher()).toBeDefined();
+        expect(fixture.service.peekSnapshot(WORKTREE_A)?.git.currentBranch).toBe(LINKED_BRANCH);
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      // Agents at work elsewhere: `git add` and a switch in another linked worktree and in the
+      // main checkout. Each refreshes only its own checkout.
+      const siblingGitDir = path.join(GIT_DIR, "worktrees", path.basename(WORKTREE_B));
+      fixture.repoWatcher()?.callback(null, [
+        { path: path.join(siblingGitDir, "index"), type: "update" },
+        { path: path.join(siblingGitDir, "HEAD"), type: "update" },
+        { path: path.join(GIT_DIR, "index"), type: "update" },
+        { path: path.join(GIT_DIR, "HEAD"), type: "update" },
+      ]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(fixture.gitReads(WORKTREE_A)).toEqual([1, 1]);
+
+      const observed = await fixture.join(LINKED_BRANCH);
+      expect(observed.at(-1)).toBe(LINKED_BRANCH);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fixture.gitReads(WORKTREE_A)).toEqual([1, 1]);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  test("a main checkout joining the repository watch late reads Git again for its own HEAD changed meanwhile", async () => {
+    const fixture = createLateJoinService({ joiner: REPO_CWD });
+    fixture.register(WORKTREE_A);
+    fixture.register(REPO_CWD);
+    try {
+      await vi.waitFor(() => {
+        expect(fixture.repoWatcher()).toBeDefined();
+        expect(fixture.service.peekSnapshot(REPO_CWD)?.git.currentBranch).toBe("main");
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      fixture.branches.set(REPO_CWD, "develop");
+      fixture.repoWatcher()?.callback(null, [{ path: path.join(GIT_DIR, "HEAD"), type: "update" }]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(fixture.gitReads(REPO_CWD)).toEqual([1, 1]);
+
+      const observed = await fixture.join("develop");
+      expect(observed.at(-1)).toBe("develop");
+      expect(observed).not.toContain("main");
+      expect(fixture.gitReads(REPO_CWD)).toEqual([2, 2]);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  test.each([
+    ["outside the repository's", path.resolve("/tmp/paseo-observation-elsewhere/worktree-a")],
+    ["not where the repository keeps a checkout's own", path.join(GIT_DIR, "modules", "a")],
+  ])(
+    "a workspace joining the repository watch late whose Git directory is %s reads Git again for any checkout's own change",
+    async (_where, absoluteGitDir) => {
+      const fixture = createLateJoinService({
+        joinerFacts: (facts) => ({ ...facts, absoluteGitDir }),
+      });
+      fixture.register(REPO_CWD);
+      fixture.register(WORKTREE_A);
+      try {
+        await vi.waitFor(() => {
+          expect(fixture.repoWatcher()).toBeDefined();
+          expect(fixture.service.peekSnapshot(WORKTREE_A)?.git.currentBranch).toBe(LINKED_BRANCH);
+        });
+        await vi.advanceTimersByTimeAsync(1_000);
+        const siblingGitDir = path.join(GIT_DIR, "worktrees", path.basename(WORKTREE_B));
+        fixture
+          .repoWatcher()
+          ?.callback(null, [{ path: path.join(siblingGitDir, "index"), type: "update" }]);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(fixture.gitReads(WORKTREE_A)).toEqual([1, 1]);
+
+        await fixture.join(LINKED_BRANCH);
+        expect(fixture.gitReads(WORKTREE_A)).toEqual([2, 2]);
+      } finally {
+        await fixture.dispose();
+      }
+    },
+  );
+
+  test("a workspace joining the repository watch late reads Git again for its own HEAD once more checkouts changed than are kept apart", async () => {
+    const fixture = createLateJoinService();
+    fixture.register(REPO_CWD);
+    fixture.register(WORKTREE_A);
+    try {
+      await vi.waitFor(() => {
+        expect(fixture.repoWatcher()).toBeDefined();
+        expect(fixture.service.peekSnapshot(WORKTREE_A)?.git.currentBranch).toBe(LINKED_BRANCH);
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      fixture.branches.set(WORKTREE_A, "feature");
+      fixture.repoWatcher()?.callback(null, [
+        { path: path.join(LINKED_GIT_DIR, "HEAD"), type: "update" },
+        ...Array.from({ length: REPO_CHECKOUT_METADATA_CHANGE_TIMES_MAX }, (_, index) => ({
+          path: path.join(GIT_DIR, "worktrees", `sibling-${index}`, "index"),
+          type: "update" as const,
+        })),
+      ]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(fixture.gitReads(WORKTREE_A)).toEqual([1, 1]);
+
+      const observed = await fixture.join("feature");
+      expect(observed.at(-1)).toBe("feature");
+      expect(observed).not.toContain(LINKED_BRANCH);
     } finally {
       await fixture.dispose();
     }
