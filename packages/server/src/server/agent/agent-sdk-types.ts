@@ -710,6 +710,18 @@ export interface AgentSession {
    * Resolves true only when a process was stopped.
    */
   releaseIdleRuntime?(idleForMs: number): Promise<boolean>;
+  /**
+   * Start the provider process of a session that has none and nothing in flight, so its first
+   * message does not wait for the process to start. Resolves true only when the process this call
+   * started is still unused once it has started. A rejection leaves nothing behind: the first
+   * message starts the process again.
+   */
+  prewarmRuntime?(): Promise<boolean>;
+  /**
+   * Stop the process `prewarmRuntime` started unless a turn has used it since. The session stays
+   * open. Resolves true only when a process was stopped.
+   */
+  releasePrewarmedRuntime?(): Promise<boolean>;
   listCommands?(): Promise<AgentSlashCommand[]>;
   setModel?(modelId: string | null): Promise<void>;
   setThinkingOption?(thinkingOptionId: string | null): Promise<void | AgentProviderNotice>;

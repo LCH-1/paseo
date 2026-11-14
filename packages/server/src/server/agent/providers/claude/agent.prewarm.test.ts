@@ -1,0 +1,327 @@
+import { EventEmitter } from "node:events";
+import type { ChildProcess } from "node:child_process";
+import type {
+  Options,
+  Query,
+  SDKUserMessage,
+  SpawnOptions as ClaudeSpawnOptions,
+} from "@anthropic-ai/claude-agent-sdk";
+import { afterEach, describe, expect, test, vi } from "vitest";
+
+import { createTestLogger } from "../../../../test-utils/test-logger.js";
+import * as spawnUtils from "../../../../utils/spawn.js";
+import type { AgentSession, AgentSessionConfig, AgentStreamEvent } from "../../agent-sdk-types.js";
+import { ClaudeAgentClient } from "./agent.js";
+import type { ClaudeQueryInput } from "./query.js";
+
+interface LaunchedQuery {
+  query: Query;
+  options: Options;
+  sent: SDKUserMessage[];
+  close: ReturnType<typeof vi.fn>;
+  return: ReturnType<typeof vi.fn>;
+}
+
+interface QueryFactoryOptions {
+  /** Answers the launch's flag-settings request; whatever it throws is what Claude answers. */
+  onFlagSettings?: (launchIndex: number) => void;
+}
+
+// Each query answers one turn and then stays open, as a live Claude process does.
+function createQueryFactory(factoryOptions: QueryFactoryOptions = {}) {
+  const launched: LaunchedQuery[] = [];
+  const queryFactory = vi.fn((input: ClaudeQueryInput) => {
+    const launchIndex = launched.length;
+    const sent: SDKUserMessage[] = [];
+    let release!: () => void;
+    const firstMessage = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const prompt = input.prompt as AsyncIterable<SDKUserMessage>;
+    void (async () => {
+      for await (const message of prompt) {
+        sent.push(message);
+        release();
+      }
+    })();
+    const events: unknown[] = [
+      {
+        type: "system",
+        subtype: "init",
+        session_id: "claude-prewarm-session",
+        permissionMode: "default",
+        model: "opus",
+      },
+      { type: "assistant", message: { content: "DONE" } },
+      {
+        type: "result",
+        subtype: "success",
+        usage: { input_tokens: 1, cache_read_input_tokens: 0, output_tokens: 1 },
+        total_cost_usd: 0,
+      },
+    ];
+    let index = 0;
+    const close = vi.fn(() => undefined);
+    const queryReturn = vi.fn(async () => ({ done: true, value: undefined }));
+    const query = {
+      next: vi.fn(async () => {
+        // Claude says nothing until it is sent a message.
+        await firstMessage;
+        if (index < events.length) return { done: false, value: events[index++] };
+        return new Promise<never>(() => undefined);
+      }),
+      return: queryReturn,
+      interrupt: vi.fn(async () => undefined),
+      close,
+      applyFlagSettings: vi.fn(async () => {
+        factoryOptions.onFlagSettings?.(launchIndex);
+      }),
+      setPermissionMode: vi.fn(async () => undefined),
+      setModel: vi.fn(async () => undefined),
+      supportedCommands: vi.fn(async () => []),
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+    } as unknown as Query;
+    launched.push({ query, options: input.options, sent, close, return: queryReturn });
+    return query;
+  });
+  return { queryFactory, launched };
+}
+
+function createChildProcessStub(): ChildProcess & { killSignals: (NodeJS.Signals | number)[] } {
+  const child = new EventEmitter() as ChildProcess & {
+    killSignals: (NodeJS.Signals | number)[];
+  };
+  child.stderr = new EventEmitter() as ChildProcess["stderr"];
+  child.killSignals = [];
+  child.kill = ((signal?: NodeJS.Signals | number) => {
+    child.killSignals.push(signal ?? "SIGTERM");
+    child.emit("exit", null, typeof signal === "string" ? signal : "SIGTERM");
+    return true;
+  }) as ChildProcess["kill"];
+  return child;
+}
+
+const SPAWN_OPTIONS: ClaudeSpawnOptions = {
+  command: "node",
+  args: ["claude.js"],
+  cwd: process.cwd(),
+  env: {},
+  signal: new AbortController().signal,
+};
+
+/** Has the SDK spawn the launch's process, as a real query does once it starts. */
+function spawnProcessFor(launch: LaunchedQuery, child: ChildProcess): void {
+  vi.spyOn(spawnUtils, "spawnProcess").mockReturnValueOnce(child);
+  launch.options.spawnClaudeCodeProcess?.(SPAWN_OPTIONS);
+}
+
+async function createSession(
+  queryFactory: (input: ClaudeQueryInput) => Query,
+  config: Partial<AgentSessionConfig> = {},
+  resolveBinary: () => Promise<string> = async () => "/test/claude/bin",
+): Promise<AgentSession> {
+  return new ClaudeAgentClient({
+    logger: createTestLogger(),
+    queryFactory,
+    resolveBinary,
+  }).createSession({ provider: "claude", cwd: process.cwd(), ...config });
+}
+
+async function runTurn(session: AgentSession, prompt: string): Promise<AgentStreamEvent[]> {
+  const events: AgentStreamEvent[] = [];
+  let finish!: () => void;
+  const finished = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const unsubscribe = session.subscribe((event) => {
+    events.push(event);
+    if (event.type === "turn_completed" || event.type === "turn_failed") finish();
+  });
+  try {
+    await session.startTurn(prompt);
+    await finished;
+    return events;
+  } finally {
+    unsubscribe();
+  }
+}
+
+describe("Claude runtime prewarm", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test("starts Claude ahead of the first send, which then goes to that same process", async () => {
+    const { queryFactory, launched } = createQueryFactory();
+    const session = await createSession(queryFactory, { model: "claude-opus-4-8" });
+
+    try {
+      await expect(session.prewarmRuntime?.()).resolves.toBe(true);
+      expect(queryFactory).toHaveBeenCalledTimes(1);
+      expect(launched[0]!.sent).toEqual([]);
+
+      const events = await runTurn(session, "summarize the release notes");
+
+      expect(events.map((event) => event.type)).toContain("turn_completed");
+      expect(queryFactory).toHaveBeenCalledTimes(1);
+      expect(launched[0]!.sent).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("a send that arrives while the prewarm is starting Claude shares that process", async () => {
+    const { queryFactory, launched } = createQueryFactory();
+    let releaseBinary!: () => void;
+    const binaryHeld = new Promise<void>((resolve) => {
+      releaseBinary = resolve;
+    });
+    const session = await createSession(queryFactory, {}, async () => {
+      await binaryHeld;
+      return "/test/claude/bin";
+    });
+
+    try {
+      const prewarm = session.prewarmRuntime?.();
+      const turn = runTurn(session, "summarize the release notes");
+      releaseBinary();
+      await prewarm;
+      await turn;
+
+      expect(queryFactory).toHaveBeenCalledTimes(1);
+      expect(launched[0]!.sent).toHaveLength(1);
+      // The turn used the process, so it is no longer the prewarm's to stop.
+      await expect(session.releasePrewarmedRuntime?.()).resolves.toBe(false);
+      expect(launched[0]!.close).not.toHaveBeenCalled();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("a thinking change after the prewarm starts Claude again with it before the send", async () => {
+    const { queryFactory, launched } = createQueryFactory();
+    const session = await createSession(queryFactory, { model: "claude-opus-4-8" });
+
+    try {
+      await session.prewarmRuntime?.();
+      await session.setThinkingOption?.("high");
+      await runTurn(session, "summarize the release notes");
+
+      expect(queryFactory).toHaveBeenCalledTimes(2);
+      expect(launched[0]!.options.effort).toBeUndefined();
+      expect(launched[0]!.sent).toEqual([]);
+      expect(launched[0]!.return).toHaveBeenCalled();
+      expect(launched[1]!.options.effort).toBe("high");
+      expect(launched[1]!.sent).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("stops an unused prewarmed process on request without reporting it, and the next send starts Claude again", async () => {
+    const { queryFactory, launched } = createQueryFactory();
+    const session = await createSession(queryFactory);
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+    const child = createChildProcessStub();
+
+    try {
+      await session.prewarmRuntime?.();
+      spawnProcessFor(launched[0]!, child);
+
+      await expect(session.releasePrewarmedRuntime?.()).resolves.toBe(true);
+
+      expect(child.killSignals).not.toEqual([]);
+      expect(launched[0]!.close).toHaveBeenCalled();
+      expect(events).toEqual([]);
+      await expect(session.releasePrewarmedRuntime?.()).resolves.toBe(false);
+
+      await runTurn(session, "summarize the release notes");
+      expect(queryFactory).toHaveBeenCalledTimes(2);
+      expect(launched[1]!.sent).toHaveLength(1);
+    } finally {
+      unsubscribe();
+      await session.close();
+    }
+  });
+
+  test("a prewarmed process that exits by itself is only logged, and the next send starts Claude again", async () => {
+    const { queryFactory, launched } = createQueryFactory();
+    const session = await createSession(queryFactory);
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+    const child = createChildProcessStub();
+
+    try {
+      await session.prewarmRuntime?.();
+      spawnProcessFor(launched[0]!, child);
+      child.emit("exit", 1, null);
+
+      expect(events).toEqual([]);
+
+      const turnEvents = await runTurn(session, "summarize the release notes");
+      expect(turnEvents.map((event) => event.type)).toContain("turn_completed");
+      expect(queryFactory).toHaveBeenCalledTimes(2);
+      expect(launched[1]!.sent).toHaveLength(1);
+    } finally {
+      unsubscribe();
+      await session.close();
+    }
+  });
+
+  test("a prewarm whose launch fails leaves nothing behind, and the first send starts Claude itself", async () => {
+    const { queryFactory, launched } = createQueryFactory({
+      onFlagSettings: (launchIndex) => {
+        if (launchIndex === 0) throw new Error("Claude refused the flag settings");
+      },
+    });
+    const session = await createSession(queryFactory, {
+      model: "claude-opus-4-8",
+      featureValues: { fast_mode: true },
+      // Only a settings file passed through extraArgs makes the launch ask for fast mode.
+      providerOptions: { extraArgs: { settings: "/etc/claude/team-settings.json" } },
+    });
+
+    try {
+      await expect(session.prewarmRuntime?.()).rejects.toThrow("flag settings");
+
+      await runTurn(session, "summarize the release notes");
+
+      expect(queryFactory).toHaveBeenCalledTimes(2);
+      expect(launched[0]!.sent).toEqual([]);
+      expect(launched[0]!.return).toHaveBeenCalled();
+      expect(launched[1]!.sent).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("does nothing while Claude is already running or after the session closed", async () => {
+    const { queryFactory } = createQueryFactory();
+    const session = await createSession(queryFactory);
+
+    await runTurn(session, "summarize the release notes");
+    await expect(session.prewarmRuntime?.()).resolves.toBe(false);
+    expect(queryFactory).toHaveBeenCalledTimes(1);
+
+    await session.close();
+    await expect(session.prewarmRuntime?.()).resolves.toBe(false);
+    expect(queryFactory).toHaveBeenCalledTimes(1);
+  });
+
+  test("closing the session stops a prewarmed process", async () => {
+    const { queryFactory, launched } = createQueryFactory();
+    const session = await createSession(queryFactory);
+    const child = createChildProcessStub();
+
+    await session.prewarmRuntime?.();
+    spawnProcessFor(launched[0]!, child);
+    await session.close();
+
+    expect(launched[0]!.close).toHaveBeenCalled();
+    expect(child.killSignals).not.toEqual([]);
+    await expect(session.releasePrewarmedRuntime?.()).resolves.toBe(false);
+  });
+});
