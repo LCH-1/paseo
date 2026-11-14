@@ -2415,6 +2415,11 @@ class ClaudeAgentSession implements AgentSession {
   private queryPumpPromise: Promise<void> | null = null;
   /** The launch in progress, which every caller that needs Claude meanwhile shares. */
   private queryLaunch: Promise<Query> | null = null;
+  /**
+   * An unused prewarmed process being stopped. A launch waits for it, so two processes never
+   * resume the same conversation at once.
+   */
+  private queryRetire: Promise<void> | null = null;
   /** A query prewarmRuntime() started that no turn has used yet. */
   private prewarmedQuery: Query | null = null;
   private queryRestartNeeded = false;
@@ -3097,6 +3102,8 @@ class ClaudeAgentSession implements AgentSession {
       }
       this.childProcess = null;
     }
+    // An unused prewarmed process that was already stopping is gone too once close returns.
+    await this.queryRetire?.catch(() => undefined);
     if (this.persistSession === false && this.claudeSessionId) {
       // Claude Code currently ignores --no-session-persistence outside --print mode
       // (see `claude --help`), so the SDK's persistSession=false is silently dropped
@@ -3505,10 +3512,10 @@ class ClaudeAgentSession implements AgentSession {
 
   private async ensureQuery(launchMode: PermissionMode = this.currentMode): Promise<Query> {
     for (;;) {
-      // One Claude process per session. A caller that arrives while another starts it waits for
-      // that launch, then looks again: the launch may have failed, or a setting it already read
-      // may have changed meanwhile.
-      const pending = this.queryLaunch;
+      // One Claude process per session. A caller that arrives while another starts it, or while
+      // an unused prewarmed one stops, waits for that, then looks again: the launch may have
+      // failed, or a setting it already read may have changed meanwhile.
+      const pending: Promise<unknown> | null = this.queryLaunch ?? this.queryRetire;
       if (pending) {
         await pending.catch(() => undefined);
         continue;
@@ -3532,8 +3539,8 @@ class ClaudeAgentSession implements AgentSession {
 
   /**
    * A prewarm launch settles its own outcome before any caller that joined it looks again: on
-   * success the query is marked unused, and on failure a query it left half started is marked
-   * stale, so the first send starts Claude afresh instead of inheriting it.
+   * success the query is marked unused, and on failure the process it left half started is
+   * stopped, so nothing runs until the first send starts Claude afresh.
    */
   private async timeQueryLaunch(launchMode: PermissionMode, prewarm: boolean): Promise<Query> {
     const launch = new ClaudeQueryLaunchTimer(
@@ -3547,7 +3554,8 @@ class ClaudeAgentSession implements AgentSession {
       if (prewarm) this.prewarmedQuery = query;
       return query;
     } catch (error) {
-      if (prewarm && this.query && this.query !== previous) this.queryRestartNeeded = true;
+      // Nothing was sent to it, and no caller got it.
+      if (prewarm && this.query && this.query !== previous) await this.retireQuery();
       throw error;
     } finally {
       launch.logIfSlowOrRelaunch(this.logger);
@@ -3564,6 +3572,7 @@ class ClaudeAgentSession implements AgentSession {
       this.config.internal === true ||
       this.query ||
       this.queryLaunch ||
+      this.queryRetire ||
       this.activeForegroundTurnId ||
       this.autonomousTurn ||
       this.turnState !== "idle"
@@ -3582,6 +3591,7 @@ class ClaudeAgentSession implements AgentSession {
       this.closed ||
       this.query !== query ||
       this.queryLaunch ||
+      this.queryRetire ||
       this.queryPumpPromise ||
       this.activeForegroundTurnId ||
       this.autonomousTurn
@@ -3589,7 +3599,11 @@ class ClaudeAgentSession implements AgentSession {
       return false;
     }
     this.prewarmedQuery = null;
-    await this.retireQuery();
+    const retire = this.retireQuery().finally(() => {
+      if (this.queryRetire === retire) this.queryRetire = null;
+    });
+    this.queryRetire = retire;
+    await retire;
     return true;
   }
 

@@ -25,13 +25,18 @@ interface LaunchedQuery {
 interface QueryFactoryOptions {
   /** Answers the launch's flag-settings request; whatever it throws is what Claude answers. */
   onFlagSettings?: (launchIndex: number) => void;
+  /** Holds the launch's return() until this settles, as an exiting Claude process holds it. */
+  holdReturn?: (launchIndex: number) => Promise<void> | undefined;
 }
 
 // Each query answers one turn and then stays open, as a live Claude process does.
 function createQueryFactory(factoryOptions: QueryFactoryOptions = {}) {
   const launched: LaunchedQuery[] = [];
+  /** Launches and finished returns, in the order they happened. */
+  const order: string[] = [];
   const queryFactory = vi.fn((input: ClaudeQueryInput) => {
     const launchIndex = launched.length;
+    order.push(`launch#${launchIndex}`);
     const sent: SDKUserMessage[] = [];
     let release!: () => void;
     const firstMessage = new Promise<void>((resolve) => {
@@ -62,7 +67,11 @@ function createQueryFactory(factoryOptions: QueryFactoryOptions = {}) {
     ];
     let index = 0;
     const close = vi.fn(() => undefined);
-    const queryReturn = vi.fn(async () => ({ done: true, value: undefined }));
+    const queryReturn = vi.fn(async () => {
+      await factoryOptions.holdReturn?.(launchIndex);
+      order.push(`returned#${launchIndex}`);
+      return { done: true, value: undefined };
+    });
     const query = {
       next: vi.fn(async () => {
         // Claude says nothing until it is sent a message.
@@ -86,7 +95,7 @@ function createQueryFactory(factoryOptions: QueryFactoryOptions = {}) {
     launched.push({ query, options: input.options, sent, close, return: queryReturn });
     return query;
   });
-  return { queryFactory, launched };
+  return { queryFactory, launched, order };
 }
 
 function createChildProcessStub(): ChildProcess & { killSignals: (NodeJS.Signals | number)[] } {
@@ -220,6 +229,34 @@ describe("Claude runtime prewarm", () => {
     }
   });
 
+  test("a send that arrives while an unused prewarmed process is being stopped starts Claude only once that process is gone", async () => {
+    let finishReturn!: () => void;
+    const returnHeld = new Promise<void>((resolve) => {
+      finishReturn = resolve;
+    });
+    const { queryFactory, launched, order } = createQueryFactory({
+      holdReturn: (launchIndex) => (launchIndex === 0 ? returnHeld : undefined),
+    });
+    const session = await createSession(queryFactory);
+
+    try {
+      await session.prewarmRuntime?.();
+      const release = session.releasePrewarmedRuntime?.();
+      const turn = runTurn(session, "summarize the release notes");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(queryFactory).toHaveBeenCalledTimes(1);
+
+      finishReturn();
+      await expect(release).resolves.toBe(true);
+      await turn;
+
+      expect(order).toEqual(["launch#0", "returned#0", "launch#1"]);
+      expect(launched[1]!.sent).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  });
+
   test("stops an unused prewarmed process on request without reporting it, and the next send starts Claude again", async () => {
     const { queryFactory, launched } = createQueryFactory();
     const session = await createSession(queryFactory);
@@ -272,9 +309,13 @@ describe("Claude runtime prewarm", () => {
   });
 
   test("a prewarm whose launch fails leaves nothing behind, and the first send starts Claude itself", async () => {
+    const child = createChildProcessStub();
     const { queryFactory, launched } = createQueryFactory({
       onFlagSettings: (launchIndex) => {
-        if (launchIndex === 0) throw new Error("Claude refused the flag settings");
+        if (launchIndex !== 0) return;
+        // Claude started before it refused.
+        spawnProcessFor(launched[0]!, child);
+        throw new Error("Claude refused the flag settings");
       },
     });
     const session = await createSession(queryFactory, {
@@ -286,6 +327,11 @@ describe("Claude runtime prewarm", () => {
 
     try {
       await expect(session.prewarmRuntime?.()).rejects.toThrow("flag settings");
+
+      // Its process is stopped right away, not left running until a send or close.
+      expect(launched[0]!.close).toHaveBeenCalled();
+      expect(child.killSignals).not.toEqual([]);
+      await expect(session.releasePrewarmedRuntime?.()).resolves.toBe(false);
 
       await runTurn(session, "summarize the release notes");
 
