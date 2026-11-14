@@ -815,6 +815,7 @@ function createFakeWatches() {
   const watches: FakeWatch[] = [];
   /** Directories whose watch fails to open, the way an exhausted handle table refuses one. */
   const refused = new Set<string>();
+  const hooks: { onOpen?: (watch: FakeWatch) => void } = {};
   const observe = (
     directory: string,
     listener: (eventType: string, filename: string | null) => void,
@@ -833,6 +834,8 @@ function createFakeWatches() {
       emitError: (error) => errors.emit("error", error),
     };
     watches.push(watch);
+    // Before the backend has the handle back: what happens while a watch is being opened.
+    hooks.onOpen?.(watch);
     return {
       close: () => {
         watch.closed = true;
@@ -852,7 +855,7 @@ function createFakeWatches() {
     if (!watch) throw new Error(`No live watch for ${directory}`);
     return watch;
   };
-  return { watches, observe, live, liveFor, refused };
+  return { watches, observe, live, liveFor, refused, hooks };
 }
 
 /**
@@ -1176,6 +1179,56 @@ test("an ignore update closes the watch of a directory it now ignores and reopen
     await fixture.close();
   }
 });
+
+test("a kept directory whose watch errors out while it stays is rescanned once watched again", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
+  try {
+    await fixture.settled();
+    const srcWatch = fixture.fake.liveFor(fixture.src);
+    // Written while the failing watch reported nothing, before a fresh one opened.
+    const between = join(fixture.src, "deep", "between.txt");
+    await writeFile(between, "between");
+    srcWatch.emitError(Object.assign(new Error("gone"), { code: "ENOENT" }));
+    await expect
+      .poll(() => fixture.fake.watches.filter((watch) => watch.directory === fixture.src).length)
+      .toBe(2);
+    await expect.poll(() => fixture.has("create", between), { timeout: 10_000 }).toBe(true);
+    expect(fixture.errors).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+}, 20_000);
+
+test("the switch to a split keeps the recursive watch until every kept directory has its own", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 3 });
+  try {
+    const recursiveWatch = fixture.fake.liveFor(fixture.root);
+    const edited = join(fixture.src, "deep", "a.txt");
+    let recursiveOpenWhenSrcWatched: boolean | null = null;
+    fixture.fake.hooks.onOpen = (watch) => {
+      if (watch.directory !== fixture.src) return;
+      recursiveOpenWhenSrcWatched = !recursiveWatch.closed;
+      // Reported by the recursive watch while the split attaches: still announced.
+      recursiveWatch.emit("change", join("src", "deep", "a.txt"));
+    };
+    for (let index = 0; index < 3; index += 1) {
+      recursiveWatch.emit("change", join("node_modules", "pkg", `file-${index}.js`));
+    }
+    await expect.poll(() => fixture.diagnostics().splitWatch).toBe(true);
+    await expect.poll(() => recursiveWatch.closed).toBe(true);
+    expect(recursiveOpenWhenSrcWatched).toBe(true);
+    await expect.poll(() => fixture.has("update", edited)).toBe(true);
+
+    // What the replaced watch read before it closed is not taken for a report of the new ones.
+    const ghost = join(fixture.src, "ghost.txt");
+    recursiveWatch.deliverLate("rename", join("src", "ghost.txt"));
+    await fixture.settled();
+    expect(fixture.events.some((event) => event.path === ghost)).toBe(false);
+    expect(fixture.errors).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+}, 20_000);
 
 // The platform's own watcher, where its behaviour (absolute names for a vanished directory, a
 // handle that follows a rename) is what the split has to get right.
