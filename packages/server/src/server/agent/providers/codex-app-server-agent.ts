@@ -588,9 +588,9 @@ interface CodexHistoryRestore {
 
 /**
  * absent: no earlier read of this thread. answer: the resume answer cannot stand in for the root
- * thread. turnStarted: a root turn started while the thread resumed, so the answer is older than
- * what the session saw. shape: the root thread changed. subAgentRollout: a sub-agent thread's
- * rollout changed, or it was read through app-server.
+ * thread. turnStarted: a root turn started while the thread resumed or its index was checked, so
+ * the answer is older than what the session saw. shape: the root thread changed.
+ * subAgentRollout: a sub-agent thread's rollout changed, or it was read through app-server.
  */
 type CodexHistoryIndexMiss = "absent" | "answer" | "turnStarted" | "shape" | "subAgentRollout";
 
@@ -4053,10 +4053,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         const rootTurnStartsBefore = this.rootTurnStarts;
         const resumed = await this.ensureThreadLoaded();
         phases.end("resumeMs");
-        history = await this.restoreThreadHistory(
-          resumed,
-          this.rootTurnStarts !== rootTurnStartsBefore,
-        );
+        history = await this.restoreThreadHistory(resumed, rootTurnStartsBefore);
         phases.end("historyMs");
         await this.applyDefaultModelAndThinking();
       }
@@ -4130,16 +4127,20 @@ export class CodexAppServerAgentSession implements AgentSession {
    * the thread/resume answer when that holds every turn with every item, so app-server does not
    * read it twice. When the caller holds the timeline and another session of this client read the
    * same thread as it still stands, its rewind points and sub-agent routes are taken without any
-   * read. An answer older than a root turn that started meanwhile is used for neither.
+   * read. An answer older than a root turn that started since `rootTurnStartsBefore` is used for
+   * neither.
    */
   private async restoreThreadHistory(
     resumed: CodexResumedThread | null,
-    rootTurnStartedDuringResume: boolean,
+    rootTurnStartsBefore: number,
   ): Promise<CodexHistoryRestore> {
     if (this.keepsHistoryAfterIdleRelease(resumed?.latestTurnId ?? null)) {
       this.pendingSubAgentNotificationsByThreadId.clear();
       return { source: "kept", rootFromResume: false, threadReads: 0 };
     }
+    // Codex can start a goal's turn just after it answers, while the history is still being
+    // restored, so this is asked again after each wait.
+    const rootTurnStarted = () => this.rootTurnStarts !== rootTurnStartsBefore;
     const threadId = this.currentThreadId;
     const index = threadId
       ? this.deps.historyIndexes?.get(this.historyIndexKey(threadId))
@@ -4147,19 +4148,21 @@ export class CodexAppServerAgentSession implements AgentSession {
     const answer =
       resumed &&
       threadId &&
-      !rootTurnStartedDuringResume &&
+      !rootTurnStarted() &&
       codexResumeCarriesFullTurns(threadId, resumed.response)
         ? resumed.response
         : null;
     let indexMiss: CodexHistoryIndexMiss | undefined;
     if (this.timelineHeld) {
-      indexMiss = await this.applyHistoryIndex(index, answer, rootTurnStartedDuringResume);
+      indexMiss = await this.applyHistoryIndex(index, answer, rootTurnStarted);
       if (indexMiss === undefined) {
         return { source: "index", rootFromResume: true, threadReads: 0 };
       }
     }
     const resumedRoot =
-      answer !== null && this.resumeAnswerStartsAtFirstTurn(answer, index) ? answer : null;
+      answer !== null && !rootTurnStarted() && this.resumeAnswerStartsAtFirstTurn(answer, index)
+        ? answer
+        : null;
     const threadReads = await this.loadPersistedHistory(this.client, resumedRoot);
     if (this.timelineHeld) this.dropHistoryReplay();
     return { source: "read", indexMiss, rootFromResume: resumedRoot !== null, threadReads };
@@ -4197,11 +4200,11 @@ export class CodexAppServerAgentSession implements AgentSession {
   private async applyHistoryIndex(
     index: CodexHistoryIndex | undefined,
     resumedRoot: unknown,
-    rootTurnStartedDuringResume: boolean,
+    rootTurnStarted: () => boolean,
   ): Promise<CodexHistoryIndexMiss | undefined> {
     const threadId = this.currentThreadId;
     if (!index || !threadId) return "absent";
-    if (rootTurnStartedDuringResume) return "turnStarted";
+    if (rootTurnStarted()) return "turnStarted";
     if (resumedRoot === null) return "answer";
     if (index.rootShape !== codexThreadShape(readCodexThreadTurns(threadId, resumedRoot))) {
       return "shape";
@@ -4211,6 +4214,9 @@ export class CodexAppServerAgentSession implements AgentSession {
         registration.rollout ? codexRolloutUnchanged(registration.rollout) : false,
       ),
     );
+    // A root turn that started while the rollouts were checked is in neither the answer nor the
+    // index, and taking the index now would replace its rewind point and newest turn.
+    if (rootTurnStarted()) return "turnStarted";
     if (!rollouts.every(Boolean)) return "subAgentRollout";
     // The thread cannot change during a connect; checked because the rollouts were awaited.
     if (this.currentThreadId !== threadId) return "shape";

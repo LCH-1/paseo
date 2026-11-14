@@ -1,6 +1,15 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import * as zlib from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
@@ -95,6 +104,25 @@ describe("Codex rollout stamps", () => {
 
     expect(await codexRolloutUnchanged(grown)).toBe(false);
     expect(await codexRolloutUnchanged(gone)).toBe(false);
+  });
+
+  test("tells a compressed rollout that a plain one beside it now stands in for", async () => {
+    if (!fixture.compressed) return;
+    const threadId = fixture.threads.compressed;
+    const { rollout: compressed } = await read(threadId);
+    // Node added zstd in 22.15; Paseo's Node typings predate it.
+    const decompress: unknown = Reflect.get(zlib, "zstdDecompressSync");
+    if (typeof decompress !== "function") throw new Error("zstd is unavailable");
+    const text: unknown = Reflect.apply(decompress, zlib, [readFileSync(compressed.path)]);
+    const plain = fixtureRolloutPath(codexHome, threadId);
+
+    // The thread went on after it was compressed; the .zst file itself is untouched.
+    writeFileSync(plain, Buffer.isBuffer(text) ? text : "");
+
+    expect(await codexRolloutUnchanged(compressed)).toBe(false);
+    const { rollout: now } = await read(threadId);
+    expect(now.path).toBe(plain);
+    expect(await codexRolloutUnchanged(now)).toBe(true);
   });
 });
 

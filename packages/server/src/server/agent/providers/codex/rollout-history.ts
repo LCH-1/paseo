@@ -232,13 +232,31 @@ export interface CodexRolloutStamp {
   mtimeMs: number;
 }
 
-/** Whether the rollout file is still as `stamp` found it; false when it is gone or unreadable. */
+/**
+ * Whether the rollout file is still as `stamp` found it and still the one a read would take;
+ * false when it is gone or unreadable.
+ */
 export async function codexRolloutUnchanged(stamp: CodexRolloutStamp): Promise<boolean> {
   try {
     const current = await stat(stamp.path);
-    return current.size === stamp.size && current.mtimeMs === stamp.mtimeMs;
+    if (current.size !== stamp.size || current.mtimeMs !== stamp.mtimeMs) return false;
   } catch {
     return false;
+  }
+  return !(await plainRolloutBeside(stamp.path));
+}
+
+/**
+ * Whether a plain rollout now sits beside a compressed one. Codex reads the plain file first, so
+ * a thread that went on after its rollout was compressed is read from there.
+ */
+async function plainRolloutBeside(rolloutPath: string): Promise<boolean> {
+  if (!rolloutPath.endsWith(".zst")) return false;
+  try {
+    await stat(rolloutPath.slice(0, -".zst".length));
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | null)?.code !== "ENOENT";
   }
 }
 

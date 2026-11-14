@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import pino from "pino";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { asInternals } from "../../test-utils/class-mocks.js";
@@ -761,10 +761,21 @@ describe("resuming a paginated Codex thread", () => {
 });
 
 describe("resuming a Codex chat whose goal starts a turn while it resumes", () => {
-  const goalTurn = { id: "goal-turn", items: [], itemsView: "full", status: "inProgress" };
+  const goalTurn: { id: string; items: unknown[]; itemsView: string; status: string } = {
+    id: "goal-turn",
+    items: [],
+    itemsView: "full",
+    status: "inProgress",
+  };
 
   /** Codex answers thread/resume as the thread stood, then the goal's turn starts. */
-  function goalServer(options: { resumeWithTurns: boolean }): ResumeServer {
+  function goalServer(options: {
+    resumeWithTurns: boolean;
+    /** Starts the goal's turn just after the answer is sent instead of before it. */
+    afterAnswer?: boolean;
+    turn?: typeof goalTurn;
+  }): ResumeServer {
+    const turn = options.turn ?? goalTurn;
     const threadReads: string[] = [];
     const servers: FakeCodexAppServer[] = [];
     return {
@@ -780,8 +791,20 @@ describe("resuming a Codex chat whose goal starts a turn while it resumes", () =
             const id = threadIdOf(params);
             loaded.push(id);
             const turns = recordedThreadTurns(id);
-            server.startsTurn({ threadId: ROOT, turnId: goalTurn.id });
-            goalStarted = true;
+            const startGoal = () => {
+              goalStarted = true;
+              server.startsTurn({ threadId: ROOT, turnId: turn.id });
+              for (const item of turn.items) {
+                server.child.stdout.write(
+                  `${JSON.stringify({
+                    method: "item/completed",
+                    params: { threadId: ROOT, turnId: turn.id, item },
+                  })}\n`,
+                );
+              }
+            };
+            if (options.afterAnswer) setImmediate(startGoal);
+            else startGoal();
             return options.resumeWithTurns ? { thread: { id, turns } } : {};
           },
           "thread/read": (params) => {
@@ -789,7 +812,7 @@ describe("resuming a Codex chat whose goal starts a turn while it resumes", () =
             threadReads.push(id);
             const turns = recordedThreadTurns(id);
             return {
-              thread: { id, turns: id === ROOT && goalStarted ? [...turns, goalTurn] : turns },
+              thread: { id, turns: id === ROOT && goalStarted ? [...turns, turn] : turns },
             };
           },
         });
@@ -835,6 +858,39 @@ describe("resuming a Codex chat whose goal starts a turn while it resumes", () =
       expect(server.threadReads).toEqual([ROOT, CHILD, GRANDCHILD]);
       expect(resumeState(session).latestTurn).toEqual({ threadId: ROOT, turnId: goalTurn.id });
       expect(resumeState(session)).toEqual(expected);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("an opened chat keeps the goal's turn and message that arrive just after the answer", async () => {
+    // Codex sends the goal's turn after the thread/resume answer, so it can land while the resume
+    // still checks the sub-agent rollouts, before it takes the index.
+    const turn = {
+      ...goalTurn,
+      items: [
+        {
+          type: "userMessage",
+          id: "item-goal-user",
+          content: [{ type: "text", text: "keep going toward the goal", text_elements: [] }],
+        },
+      ],
+    };
+    const expected = await fullRereadState((id) =>
+      id === ROOT ? [...recordedThreadTurns(ROOT), turn] : recordedThreadTurns(id),
+    );
+    expect(expected.latestTurn).toEqual({ threadId: ROOT, turnId: turn.id });
+    expect(expected.rewindPoints.at(-1)).toEqual([
+      "item-goal-user",
+      { index: expected.rewindCount - 1, turnId: turn.id },
+    ]);
+    const server = goalServer({ resumeWithTurns: true, afterAnswer: true, turn });
+    const provider = fixtureProvider(server);
+    await openChat(provider);
+
+    const session = await resumeChat(provider, { timelineHeld: true });
+    try {
+      await vi.waitFor(() => expect(resumeState(session)).toEqual(expected));
     } finally {
       await session.close();
     }
