@@ -1832,10 +1832,27 @@ async function editSplitFixture(root: string, src: string): Promise<void> {
   await writeFile(join(added, "nested", "early.txt"), "early");
   await new Promise((done) => setTimeout(done, 200));
   await writeFile(join(added, "nested", "late.txt"), "late");
-  await rename(added, join(root, "moved"));
+  await renameRetrying(added, join(root, "moved"));
   await writeFile(join(root, "moved", "after-move.txt"), "after");
-  await rm(src, { recursive: true, force: true });
+  await rm(src, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   await writeFile(join(root, "top-2.txt"), "t");
+}
+
+/**
+ * Renames the way Windows tools do, retrying a refusal. Any watch below a directory refuses its
+ * rename now and then: Node's watcher looks up the long name of each path it reports, which opens
+ * the directories above it for a moment (a rename right after a write fails about 1 in 25 times).
+ */
+async function renameRetrying(from: string, to: string): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EPERM" || attempt === 10) throw error;
+      await new Promise((done) => setTimeout(done, 50));
+    }
+  }
 }
 
 test.runIf(onWindows)(
