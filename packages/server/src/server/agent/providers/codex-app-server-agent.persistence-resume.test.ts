@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -26,8 +26,9 @@ import {
  * Sending to a closed Codex chat resumes its thread. The chat was opened first, which already read
  * the thread and its sub-agent threads, yet the resume read them all again through app-server only
  * to rebuild the session's rewind points and sub-agent routes. The resume now takes those from the
- * earlier read when the thread is unchanged, and otherwise starts from the thread/resume answer.
- * Whatever it takes must equal what a full reread builds.
+ * earlier read when the root thread and every sub-agent thread's rollout are unchanged, and
+ * otherwise starts from the thread/resume answer when that holds every turn. Whatever it takes
+ * must equal what a full reread builds.
  */
 
 const FIXTURE_CWD = "C:\\fixture\\repo";
@@ -65,6 +66,10 @@ function resumeServer(
     userAgent?: string;
     /** The turns thread/resume answers with; undefined answers without a thread. */
     resumeTurns?: (threadId: string) => unknown[] | undefined;
+    /** Wraps those turns into the answer; a legacy thread's by default. */
+    resumeAnswer?: (threadId: string, turns: unknown[]) => unknown;
+    /** The turns thread/read answers with. */
+    readTurns?: (threadId: string) => unknown[];
     handlers?: Record<string, Handler>;
   } = {},
 ): ResumeServer {
@@ -82,12 +87,14 @@ function resumeServer(
           const id = threadIdOf(params);
           loaded.push(id);
           const turns = options.resumeTurns ? options.resumeTurns(id) : recordedThreadTurns(id);
-          return turns === undefined ? {} : { thread: { id, turns } };
+          if (turns === undefined) return {};
+          return options.resumeAnswer ? options.resumeAnswer(id, turns) : { thread: { id, turns } };
         },
         "thread/read": (params) => {
           const id = threadIdOf(params);
           threadReads.push(id);
-          return { thread: { id, turns: recordedThreadTurns(id) } };
+          const turns = options.readTurns ? options.readTurns(id) : recordedThreadTurns(id);
+          return { thread: { id, turns } };
         },
         ...options.handlers,
       });
@@ -185,16 +192,66 @@ function resumeState(session: AgentSession) {
 }
 
 /** The state a resume built before: thread/resume answered without turns, every thread read. */
-async function fullRereadState() {
-  const server = resumeServer({ resumeTurns: () => undefined });
+async function fullRereadState(readTurns?: (threadId: string) => unknown[]) {
+  const server = resumeServer({ resumeTurns: () => undefined, readTurns });
   const session = await resumeChat(fixtureProvider(server));
   try {
-    expect(server.threadReads).toEqual([ROOT, CHILD, GRANDCHILD]);
+    expect(server.threadReads[0]).toBe(ROOT);
+    expect(server.threadReads).toEqual(expect.arrayContaining([CHILD, GRANDCHILD]));
     return resumeState(session);
   } finally {
     await session.close();
   }
 }
+
+/** Captures the info lines a provider logs. */
+function infoLog() {
+  const lines: Array<Record<string, unknown>> = [];
+  const logger = pino({ level: "info" }, { write: (line: string) => lines.push(JSON.parse(line)) });
+  return { logger, lines };
+}
+
+function connectLine(lines: Array<Record<string, unknown>>): Record<string, unknown> | undefined {
+  return lines.findLast((line) => line.msg === "Connected Codex app-server");
+}
+
+/** `turns` with one more item in its newest turn; the turn keeps its id and status. */
+function withItemInNewestTurn(turns: unknown[], item: Record<string, unknown>): unknown[] {
+  const copy = structuredClone(turns) as Array<{ items: unknown[] }>;
+  copy.at(-1)!.items.push(item);
+  return copy;
+}
+
+function spawnAgentItem(id: string, sender: string, receiver: string): Record<string, unknown> {
+  return {
+    type: "collabAgentToolCall",
+    id,
+    tool: "spawnAgent",
+    status: "completed",
+    senderThreadId: sender,
+    receiverThreadIds: [receiver],
+    prompt: `Help with ${receiver}`,
+    model: null,
+    reasoningEffort: null,
+    agentsStates: {},
+    startedAtMs: 1792465613000,
+    completedAtMs: 1792465613500,
+  };
+}
+
+/** How Codex 0.167 answers thread/resume of a paginated thread: every turn, and cursors anyway. */
+function paginatedResumeAnswer(threadId: string, turns: unknown[]): unknown {
+  const anchor = (scope: string) =>
+    JSON.stringify({ requestedThreadId: threadId, rolloutOrdinal: 50, includeAnchor: true, scope });
+  return {
+    thread: { id: threadId, historyMode: "paginated", turns },
+    turnsBackwardsCursor: anchor("turns"),
+    itemsBackwardsCursor: anchor("itemsByCreatedAtOrdinal"),
+    initialTurnsPage: null,
+  };
+}
+
+const LATER_CODEX = "codex_cli_rs/0.168.0 (Windows 10.0.26300; x86_64) paseo";
 
 describe("resuming a Codex chat that was opened", () => {
   test("does not read the thread or its sub-agent threads again", async () => {
@@ -317,6 +374,136 @@ describe("resuming a Codex chat that was opened", () => {
         "item-later",
         { index: state.rewindCount - 1, turnId: "turn-from-another-client" },
       ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("reads the threads again when the newest root turn gained an item but kept its id and status", async () => {
+    const lateChild = "01a15745-8018-7000-8000-0000000000bb";
+    const grown = (id: string) =>
+      id === ROOT
+        ? withItemInNewestTurn(
+            recordedThreadTurns(ROOT),
+            spawnAgentItem("call-r6-late", ROOT, lateChild),
+          )
+        : recordedThreadTurns(id === lateChild ? GRANDCHILD : id);
+    const expected = await fullRereadState(grown);
+    const { logger, lines } = infoLog();
+    const server = resumeServer({ resumeTurns: grown, readTurns: grown });
+    const provider = fixtureProvider(server, logger);
+    await openChat(provider);
+
+    const session = await resumeChat(provider, { timelineHeld: true });
+    try {
+      const state = resumeState(session);
+      expect(connectLine(lines)).toMatchObject({ history: "read", indexMiss: "shape" });
+      expect(state.subAgentRoutes.map(([threadId]) => threadId)).toContain(lateChild);
+      expect(state).toEqual(expected);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("reads the sub-agent threads again when only a root turn's status changed", async () => {
+    const settled = (id: string) => {
+      const turns = structuredClone(recordedThreadTurns(id)) as Array<Record<string, unknown>>;
+      if (id === ROOT) turns.at(-1)!.status = "failed";
+      return turns;
+    };
+    const { logger, lines } = infoLog();
+    const server = resumeServer({ resumeTurns: settled, readTurns: settled });
+    const provider = fixtureProvider(server, logger);
+    await openChat(provider);
+
+    const session = await resumeChat(provider, { timelineHeld: true });
+    try {
+      expect(connectLine(lines)).toMatchObject({ history: "read", indexMiss: "shape" });
+      expect(server.threadReads).toEqual([CHILD, GRANDCHILD]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("reads the sub-agent threads again when another client continued one of them", async () => {
+    const lateGrandchild = "01a15745-8018-7000-8000-0000000000aa";
+    const laterChildTurn = {
+      id: "turn-c2-elsewhere",
+      items: [
+        {
+          type: "userMessage",
+          id: "item-c2-user",
+          content: [{ type: "text", text: "one more helper", text_elements: [] }],
+        },
+        spawnAgentItem("call-c2-spawn", CHILD, lateGrandchild),
+      ],
+      itemsView: "full",
+      status: "completed",
+    };
+    const continued = (id: string) =>
+      id === CHILD
+        ? [...recordedThreadTurns(CHILD), laterChildTurn]
+        : recordedThreadTurns(id === lateGrandchild ? GRANDCHILD : id);
+    const expected = await fullRereadState(continued);
+    const { logger, lines } = infoLog();
+    const server = resumeServer({ readTurns: continued });
+    const provider = fixtureProvider(server, logger);
+    await openChat(provider);
+    // The other client's turn lands in the sub-agent thread's rollout; the root stays as it was.
+    appendFileSync(
+      fixtureRolloutPath(codexHome, CHILD),
+      `${JSON.stringify({
+        timestamp: "2026-10-20T03:10:00.000Z",
+        ordinal: 40,
+        type: "event_msg",
+        payload: { type: "task_started", turn_id: laterChildTurn.id },
+      })}\n`,
+    );
+
+    const session = await resumeChat(provider, { timelineHeld: true });
+    try {
+      const state = resumeState(session);
+      expect(connectLine(lines)).toMatchObject({
+        history: "read",
+        indexMiss: "subAgentRollout",
+        rootFromResume: true,
+      });
+      expect(state.subAgentRoutes.map(([threadId]) => threadId)).toContain(lateGrandchild);
+      expect(state).toEqual(expected);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("reads the sub-agent threads again when opening read one through app-server", async () => {
+    // Without its rollout, opening reads the grandchild through app-server, which leaves nothing
+    // to tell later whether it grew.
+    rmSync(fixtureRolloutPath(codexHome, GRANDCHILD));
+    const { logger, lines } = infoLog();
+    const server = resumeServer();
+    const provider = fixtureProvider(server, logger);
+    await openChat(provider);
+    const readsWhileOpening = server.threadReads.length;
+
+    const session = await resumeChat(provider, { timelineHeld: true });
+    try {
+      expect(connectLine(lines)).toMatchObject({ history: "read", indexMiss: "subAgentRollout" });
+      expect(server.threadReads.slice(readsWhileOpening)).toEqual([CHILD, GRANDCHILD]);
+      expect(resumeState(session)).toEqual(await fullRereadState());
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("reads the sub-agent threads for a caller that does not hold the timeline", async () => {
+    const server = resumeServer();
+    const provider = fixtureProvider(server);
+    await openChat(provider);
+
+    const session = await resumeChat(provider);
+    try {
+      expect(server.threadReads).toEqual([CHILD, GRANDCHILD]);
+      expect(asInternals<ResumeInternals>(session).persistedHistory.length).toBeGreaterThan(0);
     } finally {
       await session.close();
     }
@@ -462,6 +649,192 @@ describe("resuming a Codex chat that was not opened", () => {
       expect(server.threadReads).toEqual([CHILD, GRANDCHILD]);
       expect(asInternals<ResumeInternals>(session).persistedHistory).toEqual([]);
       expect(resumeState(session)).toEqual(await fullRereadState());
+    } finally {
+      await session.close();
+    }
+  });
+});
+
+describe("resuming a paginated Codex thread", () => {
+  // Codex 0.167 answered thread/resume of a 600-turn paginated thread with every turn, exactly as
+  // thread/read did, and with backwards cursors anchored at the newest turn. Codex calls full
+  // hydration of paginated threads deprecated, so a later release may send only the newest turns.
+  const newestTwo = (id: string) => recordedThreadTurns(id).slice(-2);
+
+  test("starts from Codex 0.167's answer, which holds every turn though it sends cursors", async () => {
+    const expected = await fullRereadState();
+    const server = resumeServer({
+      userAgent: CURRENT_CODEX,
+      resumeAnswer: paginatedResumeAnswer,
+    });
+
+    const session = await resumeChat(fixtureProvider(server));
+    try {
+      expect(server.threadReads).toEqual([CHILD, GRANDCHILD]);
+      expect(resumeState(session)).toEqual(expected);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("reads the root thread when a later Codex's answer may leave older turns out", async () => {
+    const expected = await fullRereadState();
+    for (const resumeTurns of [undefined, newestTwo]) {
+      const server = resumeServer({
+        userAgent: LATER_CODEX,
+        resumeTurns,
+        resumeAnswer: paginatedResumeAnswer,
+      });
+
+      const session = await resumeChat(fixtureProvider(server), { timelineHeld: true });
+      try {
+        expect(server.threadReads).toEqual([ROOT, CHILD, GRANDCHILD]);
+        expect(resumeState(session)).toEqual(expected);
+      } finally {
+        await session.close();
+      }
+    }
+  });
+
+  test("an opened chat reads the root thread when a later Codex's answer left older turns out", async () => {
+    const expected = await fullRereadState();
+    const { logger, lines } = infoLog();
+    const server = resumeServer({
+      userAgent: LATER_CODEX,
+      resumeTurns: newestTwo,
+      resumeAnswer: paginatedResumeAnswer,
+    });
+    const provider = fixtureProvider(server, logger);
+    await openChat(provider);
+
+    const session = await resumeChat(provider, { timelineHeld: true });
+    try {
+      expect(connectLine(lines)).toMatchObject({
+        history: "read",
+        indexMiss: "shape",
+        rootFromResume: false,
+      });
+      expect(server.threadReads).toEqual([ROOT, CHILD, GRANDCHILD]);
+      expect(resumeState(session)).toEqual(expected);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("an opened chat takes a later Codex's answer that starts at the first turn read before", async () => {
+    const laterTurn = {
+      id: "turn-from-another-client",
+      items: [
+        {
+          type: "userMessage",
+          id: "item-later",
+          content: [{ type: "text", text: "continued elsewhere", text_elements: [] }],
+        },
+      ],
+      itemsView: "full",
+      status: "completed",
+    };
+    const unchanged = resumeServer({ userAgent: LATER_CODEX, resumeAnswer: paginatedResumeAnswer });
+    const unchangedProvider = fixtureProvider(unchanged);
+    await openChat(unchangedProvider);
+    const continued = resumeServer({
+      userAgent: LATER_CODEX,
+      resumeTurns: (id) => [...recordedThreadTurns(id), ...(id === ROOT ? [laterTurn] : [])],
+      resumeAnswer: paginatedResumeAnswer,
+    });
+    const continuedProvider = fixtureProvider(continued);
+    await openChat(continuedProvider);
+
+    const sameShape = await resumeChat(unchangedProvider, { timelineHeld: true });
+    const wentOn = await resumeChat(continuedProvider, { timelineHeld: true });
+    try {
+      expect(unchanged.threadReads).toEqual([]);
+      expect(continued.threadReads).toEqual([CHILD, GRANDCHILD]);
+      expect(resumeState(wentOn).latestTurn).toEqual({
+        threadId: ROOT,
+        turnId: "turn-from-another-client",
+      });
+    } finally {
+      await Promise.all([sameShape.close(), wentOn.close()]);
+    }
+  });
+});
+
+describe("resuming a Codex chat whose goal starts a turn while it resumes", () => {
+  const goalTurn = { id: "goal-turn", items: [], itemsView: "full", status: "inProgress" };
+
+  /** Codex answers thread/resume as the thread stood, then the goal's turn starts. */
+  function goalServer(options: { resumeWithTurns: boolean }): ResumeServer {
+    const threadReads: string[] = [];
+    const servers: FakeCodexAppServer[] = [];
+    return {
+      threadReads,
+      servers,
+      spawn: async () => {
+        const loaded: string[] = [];
+        let goalStarted = false;
+        const server: FakeCodexAppServer = createFakeCodexAppServer({
+          initialize: () => ({ userAgent: CURRENT_CODEX }),
+          "thread/loaded/list": () => ({ data: [...loaded] }),
+          "thread/resume": (params) => {
+            const id = threadIdOf(params);
+            loaded.push(id);
+            const turns = recordedThreadTurns(id);
+            server.startsTurn({ threadId: ROOT, turnId: goalTurn.id });
+            goalStarted = true;
+            return options.resumeWithTurns ? { thread: { id, turns } } : {};
+          },
+          "thread/read": (params) => {
+            const id = threadIdOf(params);
+            threadReads.push(id);
+            const turns = recordedThreadTurns(id);
+            return {
+              thread: { id, turns: id === ROOT && goalStarted ? [...turns, goalTurn] : turns },
+            };
+          },
+        });
+        servers.push(server);
+        return server.child;
+      },
+    };
+  }
+
+  async function goalRereadState() {
+    const session = await resumeChat(fixtureProvider(goalServer({ resumeWithTurns: false })));
+    try {
+      return resumeState(session);
+    } finally {
+      await session.close();
+    }
+  }
+
+  test("an opened chat reads the thread so the goal's turn stays the newest", async () => {
+    const expected = await goalRereadState();
+    const { logger, lines } = infoLog();
+    const server = goalServer({ resumeWithTurns: true });
+    const provider = fixtureProvider(server, logger);
+    await openChat(provider);
+
+    const session = await resumeChat(provider, { timelineHeld: true });
+    try {
+      expect(connectLine(lines)).toMatchObject({ history: "read", indexMiss: "turnStarted" });
+      expect(server.threadReads).toEqual([ROOT, CHILD, GRANDCHILD]);
+      expect(resumeState(session).latestTurn).toEqual({ threadId: ROOT, turnId: goalTurn.id });
+      expect(resumeState(session)).toEqual(expected);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("a chat that was not opened reads the root thread so the goal's turn stays the newest", async () => {
+    const expected = await goalRereadState();
+    const server = goalServer({ resumeWithTurns: true });
+
+    const session = await resumeChat(fixtureProvider(server));
+    try {
+      expect(server.threadReads).toEqual([ROOT, CHILD, GRANDCHILD]);
+      expect(resumeState(session).latestTurn).toEqual({ threadId: ROOT, turnId: goalTurn.id });
+      expect(resumeState(session)).toEqual(expected);
     } finally {
       await session.close();
     }

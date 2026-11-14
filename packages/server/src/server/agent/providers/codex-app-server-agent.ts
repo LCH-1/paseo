@@ -97,6 +97,7 @@ import { type CodexUserMessageTurnIndex, revertCodexConversation } from "./codex
 import {
   CodexHistoryIndexCache,
   codexThreadShape,
+  type CodexHistoryIndex,
   type CodexSubAgentRegistration,
   type CodexUserMessageTurn,
 } from "./codex/history-index.js";
@@ -104,8 +105,10 @@ import {
   CodexHistoryLoadAbandonedError,
   CodexHistorySlicer,
   CodexRolloutUnavailableError,
+  codexRolloutUnchanged,
   readCodexThreadFromRollouts,
   type CodexRolloutProjectionCache,
+  type CodexRolloutStamp,
 } from "./codex/rollout-history.js";
 import { CodexRolloutFormatError } from "./codex/rollout-thread-item.js";
 import {
@@ -201,6 +204,14 @@ const CODEX_THREAD_ROLLBACK_REMOVED_VERSION: readonly [number, number, number] =
 // collaborationMode/list and skills/list sent together. Older or unnamed builds are asked one at a
 // time, as before.
 const CODEX_CONCURRENT_METADATA_MIN_VERSION: readonly [number, number, number] = [0, 167, 0];
+// The Codex releases checked to answer thread/resume of a paginated thread with every turn, as
+// thread/read does: 0.167 did so for a 600-turn thread while still sending backwards cursors.
+// Codex calls full hydration of paginated threads deprecated, so a later release is not trusted
+// until checked again.
+const CODEX_WHOLE_PAGINATED_RESUME_VERSIONS: {
+  readonly from: readonly [number, number, number];
+  readonly before: readonly [number, number, number];
+} = { from: [0, 167, 0], before: [0, 168, 0] };
 
 function parseCodexVersion(versionOutput: string): [number, number, number] | null {
   const match = versionOutput.match(/(\d+)\.(\d+)\.(\d+)/);
@@ -234,6 +245,15 @@ function codexServerAnswersMetadataTogether(userAgent: unknown): boolean {
   return (
     typeof userAgent === "string" &&
     codexVersionAtLeast(userAgent, CODEX_CONCURRENT_METADATA_MIN_VERSION)
+  );
+}
+
+function codexServerResumesWholePaginatedThread(userAgent: unknown): boolean {
+  const { from, before } = CODEX_WHOLE_PAGINATED_RESUME_VERSIONS;
+  return (
+    typeof userAgent === "string" &&
+    codexVersionAtLeast(userAgent, from) &&
+    !codexVersionAtLeast(userAgent, before)
   );
 }
 
@@ -547,6 +567,7 @@ interface CodexThreadHistoryProjection {
   timeline: PersistedTimelineEntry[];
   subAgentRoutes: PersistedSubAgentRoute[];
   latestTurnId: string | null;
+  firstTurnId: string | null;
   /** See {@link codexThreadShape}. */
   shape: string;
 }
@@ -558,10 +579,20 @@ interface CodexHistoryRestore {
    * read another session of this client made. read: read through app-server.
    */
   source: "none" | "kept" | "index" | "read";
+  /** Why a read did not take the earlier read's index, for a caller that holds the timeline. */
+  indexMiss?: CodexHistoryIndexMiss;
   /** Whether the root thread came from the thread/resume answer instead of a thread/read. */
   rootFromResume: boolean;
   threadReads: number;
 }
+
+/**
+ * absent: no earlier read of this thread. answer: the resume answer cannot stand in for the root
+ * thread. turnStarted: a root turn started while the thread resumed, so the answer is older than
+ * what the session saw. shape: the root thread changed. subAgentRollout: a sub-agent thread's
+ * rollout changed, or it was read through app-server.
+ */
+type CodexHistoryIndexMiss = "absent" | "answer" | "turnStarted" | "shape" | "subAgentRollout";
 
 /** A thread this session's app-server resumed, with the answer that resumed it. */
 interface CodexResumedThread {
@@ -570,7 +601,7 @@ interface CodexResumedThread {
 }
 
 interface CodexSubAgentHistoryLoad {
-  registrations: CodexSubAgentRegistration[];
+  registrations: Array<Omit<CodexSubAgentRegistration, "rollout">>;
   /** False when a sub-agent thread could not be read, so routes below it may be missing. */
   complete: boolean;
 }
@@ -2314,7 +2345,14 @@ async function loadCodexThreadHistoryTimeline(params: {
         : [];
     },
   );
-  return { timeline, subAgentRoutes, latestTurnId: readLatestCodexTurnId(response), shape };
+  const firstTurnId = turns[0]?.record.id;
+  return {
+    timeline,
+    subAgentRoutes,
+    latestTurnId: readLatestCodexTurnId(response),
+    firstTurnId: typeof firstTurnId === "string" && firstTurnId ? firstTurnId : null,
+    shape,
+  };
 }
 
 /**
@@ -2330,6 +2368,22 @@ function codexResumeCarriesFullTurns(threadId: string, response: unknown): boole
     return false;
   }
   return turns.length > 0 && turns.every(({ record }) => record.itemsView === "full");
+}
+
+/**
+ * Whether a thread/resume answer's thread pages its history. Codex hydrates a legacy thread (or
+ * one from a release without history modes) in full; a paginated one comes with backwards
+ * cursors whether or not older turns were left out.
+ */
+function codexResumeAnswerPaginated(response: unknown): boolean {
+  const mode = toObjectRecord(toObjectRecord(response)?.thread)?.historyMode;
+  return mode !== undefined && mode !== null && mode !== "legacy";
+}
+
+function readFirstCodexTurnId(response: unknown): string | null {
+  const turns = toObjectRecord(toObjectRecord(response)?.thread)?.turns;
+  const first = Array.isArray(turns) ? toObjectRecord(turns[0]) : null;
+  return typeof first?.id === "string" && first.id ? first.id : null;
 }
 
 /** The id of a thread's newest turn in a thread/read or thread/resume response, if it has one. */
@@ -3821,6 +3875,10 @@ export class CodexAppServerAgentSession implements AgentSession {
   // The newest root turn this session read or ran. A thread that still ends with it after an
   // idle release holds nothing the session has not already read.
   private latestKnownRootTurn: { threadId: string; turnId: string } | null = null;
+  // Root turns this session saw start; a resume compares it to tell whether one started meanwhile.
+  private rootTurnStarts = 0;
+  // Whether this app-server's thread/resume answer holds every turn of a paginated thread.
+  private resumeHoldsWholePaginatedThread = false;
   private lastProviderActivityAt = 0;
   // The process is not released while idle until every terminal it reported has exited.
   private readonly terminals = new CodexTerminalTracker();
@@ -3981,6 +4039,9 @@ export class CodexAppServerAgentSession implements AgentSession {
         await client.request("initialize", buildCodexAppServerInitializeParams()),
       );
       this.threadRollbackAvailable = codexServerHasThreadRollback(initialized?.userAgent);
+      this.resumeHoldsWholePaginatedThread = codexServerResumesWholePaginatedThread(
+        initialized?.userAgent,
+      );
       client.notify("initialized", {});
       phases.end("initializeMs");
 
@@ -3989,9 +4050,13 @@ export class CodexAppServerAgentSession implements AgentSession {
 
       let history: CodexHistoryRestore = { source: "none", rootFromResume: false, threadReads: 0 };
       if (this.currentThreadId) {
+        const rootTurnStartsBefore = this.rootTurnStarts;
         const resumed = await this.ensureThreadLoaded();
         phases.end("resumeMs");
-        history = await this.restoreThreadHistory(resumed);
+        history = await this.restoreThreadHistory(
+          resumed,
+          this.rootTurnStarts !== rootTurnStartsBefore,
+        );
         phases.end("historyMs");
         await this.applyDefaultModelAndThinking();
       }
@@ -4011,6 +4076,7 @@ export class CodexAppServerAgentSession implements AgentSession {
           metadata: metadata.mode,
           metadataRetries: metadata.retries,
           history: history.source,
+          ...(history.indexMiss ? { indexMiss: history.indexMiss } : {}),
           rootFromResume: history.rootFromResume,
           threadReads: history.threadReads,
           subAgentThreads: this.subAgentCallIdByChildThreadId.size,
@@ -4061,28 +4127,56 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   /**
    * Rebuilds what the session needs from the thread it just resumed. The root thread comes from
-   * the thread/resume answer when that holds every item, so app-server does not read it twice.
-   * When the caller holds the timeline and another session of this client read the same thread
-   * as it still stands, its rewind points and sub-agent routes are taken without any read.
+   * the thread/resume answer when that holds every turn with every item, so app-server does not
+   * read it twice. When the caller holds the timeline and another session of this client read the
+   * same thread as it still stands, its rewind points and sub-agent routes are taken without any
+   * read. An answer older than a root turn that started meanwhile is used for neither.
    */
   private async restoreThreadHistory(
     resumed: CodexResumedThread | null,
+    rootTurnStartedDuringResume: boolean,
   ): Promise<CodexHistoryRestore> {
     if (this.keepsHistoryAfterIdleRelease(resumed?.latestTurnId ?? null)) {
       this.pendingSubAgentNotificationsByThreadId.clear();
       return { source: "kept", rootFromResume: false, threadReads: 0 };
     }
     const threadId = this.currentThreadId;
-    const resumedRoot =
-      resumed && threadId && codexResumeCarriesFullTurns(threadId, resumed.response)
+    const index = threadId
+      ? this.deps.historyIndexes?.get(this.historyIndexKey(threadId))
+      : undefined;
+    const answer =
+      resumed &&
+      threadId &&
+      !rootTurnStartedDuringResume &&
+      codexResumeCarriesFullTurns(threadId, resumed.response)
         ? resumed.response
         : null;
-    if (this.timelineHeld && resumedRoot !== null && this.applyHistoryIndex(resumedRoot)) {
-      return { source: "index", rootFromResume: true, threadReads: 0 };
+    let indexMiss: CodexHistoryIndexMiss | undefined;
+    if (this.timelineHeld) {
+      indexMiss = await this.applyHistoryIndex(index, answer, rootTurnStartedDuringResume);
+      if (indexMiss === undefined) {
+        return { source: "index", rootFromResume: true, threadReads: 0 };
+      }
     }
+    const resumedRoot =
+      answer !== null && this.resumeAnswerStartsAtFirstTurn(answer, index) ? answer : null;
     const threadReads = await this.loadPersistedHistory(this.client, resumedRoot);
     if (this.timelineHeld) this.dropHistoryReplay();
-    return { source: "read", rootFromResume: resumedRoot !== null, threadReads };
+    return { source: "read", indexMiss, rootFromResume: resumedRoot !== null, threadReads };
+  }
+
+  /**
+   * Whether a thread/resume answer lists the thread from its first turn, so no older turn is
+   * missing when it stands in for thread/read. A paginated thread's answer is trusted from a
+   * Codex release checked to send it whole, or when it starts with the first turn an earlier
+   * full read of this thread saw: a page leaves out the oldest turns, never the newest.
+   */
+  private resumeAnswerStartsAtFirstTurn(
+    answer: unknown,
+    index: CodexHistoryIndex | undefined,
+  ): boolean {
+    if (!codexResumeAnswerPaginated(answer) || this.resumeHoldsWholePaginatedThread) return true;
+    return index?.firstTurnId != null && readFirstCodexTurnId(answer) === index.firstTurnId;
   }
 
   private historyIndexKey(threadId: string): string {
@@ -4093,15 +4187,33 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
-  /** Takes the routes and rewind points of an unchanged thread from an earlier read. */
-  private applyHistoryIndex(resumedRoot: unknown): boolean {
+  /**
+   * Takes the routes and rewind points of an unchanged thread from an earlier read. The root
+   * thread is unchanged when the answer has the shape it had then. A sub-agent thread can be
+   * continued by another client while the root stays as it was, which appends to its rollout;
+   * one read through app-server has no rollout to check, so its routes are read again.
+   * Resolves to why the index was not taken, or undefined when it was.
+   */
+  private async applyHistoryIndex(
+    index: CodexHistoryIndex | undefined,
+    resumedRoot: unknown,
+    rootTurnStartedDuringResume: boolean,
+  ): Promise<CodexHistoryIndexMiss | undefined> {
     const threadId = this.currentThreadId;
-    if (!threadId) return false;
-    const index = this.deps.historyIndexes?.get(this.historyIndexKey(threadId));
-    if (!index) return false;
+    if (!index || !threadId) return "absent";
+    if (rootTurnStartedDuringResume) return "turnStarted";
+    if (resumedRoot === null) return "answer";
     if (index.rootShape !== codexThreadShape(readCodexThreadTurns(threadId, resumedRoot))) {
-      return false;
+      return "shape";
     }
+    const rollouts = await Promise.all(
+      index.subAgentRegistrations.map((registration) =>
+        registration.rollout ? codexRolloutUnchanged(registration.rollout) : false,
+      ),
+    );
+    if (!rollouts.every(Boolean)) return "subAgentRollout";
+    // The thread cannot change during a connect; checked because the rollouts were awaited.
+    if (this.currentThreadId !== threadId) return "shape";
     this.rememberLatestRootTurn(index.latestTurnId);
     this.subAgentCallsByCallId.clear();
     this.subAgentCallIdByChildThreadId.clear();
@@ -4124,7 +4236,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.rememberCodexUserMessageTurn(messageId, providerTurnId);
     }
     this.dropHistoryReplay();
-    return true;
+    return undefined;
   }
 
   private dropHistoryReplay(): void {
@@ -4461,6 +4573,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     const slicer = new CodexHistorySlicer(() => !this.closed);
     const projections: CodexRolloutProjectionCache = new Map();
     const reads: CodexHistoryReadCounts = { live: 0, rollout: 0, appServer: 0, rolloutBytes: 0 };
+    const rolloutStamps = new Map<string, CodexRolloutStamp>();
     const fallback: { client: CodexAppServerClient | null } = { client: null };
     const readThread = async (threadIdToRead: string): Promise<unknown> => {
       const live = this.findLiveThreadClient(threadIdToRead);
@@ -4486,6 +4599,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         });
         reads.rollout += 1;
         reads.rolloutBytes += read.rolloutBytes;
+        rolloutStamps.set(threadIdToRead, read.rollout);
         return read;
       } catch (error) {
         if (error instanceof CodexHistoryLoadAbandonedError) throw error;
@@ -4496,7 +4610,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       return readCodexThread(fallback.client, threadIdToRead);
     };
     try {
-      await this.loadThreadHistory(readThread, slicer);
+      await this.loadThreadHistory(readThread, slicer, rolloutStamps);
     } catch (error) {
       if (error instanceof CodexHistoryLoadAbandonedError) throw this.createClosedError();
       throw error;
@@ -4550,9 +4664,14 @@ export class CodexAppServerAgentSession implements AgentSession {
     return threadReads;
   }
 
+  /**
+   * `rolloutStamps` holds the rollout each thread was read from, when it was read from one; the
+   * index this read leaves can vouch only for sub-agent threads it has a rollout for.
+   */
   private async loadThreadHistory(
     readThread: CodexThreadReadRequest,
     slicer: CodexHistorySlicer,
+    rolloutStamps?: ReadonlyMap<string, CodexRolloutStamp>,
   ): Promise<void> {
     if (!this.currentThreadId) return;
     const threadId = this.currentThreadId;
@@ -4601,9 +4720,18 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (subAgents.complete) {
       this.deps.historyIndexes?.set(this.historyIndexKey(threadId), {
         rootShape: history.shape,
+        firstTurnId: history.firstTurnId,
         latestTurnId: history.latestTurnId,
         userMessageTurns,
-        subAgentRegistrations: subAgents.registrations,
+        subAgentRegistrations: subAgents.registrations.map(
+          ({ childThreadId, toolCall, parentCallId, parentSubagentId }) => ({
+            childThreadId,
+            toolCall,
+            parentCallId,
+            parentSubagentId,
+            rollout: rolloutStamps?.get(childThreadId) ?? null,
+          }),
+        ),
       });
     }
   }
@@ -4618,7 +4746,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       parentCallId: null as string | null,
       parentSubagentId: null as string | null,
     }));
-    const registrations: CodexSubAgentRegistration[] = [];
+    const registrations: CodexSubAgentHistoryLoad["registrations"] = [];
     let complete = true;
     const visitedThreadIds = new Set(this.currentThreadId ? [this.currentThreadId] : []);
     while (queue.length > 0 && visitedThreadIds.size < 100) {
@@ -6993,6 +7121,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       return;
     }
     this.currentTurnId = parsed.turnId;
+    this.rootTurnStarts += 1;
     this.rememberLatestRootTurn(parsed.turnId);
     const pendingIdentification = this.pendingForegroundTurnIdentification;
     if (

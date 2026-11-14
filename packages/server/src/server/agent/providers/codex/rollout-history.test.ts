@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   CodexHistorySlicer,
   CodexRolloutUnavailableError,
+  codexRolloutUnchanged,
   readCodexThreadFromRollouts,
 } from "./rollout-history.js";
 import { CodexRolloutFormatError } from "./rollout-thread-item.js";
@@ -63,6 +64,38 @@ describe("Codex rollout history", () => {
       );
     },
   );
+});
+
+describe("Codex rollout stamps", () => {
+  test.each(["child", "fork", "compressed"] as const)(
+    "stamps the %s thread's own rollout as it was read",
+    async (name) => {
+      if (name === "compressed" && !fixture.compressed) return;
+      const threadId = fixture.threads[name];
+      const own = fixtureRolloutPath(codexHome, threadId, name === "compressed");
+
+      const { rollout } = await read(threadId);
+
+      // A fork also reads the rollout it was forked from, but only up to the fork point.
+      expect(rollout).toEqual({
+        path: own,
+        size: statSync(own).size,
+        mtimeMs: statSync(own).mtimeMs,
+      });
+      expect(await codexRolloutUnchanged(rollout)).toBe(true);
+    },
+  );
+
+  test("tells a rollout that grew or went away since it was read", async () => {
+    const { rollout: grown } = await read(fixture.threads.child);
+    const { rollout: gone } = await read(fixture.threads.grandchild);
+
+    appendFileSync(grown.path, `${JSON.stringify({ type: "event_msg", payload: {} })}\n`);
+    rmSync(gone.path);
+
+    expect(await codexRolloutUnchanged(grown)).toBe(false);
+    expect(await codexRolloutUnchanged(gone)).toBe(false);
+  });
 });
 
 describe("Codex rollout history refuses what it cannot place", () => {

@@ -219,6 +219,27 @@ export interface CodexRolloutProjection {
   turns: Map<string, ProjectedTurn>;
   itemsByTurn: Map<string, Map<string, ProjectedItem>>;
   bytes: number;
+  stamp: CodexRolloutStamp;
+}
+
+/**
+ * A rollout file as it stood just before it was read. Codex only appends to a thread's rollout,
+ * so the same size and modification time mean nothing was added since.
+ */
+export interface CodexRolloutStamp {
+  path: string;
+  size: number;
+  mtimeMs: number;
+}
+
+/** Whether the rollout file is still as `stamp` found it; false when it is gone or unreadable. */
+export async function codexRolloutUnchanged(stamp: CodexRolloutStamp): Promise<boolean> {
+  try {
+    const current = await stat(stamp.path);
+    return current.size === stamp.size && current.mtimeMs === stamp.mtimeMs;
+  } catch {
+    return false;
+  }
 }
 
 interface TurnChange {
@@ -451,10 +472,9 @@ function createZstdDecompress(): Transform | null {
   return stream instanceof Transform ? stream : null;
 }
 
-async function openRolloutStream(file: RolloutFile): Promise<Readable | null> {
+async function openRolloutStream(file: RolloutFile, size: number): Promise<Readable | null> {
   if (!file.compressed) {
     // Read the bytes present now; a writer appending meanwhile waits for the next read.
-    const { size } = await stat(file.path);
     if (size === 0) return null;
     return createReadStream(file.path, { end: size - 1, highWaterMark: ROLLOUT_READ_CHUNK_BYTES });
   }
@@ -534,6 +554,7 @@ function decodeLine(parts: Buffer[], parseAll: boolean): unknown {
 interface ProjectionCursor {
   projection: CodexRolloutProjection | null;
   nextOrdinal: number;
+  stamp: CodexRolloutStamp;
 }
 
 /** The record's line type, refusing types a newer Codex may have given history meaning. */
@@ -562,6 +583,7 @@ function startProjection(
     turns: new Map(),
     itemsByTurn: new Map(),
     bytes: 0,
+    stamp: cursor.stamp,
   };
   cursor.projection = projection;
   cursor.nextOrdinal = meta.historyBase?.endOrdinalExclusive ?? 0;
@@ -592,9 +614,11 @@ async function projectRollout(
   file: RolloutFile,
   slicer: CodexHistorySlicer,
 ): Promise<CodexRolloutProjection> {
-  const stream = await openRolloutStream(file);
+  const { size, mtimeMs } = await stat(file.path);
+  const stream = await openRolloutStream(file, size);
   if (!stream) throw new CodexRolloutUnavailableError(file.rolloutId, "empty rollout");
-  const cursor: ProjectionCursor = { projection: null, nextOrdinal: 0 };
+  const stamp: CodexRolloutStamp = { path: file.path, size, mtimeMs };
+  const cursor: ProjectionCursor = { projection: null, nextOrdinal: 0, stamp };
   let bytes = 0;
   let partial: Buffer[] = [];
   for await (const chunk of stream) {
@@ -754,6 +778,11 @@ export interface CodexRolloutThread {
   thread: { id: string; turns: JsonRecord[] };
   rolloutFiles: number;
   rolloutBytes: number;
+  /**
+   * The thread's own rollout. The rollouts a fork reads before it end at the fork point, so
+   * only this one can gain turns or items.
+   */
+  rollout: CodexRolloutStamp;
 }
 
 /** Rollouts already projected during one history load, by path. */
@@ -865,9 +894,13 @@ export async function readCodexThreadFromRollouts(
 ): Promise<CodexRolloutThread> {
   const segments = await resolveLineage(options);
   const turns = await assembleTurns(segments, options.slicer);
+  // resolveLineage starts from the thread's own rollout and returns it last.
+  const own = segments.at(-1);
+  if (!own) throw new CodexRolloutUnavailableError(options.threadId, "no rollout");
   return {
     thread: { id: options.threadId, turns },
     rolloutFiles: segments.length,
     rolloutBytes: segments.reduce((total, segment) => total + segment.projection.bytes, 0),
+    rollout: own.projection.stamp,
   };
 }
