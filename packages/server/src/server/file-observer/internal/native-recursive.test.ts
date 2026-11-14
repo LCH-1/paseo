@@ -1022,9 +1022,10 @@ async function nextTurns(count = 3): Promise<void> {
   }
 }
 
-/** Lets the loop turn, real I/O included, until `done` holds. */
+/** Lets the loop turn, real I/O included, until `done` holds (for up to ten seconds). */
 async function turnUntil(done: () => boolean): Promise<void> {
-  for (let turn = 0; turn < 50_000 && !done(); turn += 1) {
+  const deadline = Date.now() + 10_000;
+  while (!done() && Date.now() < deadline) {
     await new Promise((resolve) => setImmediate(resolve));
   }
   expect(done()).toBe(true);
@@ -1376,6 +1377,128 @@ test("a top-level directory only the safety audit finds gets a watch", async () 
       .toContainEqual({ directory: added, recursive: true });
   } finally {
     vi.useRealTimers();
+    await fixture.close();
+  }
+}, 20_000);
+
+test("a kept directory deleted and written again under the same names is reported as it is now", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
+  try {
+    const top = join(fixture.src, "a.txt");
+    const deep = join(fixture.src, "deep", "a.txt");
+    await writeFile(top, "a");
+    fixture.fake.liveFor(fixture.src).emit("rename", "a.txt");
+    await expect.poll(() => fixture.has("create", top)).toBe(true);
+    const initial = await listFiles(fixture.root, fixture.nodeModules);
+    const oldWatch = fixture.fake.liveFor(fixture.src);
+    await rm(fixture.src, { recursive: true, force: true });
+    // Its watch names what went, then its own directory; the root names src.
+    oldWatch.emit("rename", "a.txt");
+    oldWatch.emit("rename", join("deep", "a.txt"));
+    oldWatch.emit("rename", "deep");
+    oldWatch.emit("rename", vanishedWatchFilename(fixture.src));
+    fixture.fake.liveFor(fixture.root).emit("rename", "src");
+    await expect.poll(() => fixture.has("delete", top) && fixture.has("delete", deep)).toBe(true);
+
+    // Written again under the same names before anything watches src: no report names them.
+    await mkdir(join(fixture.src, "deep"), { recursive: true });
+    await writeFile(top, "again");
+    await writeFile(deep, "again");
+    fixture.fake.liveFor(fixture.root).emit("rename", "src");
+    await expect
+      .poll(() => fixture.fake.live())
+      .toContainEqual({ directory: fixture.src, recursive: true });
+    await fixture.settled();
+    const lastReport = (path: string) => fixture.events.findLast((event) => event.path === path);
+    expect(lastReport(top)?.type).toBe("update");
+    expect(lastReport(deep)?.type).toBe("update");
+    expect(
+      filesFromEvents(fixture.events, initial, [fixture.src, join(fixture.src, "deep")]),
+    ).toEqual(await listFiles(fixture.root, fixture.nodeModules));
+    expect(fixture.errors).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+}, 20_000);
+
+test("a kept directory's files changed in place while it had no watch are reported once it has one", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
+  try {
+    const edited = join(fixture.src, "deep", "a.txt");
+    const removed = join(fixture.src, "deep", "b.txt");
+    await writeFile(removed, "b");
+    fixture.fake.liveFor(fixture.src).emit("rename", join("deep", "b.txt"));
+    await expect.poll(() => fixture.has("create", removed)).toBe(true);
+    const updates = fixture.events.filter((event) => event.type === "update").length;
+    // Changed while the failing watch reported nothing, before a fresh one opened.
+    fixture.fake
+      .liveFor(fixture.src)
+      .emitError(Object.assign(new Error("gone"), { code: "ENOENT" }));
+    await writeFile(edited, "edited in place");
+    await rm(removed);
+    await expect
+      .poll(() => fixture.fake.watches.filter((watch) => watch.directory === fixture.src).length)
+      .toBe(2);
+    await expect
+      .poll(() => fixture.has("update", edited) && fixture.has("delete", removed), {
+        timeout: 10_000,
+      })
+      .toBe(true);
+    // The other files there are told about once; nothing else is.
+    expect(fixture.events.filter((event) => event.type === "update").length).toBe(updates + 1);
+    expect(fixture.errors).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+}, 20_000);
+
+test("a kept directory watched afresh just before a full audit has its files announced by it", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
+  try {
+    await fixture.settled();
+    const edited = join(fixture.src, "deep", "a.txt");
+    fixture.fake
+      .liveFor(fixture.src)
+      .emitError(Object.assign(new Error("gone"), { code: "ENOENT" }));
+    await writeFile(edited, "edited in place");
+    await expect
+      .poll(() => fixture.fake.watches.filter((watch) => watch.directory === fixture.src).length)
+      .toBe(2);
+    // An ignore update replaces the scoped audit the fresh watch asked for with a full one.
+    const fullAudits = fixture.metrics.fullReconciliationCount;
+    await fixture.observation
+      .subscription()
+      .updateIgnore([fixture.nodeModules, fixture.gitDirectory, join(fixture.root, "build")]);
+    expect(fixture.metrics.fullReconciliationCount).toBe(fullAudits + 1);
+    await expect.poll(() => fixture.has("update", edited)).toBe(true);
+    // Only below the directory that went unwatched.
+    expect(fixture.has("update", join(fixture.root, "top.txt"))).toBe(false);
+    expect(fixture.errors).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+}, 20_000);
+
+test("an ignore update cutting short the audit a fresh watch asked for still has its files announced", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
+  try {
+    await fixture.settled();
+    const edited = join(fixture.src, "deep", "a.txt");
+    fixture.fake
+      .liveFor(fixture.src)
+      .emitError(Object.assign(new Error("gone"), { code: "ENOENT" }));
+    await writeFile(edited, "edited in place");
+    await expect
+      .poll(() => fixture.fake.watches.filter((watch) => watch.directory === fixture.src).length)
+      .toBe(2);
+    // The audit has taken what it owes and is reading the disk when the ignore list changes.
+    await turnUntil(() => fixture.diagnostics().reconciliationInFlight);
+    await fixture.observation
+      .subscription()
+      .updateIgnore([fixture.nodeModules, fixture.gitDirectory, join(fixture.root, "build")]);
+    await expect.poll(() => fixture.has("update", edited)).toBe(true);
+    expect(fixture.errors).toEqual([]);
+  } finally {
     await fixture.close();
   }
 }, 20_000);

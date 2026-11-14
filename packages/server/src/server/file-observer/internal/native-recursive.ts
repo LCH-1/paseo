@@ -165,6 +165,10 @@ class NativeRecursiveBackend implements ObservationBackend {
   private readonly localScopes = new Set<string>();
   private readonly changeScopes = new Set<string>();
   private readonly recursiveScopes = new Set<string>();
+  // Kept directories watched again after a stretch with no watch of their own. A scan finds new and
+  // removed names only, and a file there may have changed in place, or been deleted (and announced
+  // so) and written again under the same name: the next scan of each announces every file it finds.
+  private readonly announceScopes = new Set<string>();
   private reconcileTail: Promise<void> = Promise.resolve();
   private queueDepth = 0;
   private inFlight = false;
@@ -586,8 +590,11 @@ class NativeRecursiveBackend implements ObservationBackend {
       if (current) this.retireSubWatch(key, current);
       this.subWatches.set(key, subWatch);
       if (covered) continue;
-      // Entries written before this watch opened went unreported: scan for them. This finds them
-      // in a directory the inventory knows; the root scan below finds one it does not know whole.
+      // Entries written before this watch opened went unreported: scan for them, and announce the
+      // ones the inventory already lists, which the scan cannot tell apart from unchanged. This
+      // finds them in a directory the inventory knows; the root scan below finds one it does not
+      // know whole.
+      this.announceScopes.add(directory);
       this.requestAudit(directory, true);
       attached = true;
     }
@@ -691,10 +698,12 @@ class NativeRecursiveBackend implements ObservationBackend {
     const localScopes = [...this.localScopes];
     const changeScopes = [...this.changeScopes];
     const recursiveScopes = [...this.recursiveScopes];
+    const announceScopes = [...this.announceScopes];
     this.fullAuditRequested = false;
     this.localScopes.clear();
     this.changeScopes.clear();
     this.recursiveScopes.clear();
+    this.announceScopes.clear();
     if (fullAudit) this.clearSafetyAudit();
     this.auditRunning = true;
     this.auditDirty = false;
@@ -709,13 +718,20 @@ class NativeRecursiveBackend implements ObservationBackend {
         if (emitDiff) {
           this.queueDiff(next.files, this.files);
           this.queueRemovedDirectories(next.directories, this.directories);
+          this.announceKnownFiles(announceScopes, next.files, this.files);
         }
         this.replaceInventory(next);
         this.watchFoundDirectories(next.entries.get(this.host.root)?.directories ?? []);
         this.lastFullAuditAt = performance.now();
         this.host.metrics.fullReconciliationCount += 1;
       } else {
-        await this.reconcileScopes(localScopes, changeScopes, recursiveScopes, generation);
+        await this.reconcileScopes(
+          localScopes,
+          changeScopes,
+          recursiveScopes,
+          new Set(announceScopes),
+          generation,
+        );
         this.host.metrics.scopedReconciliationCount += 1;
       }
     } catch (error) {
@@ -731,6 +747,10 @@ class NativeRecursiveBackend implements ObservationBackend {
       );
       this.inFlight = false;
       this.auditRunning = false;
+      // Superseded (an ignore update): the audit that replaces it announces them.
+      if (!this.canCommit(generation)) {
+        for (const scope of announceScopes) this.announceScopes.add(scope);
+      }
       if (this.safetyAuditPending && this.host.isActive()) this.scheduleFullAudit();
       if (this.auditDirty && this.host.isActive()) this.scheduleAudit();
     }
@@ -778,6 +798,7 @@ class NativeRecursiveBackend implements ObservationBackend {
     localScopes: string[],
     changeScopes: string[],
     recursiveScopes: string[],
+    announceScopes: Set<string>,
     generation: number,
   ): Promise<void> {
     const forcedLocalScopes = new Set(localScopes);
@@ -788,7 +809,7 @@ class NativeRecursiveBackend implements ObservationBackend {
       await new Promise<void>((done) => setImmediate(done));
     }
     for (const directory of new Set(recursiveScopes)) {
-      await this.reconcileSubtree(directory, generation);
+      await this.reconcileSubtree(directory, generation, announceScopes.has(directory));
       if (!this.canCommit(generation)) return;
       await new Promise<void>((done) => setImmediate(done));
     }
@@ -885,7 +906,11 @@ class NativeRecursiveBackend implements ObservationBackend {
     return entry;
   }
 
-  private async reconcileSubtree(directory: string, generation: number): Promise<void> {
+  private async reconcileSubtree(
+    directory: string,
+    generation: number,
+    announceKnown = false,
+  ): Promise<void> {
     if (!this.directories.has(directory) || this.host.isIgnored(directory)) return;
     const inventory = await this.scanTree(directory);
     if (!this.canCommit(generation)) return;
@@ -896,6 +921,7 @@ class NativeRecursiveBackend implements ObservationBackend {
       for (const file of entry.files) previousFiles.add(file);
     }
     this.queueDiff(inventory.files, previousFiles);
+    if (announceKnown) this.announceKnownFiles([directory], inventory.files, previousFiles);
     this.queueRemovedDirectories(inventory.directories, this.walkSubtree(directory));
     this.removeSubtree(directory, false);
     // removeSubtree unlinks `directory` from its own parent's directories set
@@ -915,6 +941,21 @@ class NativeRecursiveBackend implements ObservationBackend {
     }
     for (const path of previousFiles) {
       if (!nextFiles.has(path)) this.host.queueEvent("delete", path);
+    }
+  }
+
+  /** Announces as changed each file below one of `scopes` that a scan found and already knew. */
+  private announceKnownFiles(
+    scopes: string[],
+    nextFiles: Set<string>,
+    previousFiles: Set<string>,
+  ): void {
+    if (scopes.length === 0) return;
+    for (const path of nextFiles) {
+      if (!previousFiles.has(path)) continue;
+      if (scopes.some((scope) => this.host.isPathInside(scope, path))) {
+        this.host.queueEvent("update", path);
+      }
     }
   }
 
@@ -1134,6 +1175,7 @@ class NativeRecursiveBackend implements ObservationBackend {
     this.localScopes.clear();
     this.changeScopes.clear();
     this.recursiveScopes.clear();
+    // announceScopes stay: the full audit an ignore update runs next still owes them.
     this.fullAuditRequested = false;
     this.auditDirty = false;
     this.auditDirtySince = null;
