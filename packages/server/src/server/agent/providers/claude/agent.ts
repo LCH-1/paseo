@@ -2430,6 +2430,8 @@ class ClaudeAgentSession implements AgentSession {
   private retiringChildProcess: ChildProcess | null = null;
   /** A query prewarmRuntime() started that no turn has used yet. */
   private prewarmedQuery: Query | null = null;
+  /** The query a prewarm launch has started and not yet handed over as prewarmedQuery. */
+  private prewarmLaunchQuery: Query | null = null;
   /** Control requests in flight to Claude's process, which stopping that process would fail. */
   private readonly queryControls = new Set<Promise<unknown>>();
   private queryRestartNeeded = false;
@@ -3572,7 +3574,7 @@ class ClaudeAgentSession implements AgentSession {
     );
     const previous = this.query;
     try {
-      const query = await this.launchQuery(launchMode, launch);
+      const query = await this.launchQuery(launchMode, launch, prewarm);
       launch.succeeded();
       if (prewarm) this.prewarmedQuery = query;
       return query;
@@ -3581,6 +3583,7 @@ class ClaudeAgentSession implements AgentSession {
       if (prewarm && this.query && this.query !== previous) await this.retireQuery();
       throw error;
     } finally {
+      this.prewarmLaunchQuery = null;
       launch.logIfSlowOrRelaunch(this.logger);
     }
   }
@@ -3764,6 +3767,7 @@ class ClaudeAgentSession implements AgentSession {
   private async launchQuery(
     launchMode: PermissionMode,
     launch: ClaudeQueryLaunchTimer,
+    prewarm = false,
   ): Promise<Query> {
     if (this.queryRestartNeeded && this.query) {
       await this.retireQuery(launch);
@@ -3799,6 +3803,7 @@ class ClaudeAgentSession implements AgentSession {
       },
     );
     launch.lap("startQueryMs");
+    if (prewarm) this.prewarmLaunchQuery = this.query;
     const fastMode = this.resolveFastModeSetting();
     // Asking a launch that already carries the value only waits for Claude to start: the first
     // send then holds back its own message for the whole start-up.
@@ -4359,11 +4364,12 @@ class ClaudeAgentSession implements AgentSession {
     this.failRunningRuntimeTasks();
     if (
       exitedQuery &&
-      exitedQuery === this.prewarmedQuery &&
+      (exitedQuery === this.prewarmedQuery || exitedQuery === this.prewarmLaunchQuery) &&
       !this.activeForegroundTurnId &&
       !this.autonomousTurn
     ) {
-      // Nothing was sent to a process started ahead of a send. Its exit stays in the log, and
+      // Nothing was sent to a process started ahead of a send, also while its launch still waits
+      // for Claude's answer to the flag settings, which then fails. Its exit stays in the log, and
       // the first send starts Claude again.
       this.prewarmedQuery = null;
       this.query = null;

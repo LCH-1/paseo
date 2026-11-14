@@ -698,6 +698,41 @@ describe("Claude runtime prewarm", () => {
     }
   });
 
+  test("a prewarmed Claude that dies while its launch still waits for the flag-settings answer is only logged", async () => {
+    const child = createChildProcessStub();
+    const { queryFactory, launched } = createQueryFactory({
+      onFlagSettings: (launchIndex) => {
+        if (launchIndex !== 0) return;
+        spawnProcessFor(launched[0]!, child);
+        // Claude dies during its start-up, before it answered.
+        child.emit("exit", 1, null);
+        throw new Error("Query closed before response received");
+      },
+    });
+    const session = await createSession(queryFactory, {
+      model: "claude-opus-4-8",
+      featureValues: { fast_mode: true },
+      providerOptions: { extraArgs: { settings: "/etc/claude/team-settings.json" } },
+    });
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+
+    try {
+      await expect(session.prewarmRuntime?.()).rejects.toThrow("Query closed");
+      await tick();
+      // Nobody sent to the agent the client only looked at.
+      expect(events).toEqual([]);
+
+      const turnEvents = await runTurn(session, "summarize the release notes");
+      expect(turnEvents.map((event) => event.type)).toContain("turn_completed");
+      expect(queryFactory).toHaveBeenCalledTimes(2);
+      expect(launched[1]!.sent).toHaveLength(1);
+    } finally {
+      unsubscribe();
+      await session.close();
+    }
+  });
+
   test("does nothing while Claude is already running or after the session closed", async () => {
     const { queryFactory } = createQueryFactory();
     const session = await createSession(queryFactory);
