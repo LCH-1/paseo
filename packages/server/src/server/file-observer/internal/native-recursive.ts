@@ -208,7 +208,12 @@ class NativeRecursiveBackend implements ObservationBackend {
         return;
       }
       const path = resolve(this.host.root, filename.toString());
-      if (this.host.isIgnored(path)) return;
+      const ignoredRoot = this.ignoredRootOf(path);
+      if (ignoredRoot !== null) {
+        this.host.metrics.nativeIgnoredEventCount += 1;
+        this.host.noteIgnoredEvent?.(ignoredRoot);
+        return;
+      }
       const scope = path === this.host.root ? this.host.root : dirname(path);
       const knownDirectory = this.directories.has(path);
       if (eventType === "change") {
@@ -254,6 +259,11 @@ class NativeRecursiveBackend implements ObservationBackend {
       if (this.host.isActive()) this.host.fail(toError(error));
     });
     this.watcher = watcher;
+  }
+
+  private ignoredRootOf(path: string): string | null {
+    if (this.host.ignoredRootOf) return this.host.ignoredRootOf(path);
+    return this.host.isIgnored(path) ? path : null;
   }
 
   private enqueueAudit(emitDiff: boolean, generation: number): Promise<void> {

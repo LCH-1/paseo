@@ -9,6 +9,7 @@ export interface ObserverMetrics extends Omit<
   | "pendingReconciliationWorkCount"
   | "pendingClassificationCount"
   | "reconciliationInFlightCount"
+  | "ignoredEventRoots"
 > {}
 
 export interface BackendDiagnostics {
@@ -17,6 +18,8 @@ export interface BackendDiagnostics {
   pendingReconciliationWorkCount: number;
   pendingClassificationCount: number;
   reconciliationInFlight: boolean;
+  /** The root is watched on its own and each kept directory directly below it recursively. */
+  splitWatch?: boolean;
 }
 
 export interface ObservationBackend {
@@ -31,6 +34,10 @@ export interface ObservationHost {
   metrics: ObserverMetrics;
   isActive(): boolean;
   isIgnored(path: string): boolean;
+  /** The ignored directory covering `path`, or null when the path is observed. */
+  ignoredRootOf?(path: string): string | null;
+  /** Counts a native event dropped because `ignoredRoot` covers its path. */
+  noteIgnoredEvent?(ignoredRoot: string): void;
   isPathInside(root: string, path: string): boolean;
   queueEvent(type: FileChangeType, path: string): void;
   fail(error: Error): void;

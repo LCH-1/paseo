@@ -45,9 +45,24 @@ export interface FileObserverDiagnostics {
   nativeShallowScanCount: number;
   /** Changes dropped because the path's stat signature did not move (Windows access-time updates). */
   nativeUnchangedChangeEventCount: number;
+  /** Native events dropped because an ignored directory covers their path. */
+  nativeIgnoredEventCount: number;
+  /** The live roots that dropped the most ignored events, with the ignored directories behind them. */
+  ignoredEventRoots: FileObserverIgnoredEventRoot[];
   lastReconciliationDurationMs: number;
   maxReconciliationDurationMs: number;
 }
+
+export interface FileObserverIgnoredEventRoot {
+  root: string;
+  ignoredEventCount: number;
+  /** The share an ignored directory directly below the root accounts for: what a split watch skips. */
+  rootLevelIgnoredEventCount: number;
+  splitWatch: boolean;
+  topIgnoredDirectories: Array<{ path: string; eventCount: number }>;
+}
+
+const MAX_REPORTED_IGNORED_EVENT_ROOTS = 5;
 
 export interface FileObserver {
   subscribe(
@@ -125,8 +140,12 @@ class FileObserverService implements FileObserver {
     let pendingReconciliationWorkCount = 0;
     let pendingClassificationCount = 0;
     let reconciliationInFlightCount = 0;
+    const ignoredEventRoots: FileObserverIgnoredEventRoot[] = [];
     for (const observation of observations) {
       const diagnostics = observation.getDiagnostics();
+      if (diagnostics.ignoredEvents.ignoredEventCount > 0) {
+        ignoredEventRoots.push(diagnostics.ignoredEvents);
+      }
       nativeHandleCount += diagnostics.nativeHandleCount;
       nativeTrackedFileCount += diagnostics.nativeTrackedFileCount;
       pendingEventCount += diagnostics.pendingEventCount;
@@ -143,6 +162,9 @@ class FileObserverService implements FileObserver {
       pendingClassificationCount,
       reconciliationInFlightCount,
       ...metrics,
+      ignoredEventRoots: ignoredEventRoots
+        .sort((left, right) => right.ignoredEventCount - left.ignoredEventCount)
+        .slice(0, MAX_REPORTED_IGNORED_EVENT_ROOTS),
     };
   }
 
@@ -173,6 +195,7 @@ function createObserverMetrics(): ObserverMetrics {
     nativeClassificationCount: 0,
     nativeShallowScanCount: 0,
     nativeUnchangedChangeEventCount: 0,
+    nativeIgnoredEventCount: 0,
     lastReconciliationDurationMs: 0,
     maxReconciliationDurationMs: 0,
   };
@@ -188,5 +211,6 @@ function emptyDiagnostics(): FileObserverDiagnostics {
     pendingClassificationCount: 0,
     reconciliationInFlightCount: 0,
     ...createObserverMetrics(),
+    ignoredEventRoots: [],
   };
 }

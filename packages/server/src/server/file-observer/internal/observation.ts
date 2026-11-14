@@ -1,8 +1,10 @@
 import { stat } from "node:fs/promises";
+import { dirname } from "node:path";
 import type {
   FileChange,
   FileChangeType,
   FileObserverCallback,
+  FileObserverIgnoredEventRoot,
   FileObserverOptions,
   FileObserverSubscription,
 } from "../index.js";
@@ -17,12 +19,19 @@ import type { ObserverPaths } from "./paths.js";
 import { toError } from "./paths.js";
 
 const EVENT_BATCH_DELAY_MS = 10;
+// Directories counted per root for ignored events. The ignore list bounds them already; this
+// keeps a list that keeps changing from growing the map without end.
+const MAX_IGNORED_EVENT_DIRECTORIES = 256;
+const MAX_REPORTED_IGNORED_DIRECTORIES = 5;
 
 export interface ManagedObservation {
   start(): Promise<void>;
   subscription(): FileObserverSubscription;
   close(): Promise<void>;
-  getDiagnostics(): BackendDiagnostics & { pendingEventCount: number };
+  getDiagnostics(): BackendDiagnostics & {
+    pendingEventCount: number;
+    ignoredEvents: FileObserverIgnoredEventRoot;
+  };
 }
 
 export function createManagedObservation(input: {
@@ -41,6 +50,8 @@ class Observation implements ManagedObservation, ObservationHost {
   readonly root: string;
   readonly metrics: ObserverMetrics;
   private ignoredRoots: string[];
+  private ignoredEventCount = 0;
+  private readonly ignoredEventsByDirectory = new Map<string, number>();
   private status: "open" | "failed" | "closed" = "open";
   private readonly backend: ObservationBackend;
   private readonly pendingEvents = new Map<string, FileChange>();
@@ -108,10 +119,15 @@ class Observation implements ManagedObservation, ObservationHost {
     return this.closePromise;
   }
 
-  getDiagnostics(): BackendDiagnostics & { pendingEventCount: number } {
+  getDiagnostics(): BackendDiagnostics & {
+    pendingEventCount: number;
+    ignoredEvents: FileObserverIgnoredEventRoot;
+  } {
+    const backend = this.backend.getDiagnostics();
     return {
-      ...this.backend.getDiagnostics(),
+      ...backend,
       pendingEventCount: this.pendingEvents.size,
+      ignoredEvents: this.describeIgnoredEvents(backend.splitWatch === true),
     };
   }
 
@@ -120,7 +136,23 @@ class Observation implements ManagedObservation, ObservationHost {
   }
 
   isIgnored(path: string): boolean {
-    return this.ignoredRoots.some((root) => this.input.paths.isInside(root, path));
+    return this.ignoredRootOf(path) !== null;
+  }
+
+  ignoredRootOf(path: string): string | null {
+    // Collapsed: at most one ignored root covers a path.
+    for (const root of this.ignoredRoots) {
+      if (this.input.paths.isInside(root, path)) return root;
+    }
+    return null;
+  }
+
+  noteIgnoredEvent(ignoredRoot: string): void {
+    this.ignoredEventCount += 1;
+    const count = this.ignoredEventsByDirectory.get(ignoredRoot);
+    if (count !== undefined || this.ignoredEventsByDirectory.size < MAX_IGNORED_EVENT_DIRECTORIES) {
+      this.ignoredEventsByDirectory.set(ignoredRoot, (count ?? 0) + 1);
+    }
   }
 
   isPathInside(root: string, path: string): boolean {
@@ -148,6 +180,24 @@ class Observation implements ManagedObservation, ObservationHost {
     this.cancelDelivery();
     this.beginFailureClose();
     this.input.callback(error, []);
+  }
+
+  private describeIgnoredEvents(splitWatch: boolean): FileObserverIgnoredEventRoot {
+    const rootKey = this.input.paths.key(this.root);
+    let rootLevelIgnoredEventCount = 0;
+    for (const [directory, count] of this.ignoredEventsByDirectory) {
+      if (this.input.paths.key(dirname(directory)) === rootKey) rootLevelIgnoredEventCount += count;
+    }
+    return {
+      root: this.root,
+      ignoredEventCount: this.ignoredEventCount,
+      rootLevelIgnoredEventCount,
+      splitWatch,
+      topIgnoredDirectories: [...this.ignoredEventsByDirectory]
+        .sort((left, right) => right[1] - left[1])
+        .slice(0, MAX_REPORTED_IGNORED_DIRECTORIES)
+        .map(([path, eventCount]) => ({ path, eventCount })),
+    };
   }
 
   private beginFailureClose(): void {

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { createFileObserver, type FileChange } from "../index.js";
 import { createNativeRecursiveBackend } from "./native-recursive.js";
+import { createManagedObservation } from "./observation.js";
 import { createObserverPaths } from "./paths.js";
 
 // Native watchers may coalesce file removals into change notifications. Keep the
@@ -736,6 +737,167 @@ test("the signature memory is bounded and forgets the least recently reported pa
     fixture.emitChange(fixture.file);
     await expect.poll(() => fixture.metrics.nativeUnchangedChangeEventCount).toBe(1);
     expect(fixture.updates(fixture.file)).toBe(2);
+  } finally {
+    await fixture.close();
+  }
+});
+
+interface FakeWatch {
+  directory: string;
+  recursive: boolean;
+  closed: boolean;
+  /** Delivers a native report the way the platform does: never after close. */
+  emit(eventType: string, filename: string | null): void;
+  /** Calls the listener even after close, as a report already read before close can. */
+  deliverLate(eventType: string, filename: string | null): void;
+  emitError(error: Error): void;
+}
+
+function createFakeWatches() {
+  const watches: FakeWatch[] = [];
+  /** Directories whose watch fails to open, the way an exhausted handle table refuses one. */
+  const refused = new Set<string>();
+  const observe = (
+    directory: string,
+    listener: (eventType: string, filename: string | null) => void,
+    options?: { recursive: boolean },
+  ) => {
+    if (refused.has(directory)) throw Object.assign(new Error("EMFILE"), { code: "EMFILE" });
+    const errors = new EventEmitter();
+    const watch: FakeWatch = {
+      directory,
+      recursive: options?.recursive ?? true,
+      closed: false,
+      emit: (eventType, filename) => {
+        if (!watch.closed) listener(eventType, filename);
+      },
+      deliverLate: (eventType, filename) => listener(eventType, filename),
+      emitError: (error) => errors.emit("error", error),
+    };
+    watches.push(watch);
+    return {
+      close: () => {
+        watch.closed = true;
+      },
+      on: (event: "error", onError: (error: Error) => void) => errors.on(event, onError),
+    };
+  };
+  const live = () =>
+    watches
+      .filter((watch) => !watch.closed)
+      .map((watch) => ({ directory: watch.directory, recursive: watch.recursive }))
+      .sort((left, right) => left.directory.localeCompare(right.directory));
+  const liveFor = (directory: string) => {
+    const watch = watches.find(
+      (candidate) => !candidate.closed && candidate.directory === directory,
+    );
+    if (!watch) throw new Error(`No live watch for ${directory}`);
+    return watch;
+  };
+  return { watches, observe, live, liveFor, refused };
+}
+
+/**
+ * A root with a kept directory (src), an ignored one (node_modules) and a file, observed through
+ * the real host with native reports delivered by hand (or by the platform with `real`).
+ */
+async function createSplitFixture(options: {
+  splitWatchAfterIgnoredEvents?: number;
+  maxSplitWatches?: number;
+  platform?: NodeJS.Platform;
+  real?: boolean;
+}) {
+  const root = await mkdtemp(join(tmpdir(), "native-split-"));
+  const src = join(root, "src");
+  const nodeModules = join(root, "node_modules");
+  await mkdir(join(src, "deep"), { recursive: true });
+  await mkdir(join(nodeModules, "pkg"), { recursive: true });
+  await writeFile(join(src, "deep", "a.txt"), "a");
+  await writeFile(join(nodeModules, "pkg", "index.js"), "x");
+  await writeFile(join(root, "top.txt"), "t");
+  const paths = createObserverPaths(process.platform);
+  const observer = createFileObserver();
+  const metrics = observer.getDiagnostics();
+  const events: FileChange[] = [];
+  const errors: Error[] = [];
+  const fake = createFakeWatches();
+  const observation = createManagedObservation({
+    root,
+    callback: (error, batch) => {
+      if (error) errors.push(error);
+      events.push(...batch);
+    },
+    options: { ignore: [nodeModules] },
+    paths,
+    metrics,
+    createBackend: (host) =>
+      createNativeRecursiveBackend(host, paths, options.real ? undefined : fake.observe, {
+        // The signature filter is not under test here: every change is announced.
+        filterUnchangedChanges: false,
+        platform: options.platform ?? "win32",
+        ...(options.splitWatchAfterIgnoredEvents === undefined
+          ? {}
+          : { splitWatchAfterIgnoredEvents: options.splitWatchAfterIgnoredEvents }),
+        ...(options.maxSplitWatches === undefined
+          ? {}
+          : { maxSplitWatches: options.maxSplitWatches }),
+      }),
+    onClosed: () => {},
+  });
+  await observation.start();
+  const has = (type: FileChange["type"], path: string) =>
+    events.some((event) => event.type === type && event.path === path);
+  const settled = () =>
+    expect
+      .poll(
+        () => {
+          const diagnostics = observation.getDiagnostics();
+          return (
+            diagnostics.pendingReconciliationWorkCount === 0 &&
+            !diagnostics.reconciliationInFlight &&
+            diagnostics.pendingEventCount === 0
+          );
+        },
+        { timeout: 10_000 },
+      )
+      .toBe(true);
+  return {
+    root,
+    src,
+    nodeModules,
+    fake,
+    metrics,
+    events,
+    errors,
+    observation,
+    has,
+    settled,
+    diagnostics: () => observation.getDiagnostics(),
+    close: async () => {
+      await observation.close();
+      await observer.close();
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+test("ignored reports are counted per root and per ignored directory", async () => {
+  const fixture = await createSplitFixture({});
+  try {
+    const rootWatch = fixture.fake.liveFor(fixture.root);
+    rootWatch.emit("change", join("node_modules", "pkg", "index.js"));
+    rootWatch.emit("rename", join("node_modules", "pkg", "other.js"));
+    rootWatch.emit("change", join("src", "deep", "a.txt"));
+
+    expect(fixture.metrics.nativeIgnoredEventCount).toBe(2);
+    expect(fixture.diagnostics().ignoredEvents).toEqual({
+      root: fixture.root,
+      ignoredEventCount: 2,
+      rootLevelIgnoredEventCount: 2,
+      splitWatch: false,
+      topIgnoredDirectories: [{ path: fixture.nodeModules, eventCount: 2 }],
+    });
+    await expect.poll(() => fixture.has("update", join(fixture.src, "deep", "a.txt"))).toBe(true);
   } finally {
     await fixture.close();
   }

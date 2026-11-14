@@ -2,6 +2,8 @@ import { posix, win32 } from "node:path";
 
 export interface ObserverPaths {
   isInside(root: string, path: string): boolean;
+  /** One spelling per path on this platform: a map key that treats equal paths as one. */
+  key(path: string): string;
   normalizeIgnoredRoots(root: string, paths: string[]): string[];
   collapse(paths: string[]): string[];
   isExpectedWatchDisappearance(error: unknown): boolean;
@@ -49,6 +51,7 @@ export function createObserverPaths(platform: NodeJS.Platform): ObserverPaths {
 
   return {
     isInside,
+    key: comparable,
     collapse,
     normalizeIgnoredRoots(root, paths) {
       const inside = paths

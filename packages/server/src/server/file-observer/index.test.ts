@@ -345,8 +345,10 @@ test("closing the observer service releases every subscription and rejects reuse
     nativeClassificationCount: 0,
     nativeShallowScanCount: 0,
     nativeUnchangedChangeEventCount: 0,
+    nativeIgnoredEventCount: 0,
     lastReconciliationDurationMs: 0,
     maxReconciliationDurationMs: 0,
+    ignoredEventRoots: [],
   });
   await expect(observer.subscribe(firstRoot, () => undefined)).rejects.toThrow(
     "File observer is closed",
