@@ -435,7 +435,17 @@ function mergeModelAdditions(
 // Every session member must cross this boundary, including optional capabilities.
 type ForwardedAgentSession = { [K in keyof Required<AgentSession>]: AgentSession[K] };
 
+async function* mapStreamEvents(
+  provider: AgentProvider,
+  events: AsyncGenerator<AgentStreamEvent>,
+): AsyncGenerator<AgentStreamEvent> {
+  for await (const event of events) {
+    yield mapStreamEvent(provider, event);
+  }
+}
+
 export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession): AgentSession {
+  const streamHistoryTimelineFirst = inner.streamHistoryTimelineFirst?.bind(inner);
   return {
     provider,
     get id() {
@@ -460,6 +470,15 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
         yield mapStreamEvent(provider, event);
       }
     },
+    streamHistoryTimelineFirst: streamHistoryTimelineFirst
+      ? () => {
+          const stages = streamHistoryTimelineFirst();
+          return {
+            timeline: mapStreamEvents(provider, stages.timeline),
+            rest: mapStreamEvents(provider, stages.rest),
+          };
+        }
+      : undefined,
     getRuntimeInfo: async () => mapRuntimeInfo(provider, await inner.getRuntimeInfo()),
     getAvailableModes: () => inner.getAvailableModes(),
     getCurrentMode: () => inner.getCurrentMode(),

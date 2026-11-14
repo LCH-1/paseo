@@ -51,7 +51,9 @@ import {
   type ClaudeHookObservationInput,
 } from "./subagents/live-source.js";
 import {
-  observeReplaySubagentsSteps,
+  observeResolvedReplaySubagentsSteps,
+  resolveReplaySubagentsSteps,
+  type ClaudeReplayEntry,
   type ClaudeReplayParentFacts,
   type ClaudeReplaySteps,
 } from "./subagents/replay-source.js";
@@ -61,6 +63,7 @@ import {
   type SubagentObservation,
 } from "./subagents/observation.js";
 import {
+  linkReplayWorkflows,
   observeReplayWorkflowsSteps,
   parseClaudeWorkflowRun,
 } from "./subagents/workflow-replay-source.js";
@@ -130,6 +133,7 @@ import {
   type SteerActiveTurnOptions,
   type SteerResult,
   type AgentStreamEvent,
+  type AgentHistoryStages,
   type AgentTimelineItem,
   type AgentUsage,
   type AgentRuntimeInfo,
@@ -379,6 +383,25 @@ interface PendingClaudeHistoryLoad {
 
 /** What asked for the transcript; logged with the load so its cost can be attributed. */
 type ClaudeHistoryLoadReason = "history" | "turn" | "rewind";
+
+interface ClaudeHistoryLoadOptions {
+  /** Hand the parent's timeline over before its subagents' observations are produced. */
+  deferSubagentReplay?: boolean;
+}
+
+type ClaudeProviderSubagentEvent = Extract<AgentStreamEvent, { type: "provider_subagent" }>;
+
+/** A transcript's subagents, resolved; their observations are produced on demand. */
+interface ClaudeSidechainReplay {
+  ownership: ClaudeReplayOwnership;
+  observe(slicer: ClaudeHistorySlicer): Promise<ClaudeProviderSubagentEvent[]>;
+}
+
+/** A subagent replay a timeline-first read left until its `rest` is read. */
+interface DeferredClaudeSubagentReplay {
+  run: () => Promise<void>;
+  promise: Promise<void> | null;
+}
 
 /**
  * What one transcript read produced. It is applied in one step at the end, so a turn submitted
@@ -2409,6 +2432,7 @@ class ClaudeAgentSession implements AgentSession {
   >[] = [];
   private historyPending = false;
   private historyLoad: PendingClaudeHistoryLoad | null = null;
+  private deferredSubagentReplay: DeferredClaudeSubagentReplay | null = null;
   private turnState: TurnState = "idle";
   private nextTurnOrdinal = 1;
   private cancelCurrentTurn: (() => Promise<void>) | null = null;
@@ -2783,6 +2807,45 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
+  /**
+   * The parent's timeline depends only on which subagents replay restores and which tool calls
+   * they own, so it is handed over before their transcripts are converted into observations;
+   * that conversion, most of a large transcript's cost, runs when `rest` is read.
+   */
+  streamHistoryTimelineFirst(): AgentHistoryStages {
+    return { timeline: this.streamHistoryTimeline(), rest: this.streamHistoryAfterTimeline() };
+  }
+
+  private async *streamHistoryTimeline(): AsyncGenerator<AgentStreamEvent> {
+    await this.ensurePersistedHistoryLoaded("history", { deferSubagentReplay: true });
+    if (!this.historyPending || this.persistedHistory.length === 0) return;
+    const history = this.persistedHistory;
+    this.persistedHistory = [];
+    const slicer = new ClaudeHistorySlicer();
+    for (const entry of history) {
+      yield {
+        type: "timeline",
+        item: entry.item,
+        provider: "claude",
+        timestamp: entry.timestamp,
+      };
+      if (slicer.due) await slicer.pause();
+    }
+  }
+
+  private async *streamHistoryAfterTimeline(): AsyncGenerator<AgentStreamEvent> {
+    await this.completeDeferredSubagentReplay({ rethrow: true });
+    if (!this.historyPending) return;
+    const providerSubagentEvents = this.persistedProviderSubagentEvents;
+    this.persistedProviderSubagentEvents = [];
+    this.historyPending = false;
+    const slicer = new ClaudeHistorySlicer();
+    for (const event of providerSubagentEvents) {
+      yield event;
+      if (slicer.due) await slicer.pause();
+    }
+  }
+
   async getAvailableModes(): Promise<AgentMode[]> {
     return this.availableModes;
   }
@@ -3093,6 +3156,7 @@ class ClaudeAgentSession implements AgentSession {
     this.closed = true;
     this.historyLoad = null;
     this.prewarmedQuery = null;
+    this.deferredSubagentReplay = null;
     this.rejectAllPendingPermissions(new Error("Claude session closed"));
     if (this.activeForegroundTurnId) {
       this.finishForegroundTurn({
@@ -3398,6 +3462,7 @@ class ClaudeAgentSession implements AgentSession {
     this.rewindTurnAnchors.length = 0;
     this.taskState.reset();
     this.historyLoad = { sessionId, promise: null };
+    this.deferredSubagentReplay = null;
     if (oldSessionId && oldSessionId !== sessionId) {
       this.dispatchEvents([
         {
@@ -3425,6 +3490,7 @@ class ClaudeAgentSession implements AgentSession {
     this.persistedProviderSubagentEvents = [];
     this.historyPending = false;
     this.historyLoad = null;
+    this.deferredSubagentReplay = null;
     this.userMessageIds = [];
     this.emittedUserMessageIds.clear();
     this.rewindTurnAnchors.length = 0;
@@ -4818,6 +4884,7 @@ class ClaudeAgentSession implements AgentSession {
     this.persistedProviderSubagentEvents = [];
     this.historyPending = false;
     this.historyLoad = null;
+    this.deferredSubagentReplay = null;
     this.cachedRuntimeInfo = null;
     this.queryRestartNeeded = false;
     this.autonomousTurn = null;
@@ -5737,17 +5804,45 @@ class ClaudeAgentSession implements AgentSession {
    * to read, and every other agent, terminal and request on the daemon waited for it. An agent
    * whose timeline the daemon still holds reads it only if it runs a turn or rewinds.
    */
-  private async ensurePersistedHistoryLoaded(reason: ClaudeHistoryLoadReason): Promise<void> {
+  private async ensurePersistedHistoryLoaded(
+    reason: ClaudeHistoryLoadReason,
+    options?: ClaudeHistoryLoadOptions,
+  ): Promise<void> {
     // A rebind while a read is in flight queues the new session's transcript; read that one too.
     for (let load = this.historyLoad; load; load = this.historyLoad) {
-      load.promise ??= this.loadPersistedHistory(load, reason);
+      load.promise ??= this.loadPersistedHistory(load, reason, options);
       await load.promise;
+    }
+    if (!options?.deferSubagentReplay) {
+      await this.completeDeferredSubagentReplay({ rethrow: false });
+    }
+  }
+
+  /**
+   * Finishes a subagent replay a timeline-first read left for later, appending its events
+   * where a full read would have put them. With `rethrow`, a replay that fails or is abandoned
+   * midway rejects, so a reader never takes a partial replay for the whole one.
+   */
+  private async completeDeferredSubagentReplay(options: { rethrow: boolean }): Promise<void> {
+    const deferred = this.deferredSubagentReplay;
+    if (!deferred) return;
+    deferred.promise ??= deferred.run();
+    try {
+      await deferred.promise;
+    } catch (error) {
+      if (!(error instanceof ClaudeHistoryLoadAbandonedError)) {
+        this.logger.warn({ err: error }, "Failed to replay Claude subagent history");
+      }
+      if (options.rethrow) throw error;
+    } finally {
+      if (this.deferredSubagentReplay === deferred) this.deferredSubagentReplay = null;
     }
   }
 
   private async loadPersistedHistory(
     load: PendingClaudeHistoryLoad,
     reason: ClaudeHistoryLoadReason,
+    options?: ClaudeHistoryLoadOptions,
   ): Promise<void> {
     const { sessionId } = load;
     const startedAt = performance.now();
@@ -5777,15 +5872,18 @@ class ClaudeAgentSession implements AgentSession {
         userMessageIds: [],
         rewindTurnAnchors: [],
       };
-      const replay = await this.ingestPersistedSidechains(
-        parentEntries,
-        sidechains,
-        result,
-        slicer,
-      );
-      await this.ingestPersistedHistory(parentEntries, replay, result, slicer);
+      const replay = await this.resolvePersistedSidechains(parentEntries, sidechains, slicer);
+      const deferReplay = options?.deferSubagentReplay === true;
+      if (!deferReplay) {
+        for (const event of await replay.observe(slicer)) result.providerSubagentEvents.push(event);
+      }
+      await this.ingestPersistedHistory(parentEntries, replay.ownership, result, slicer);
       // A read short enough to finish without a pause never checked whether it was superseded.
       if (this.historyLoad !== load) throw new ClaudeHistoryLoadAbandonedError();
+      if (deferReplay) {
+        // The parent's own subagent events follow the replay's, as a full read orders them.
+        this.deferSubagentReplay(replay, result.providerSubagentEvents.splice(0), sessionId);
+      }
       this.applyPersistedHistory(result);
       this.logger.info(
         {
@@ -5799,6 +5897,7 @@ class ClaudeAgentSession implements AgentSession {
           subagentBytes: sidechains.transcriptBytes,
           timelineItems: result.timeline.length,
           subagentEvents: result.providerSubagentEvents.length,
+          ...(deferReplay ? { subagentReplay: "deferred" } : {}),
         },
         "Loaded Claude history from transcript",
       );
@@ -5855,12 +5954,16 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
-  private async ingestPersistedSidechains(
+  /**
+   * Decides which subagents replay restores and which tool calls they own, which is all the
+   * parent's own timeline depends on. Their observations, most of a large replay's cost, are
+   * produced by `observe`.
+   */
+  private async resolvePersistedSidechains(
     parentRecords: ClaudeHistoryEntry[],
     sidechains: ClaudeSidechainHistory,
-    result: ClaudeHistoryLoadResult,
     slicer: ClaudeHistorySlicer,
-  ): Promise<ClaudeReplayOwnership> {
+  ): Promise<ClaudeSidechainReplay> {
     const parentEntries = parentRecords.filter((entry) => entry.isSidechain !== true);
     // Sidechain rows by agentId, in order: the parent's own rows, then each subagent file.
     const sidechainEntriesByAgentId = new Map<string, ClaudeHistoryEntry[]>();
@@ -5884,51 +5987,96 @@ class ClaudeAgentSession implements AgentSession {
       });
     }
 
-    // Replay produces the same observations the live task protocol produces, then folds them
-    // with the same function, so identity and status are derived once for both paths.
-    const subagentReplay = await slicer.drain(
-      observeReplaySubagentsSteps({
-        subagents,
-        parent: parentFacts,
-        convertEntry: (entry) => this.convertHistoryEntry(entry as ClaudeHistoryEntry),
-      }),
+    const { resolved, toolOwners } = await slicer.drain(
+      resolveReplaySubagentsSteps({ subagents, parent: parentFacts }),
     );
-    const workflowObservations = await slicer.drain(
-      observeReplayWorkflowsSteps({
-        workflows: sidechains.workflowContents
-          .map(parseClaudeWorkflowRun)
-          .filter((workflow) => workflow !== null),
-        parentEntries,
-        entriesByRunId: new Map(
-          [...sidechains.workflowFilesByRunId].map(([runId, files]) => [
-            runId,
-            (files.flat() as ClaudeHistoryEntry[]).filter(
-              (entry) => entry.type !== "user" || isToolResultUserEntry(entry),
-            ),
-          ]),
-        ),
-        convertEntry: (entry) => this.convertHistoryEntry(entry as ClaudeHistoryEntry),
-      }),
-    );
-    // One at a time with pauses: folding the 480,000 observations of a large workflow in one go
-    // held the daemon for a tenth of a second.
+    const workflows = sidechains.workflowContents
+      .map(parseClaudeWorkflowRun)
+      .filter((workflow) => workflow !== null);
+    // The ids replay declares: one per admitted subagent and one per linked workflow.
     const restoredProviderSubagentIds = new Set<string>();
-    for (const observations of [subagentReplay.observations, workflowObservations]) {
-      for (const observation of observations) {
-        if (observation.kind === "declared") restoredProviderSubagentIds.add(observation.id);
-        result.providerSubagentEvents.push({
-          type: "provider_subagent",
-          provider: "claude",
-          event: foldSubagentObservation(observation),
-        });
-        if (slicer.due) await slicer.pause();
-      }
+    for (const subagent of resolved) restoredProviderSubagentIds.add(subagent.id);
+    for (const { id } of linkReplayWorkflows({ workflows, parentEntries })) {
+      restoredProviderSubagentIds.add(id);
     }
+    const convertEntry = (entry: ClaudeReplayEntry) =>
+      this.convertHistoryEntry(entry as ClaudeHistoryEntry);
     return {
-      restoredIds: restoredProviderSubagentIds,
-      toolOwners: subagentReplay.toolOwners,
-      subagentToolCalls: parentFacts.toolCalls,
+      ownership: {
+        restoredIds: restoredProviderSubagentIds,
+        toolOwners,
+        subagentToolCalls: parentFacts.toolCalls,
+      },
+      observe: async (observeSlicer) => {
+        // Replay produces the same observations the live task protocol produces, then folds
+        // them with the same function, so identity and status are derived once for both paths.
+        const subagentObservations = await observeSlicer.drain(
+          observeResolvedReplaySubagentsSteps(resolved, convertEntry),
+        );
+        const workflowObservations = await observeSlicer.drain(
+          observeReplayWorkflowsSteps({
+            workflows,
+            parentEntries,
+            entriesByRunId: new Map(
+              [...sidechains.workflowFilesByRunId].map(([runId, files]) => [
+                runId,
+                (files.flat() as ClaudeHistoryEntry[]).filter(
+                  (entry) => entry.type !== "user" || isToolResultUserEntry(entry),
+                ),
+              ]),
+            ),
+            convertEntry,
+          }),
+        );
+        // One at a time with pauses: folding the 480,000 observations of a large workflow in
+        // one go held the daemon for a tenth of a second.
+        const events: ClaudeProviderSubagentEvent[] = [];
+        for (const observations of [subagentObservations, workflowObservations]) {
+          for (const observation of observations) {
+            events.push({
+              type: "provider_subagent",
+              provider: "claude",
+              event: foldSubagentObservation(observation),
+            });
+            if (observeSlicer.due) await observeSlicer.pause();
+          }
+        }
+        return events;
+      },
     };
+  }
+
+  /**
+   * Leaves a timeline-first read's subagent replay for `rest`. `parentEvents` are the subagent
+   * events the parent's own entries produced; a full read hands them over after the replay's.
+   */
+  private deferSubagentReplay(
+    replay: ClaudeSidechainReplay,
+    parentEvents: ClaudeProviderSubagentEvent[],
+    sessionId: string,
+  ): void {
+    const deferred: DeferredClaudeSubagentReplay = {
+      promise: null,
+      run: async () => {
+        const startedAt = performance.now();
+        const slicer = new ClaudeHistorySlicer(() => this.deferredSubagentReplay === deferred);
+        const events = await replay.observe(slicer);
+        if (this.deferredSubagentReplay !== deferred) throw new ClaudeHistoryLoadAbandonedError();
+        // Loops, not push(...events): a long subagent replay exceeds the engine's argument limit.
+        for (const event of events) this.persistedProviderSubagentEvents.push(event);
+        for (const event of parentEvents) this.persistedProviderSubagentEvents.push(event);
+        if (events.length > 0 || parentEvents.length > 0) this.historyPending = true;
+        this.logger.info(
+          {
+            sessionId,
+            durationMs: Math.round(performance.now() - startedAt),
+            subagentEvents: events.length + parentEvents.length,
+          },
+          "Replayed deferred Claude subagent history",
+        );
+      },
+    };
+    this.deferredSubagentReplay = deferred;
   }
 
   private ingestPersistedHistoryEntry(

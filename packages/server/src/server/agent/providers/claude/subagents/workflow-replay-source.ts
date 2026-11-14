@@ -56,15 +56,26 @@ export function observeReplayWorkflows(input: ClaudeReplayWorkflowsInput): Subag
   return runReplaySteps(observeReplayWorkflowsSteps(input));
 }
 
+/**
+ * Each workflow replay declares, with the Workflow tool-use id it is declared under, in the
+ * order `observeReplayWorkflowsSteps` observes them. Cheap: run summaries and parent links only.
+ */
+export function linkReplayWorkflows(
+  input: Pick<ClaudeReplayWorkflowsInput, "workflows" | "parentEntries">,
+): Array<{ workflow: ClaudeWorkflowRun; id: string }> {
+  const toolCallIdByRunId = readWorkflowLinks(input.parentEntries);
+  return input.workflows.flatMap((workflow) => {
+    const id = toolCallIdByRunId.get(workflow.runId);
+    return id ? [{ workflow, id }] : [];
+  });
+}
+
 export function* observeReplayWorkflowsSteps(
   input: ClaudeReplayWorkflowsInput,
 ): ClaudeReplaySteps<SubagentObservation[]> {
-  const toolCallIdByRunId = readWorkflowLinks(input.parentEntries);
   const observations: SubagentObservation[] = [];
 
-  for (const workflow of input.workflows) {
-    const id = toolCallIdByRunId.get(workflow.runId);
-    if (!id) continue;
+  for (const { workflow, id } of linkReplayWorkflows(input)) {
     const description = readString(workflow.summary) ?? readString(workflow.workflowName);
     const startedAt = normalizeEpochTimestamp(workflow.startTime);
     const finishedAt = normalizeIsoTimestamp(workflow.timestamp);

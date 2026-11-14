@@ -404,6 +404,264 @@ describe("Codex closed-thread history", () => {
   });
 });
 
+describe("Codex closed-thread history handed over timeline first", () => {
+  interface StagedRead {
+    timeline: AgentStreamEvent[];
+    rest: AgentStreamEvent[];
+    readsAfterTimeline: string[];
+    threadReads: string[];
+    subAgentRoutes: Array<[string, string]>;
+    rewindPoints: RewindPoint[];
+  }
+
+  async function readStaged(
+    threadId: string,
+    home: string,
+    server = threadReadServer(),
+  ): Promise<StagedRead> {
+    const session = historySession(threadId, home, server);
+    try {
+      await session.connect();
+      const stages = session.streamHistoryTimelineFirst();
+      const timeline: AgentStreamEvent[] = [];
+      for await (const event of stages.timeline) timeline.push(event);
+      const readsAfterTimeline = [...server.threadReads];
+      const rest: AgentStreamEvent[] = [];
+      for await (const event of stages.rest) rest.push(event);
+      const internals = asInternals<SessionInternals>(session);
+      return {
+        timeline,
+        rest,
+        readsAfterTimeline,
+        threadReads: server.threadReads,
+        subAgentRoutes: Array.from(internals.subAgentCallIdByChildThreadId.entries()),
+        rewindPoints: timeline.flatMap((event): RewindPoint[] => {
+          if (event.type !== "timeline" || event.item.type !== "user_message") return [];
+          const messageId = event.item.messageId;
+          if (!messageId) return [];
+          return [{ messageId, point: internals.codexUserMessageTurns().resolve(messageId) }];
+        }),
+      };
+    } finally {
+      await session.close();
+    }
+  }
+
+  /** `server`, also recording for each app-server it starts whether that process has exited. */
+  function recordingExits(server: ThreadReadServer): ThreadReadServer & { exits: boolean[] } {
+    const exits: boolean[] = [];
+    return {
+      ...server,
+      exits,
+      spawn: async () => {
+        const child = await server.spawn();
+        const index = exits.push(false) - 1;
+        child.once("exit", () => {
+          exits[index] = true;
+        });
+        return child;
+      },
+    };
+  }
+
+  /** Reads all `session` hands over, as AgentManager reads it with or without its timeline first. */
+  async function handOver(
+    session: CodexAppServerAgentSession,
+    timelineFirst: boolean,
+  ): Promise<number> {
+    let events = 0;
+    if (!timelineFirst) {
+      for await (const _event of session.streamHistory()) events += 1;
+      return events;
+    }
+    const stages = session.streamHistoryTimelineFirst();
+    for await (const _event of stages.timeline) events += 1;
+    for await (const _event of stages.rest) events += 1;
+    return events;
+  }
+
+  test.each(FIXTURE_THREADS)(
+    "hands over the %s thread's events as a full read does, its timeline first",
+    async (name) => {
+      if (name === "compressed" && !fixture.compressed) return;
+      const threadId = fixture.threads[name];
+
+      const full = await readHistory(threadId, codexHome);
+      const staged = await readStaged(threadId, codexHome);
+
+      expect(staged.timeline.length).toBeGreaterThan(0);
+      expect(staged.timeline).toEqual(full.events.filter((event) => event.type === "timeline"));
+      expect(staged.rest).toEqual(full.events.filter((event) => event.type !== "timeline"));
+      expect(staged.subAgentRoutes).toEqual(full.subAgentRoutes);
+      expect(staged.rewindPoints).toEqual(full.rewindPoints);
+    },
+  );
+
+  test("reads the sub-agents' threads only once the rest is read", async () => {
+    const threads = ROLLOUT_FIXTURE_THREADS;
+    const server = threadReadServer();
+
+    const staged = await readStaged(threads.root, emptyCodexHome, server);
+
+    expect(staged.readsAfterTimeline).toEqual([threads.root]);
+    expect(staged.threadReads).toEqual([threads.root, threads.child, threads.grandchild]);
+    expect(staged.rest.length).toBeGreaterThan(0);
+    expect(server.appServers()).toBe(1);
+  });
+
+  test("closing before the rest is read stops the app-server the timeline started", async () => {
+    const server = recordingExits(threadReadServer());
+    const session = historySession(ROLLOUT_FIXTURE_THREADS.root, emptyCodexHome, server);
+    await session.connect();
+    const stages = session.streamHistoryTimelineFirst();
+    for await (const _event of stages.timeline) {
+      // The timeline needs only the thread's own read.
+    }
+    // Held for the sub-agents the rest would read.
+    expect(server.exits).toEqual([false]);
+
+    await session.close();
+
+    expect(server.exits).toEqual([true]);
+    expect(server.threadReads).toEqual([ROLLOUT_FIXTURE_THREADS.root]);
+    expect(server.appServers()).toBe(1);
+  });
+
+  // Once the deferred read is done close finds nothing left to stop, so the read stops it itself.
+  test.each([
+    ["its timeline first", true],
+    ["in one stream", false],
+  ] as const)(
+    "stops the app-server it read a thread and its sub-agents through once it hands them over %s",
+    async (_handedOver, timelineFirst) => {
+      const threads = ROLLOUT_FIXTURE_THREADS;
+      const server = recordingExits(threadReadServer());
+      const session = historySession(threads.root, emptyCodexHome, server);
+      try {
+        await session.connect();
+        // Held for the sub-agents, whose threads are read with the rest.
+        expect(server.exits).toEqual([false]);
+
+        expect(await handOver(session, timelineFirst)).toBeGreaterThan(0);
+
+        expect(server.exits).toEqual([true]);
+        expect(server.threadReads).toEqual([threads.root, threads.child, threads.grandchild]);
+        expect(server.appServers()).toBe(1);
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test("stops the app-server it read a thread without sub-agents through before handing it over", async () => {
+    const threads = ROLLOUT_FIXTURE_THREADS;
+    const server = recordingExits(threadReadServer());
+    const session = historySession(threads.grandchild, emptyCodexHome, server);
+    try {
+      await session.connect();
+
+      // No sub-agent is left to read through it.
+      expect(server.exits).toEqual([true]);
+      expect(server.threadReads).toEqual([threads.grandchild]);
+      expect(await handOver(session, true)).toBeGreaterThan(0);
+      expect(server.appServers()).toBe(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("stops the app-server the rest started for a sub-agent whose rollout is gone", async () => {
+    const threads = ROLLOUT_FIXTURE_THREADS;
+    rmSync(fixtureRolloutPath(codexHome, threads.child));
+    const server = recordingExits(threadReadServer());
+    const session = historySession(threads.root, codexHome, server);
+    try {
+      await session.connect();
+      // The root's own rollout gives its timeline.
+      expect(server.exits).toEqual([]);
+
+      expect(await handOver(session, true)).toBeGreaterThan(0);
+
+      expect(server.exits).toEqual([true]);
+      expect(server.threadReads).toEqual([threads.child]);
+      expect(server.appServers()).toBe(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("closing while the rest starts an app-server for a sub-agent stops it once it is up", async () => {
+    const threads = ROLLOUT_FIXTURE_THREADS;
+    // The root's own rollout gives its timeline; both sub-agents are read through app-server.
+    rmSync(fixtureRolloutPath(codexHome, threads.child));
+    rmSync(fixtureRolloutPath(codexHome, threads.grandchild));
+    const server = recordingExits(threadReadServer());
+    let asked!: () => void;
+    const starting = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    let letStart!: () => void;
+    const startable = new Promise<void>((resolve) => {
+      letStart = resolve;
+    });
+    const session = historySession(threads.root, codexHome, {
+      ...server,
+      spawn: async () => {
+        asked();
+        await startable;
+        return server.spawn();
+      },
+    });
+    await session.connect();
+    const stages = session.streamHistoryTimelineFirst();
+    for await (const _event of stages.timeline) {
+      // The root's own rollout gives its timeline.
+    }
+    const rest = (async () => {
+      for await (const _event of stages.rest) {
+        // Nothing is handed over before every sub-agent is read.
+      }
+    })();
+    await starting;
+    // Closed after the child's read chose to start an app-server, before that one is up: close
+    // has nothing to stop yet, and the grandchild's read then gives up.
+    await session.close();
+    letStart();
+
+    await expect(rest).rejects.toThrow("Codex app-server session is closed");
+    expect(server.threadReads).toEqual([threads.child]);
+    expect(server.exits).toEqual([true]);
+  });
+
+  test("a sub-agent whose rollout is gone starts no app-server once the session closes", async () => {
+    const threads = ROLLOUT_FIXTURE_THREADS;
+    rmSync(fixtureRolloutPath(codexHome, threads.child));
+    // Left open, the rest reads that sub-agent through an app-server.
+    const openServer = threadReadServer();
+    const open = await readStaged(threads.root, codexHome, openServer);
+    expect(open.readsAfterTimeline).toEqual([]);
+    expect(openServer.threadReads).toEqual([threads.child]);
+
+    const server = threadReadServer();
+    const session = historySession(threads.root, codexHome, server);
+    await session.connect();
+    const stages = session.streamHistoryTimelineFirst();
+    for await (const _event of stages.timeline) {
+      // The root's own rollout gives its timeline.
+    }
+    const rest = (async () => {
+      for await (const _event of stages.rest) {
+        // The child is looked for before anything is handed over.
+      }
+    })();
+    // Closed while the rest is looking for the child's rollout.
+    await session.close();
+
+    await expect(rest).rejects.toThrow("Codex app-server session is closed");
+    expect(server.appServers()).toBe(0);
+  });
+});
+
 describe("Codex closed-thread history pacing", () => {
   const threadId = "01a30000-0000-7000-8000-0000000000aa";
 

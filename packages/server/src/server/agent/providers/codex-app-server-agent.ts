@@ -27,6 +27,7 @@ import {
   type SteerResult,
   type AgentSlashCommand,
   type AgentStreamEvent,
+  type AgentHistoryStages,
   type AgentTimelineItem,
   type ToolCallTimelineItem,
   type AgentUsage,
@@ -604,6 +605,14 @@ interface CodexSubAgentHistoryLoad {
   registrations: Array<Omit<CodexSubAgentRegistration, "rollout">>;
   /** False when a sub-agent thread could not be read, so routes below it may be missing. */
   complete: boolean;
+}
+
+/** A root thread's history read, whose sub-agent threads may still be unread. */
+interface CodexRootHistoryRead {
+  threadId: string;
+  subAgentRoutes: readonly PersistedSubAgentRoute[];
+  /** What the history index keeps of the root thread once its sub-agent threads are read. */
+  index: Omit<CodexHistoryIndex, "subAgentRegistrations">;
 }
 
 function mergeCodexConfiguredDefaults(
@@ -3827,6 +3836,12 @@ export class CodexAppServerAgentSession implements AgentSession {
   private historyReplayDropped = false;
   private loadingPersistedHistory = false;
   private persistedProviderSubagentEvents: AgentStreamEvent[] = [];
+  /** A closed thread's sub-agent histories, read once its own timeline is handed over. */
+  private deferredSubAgentHistory: {
+    load: Promise<void> | null;
+    run: () => Promise<void>;
+    release: () => Promise<void>;
+  } | null = null;
   private pendingPermissions = new Map<string, AgentPermissionRequest>();
   private mcpElicitationPermissionIds = new Map<number, string>();
   private pendingPermissionHandlers = new Map<string, CodexPendingPermissionHandler>();
@@ -4611,27 +4626,76 @@ export class CodexAppServerAgentSession implements AgentSession {
         if (error instanceof CodexHistoryLoadAbandonedError) throw error;
         this.logRolloutFallback(threadIdToRead, error);
       }
+      // A sub-agent read after the session closed must not start an app-server nobody disposes.
+      if (this.closed) throw new CodexHistoryLoadAbandonedError();
       fallback.client ??= await this.openHistoryClient();
       reads.appServer += 1;
       return readCodexThread(fallback.client, threadIdToRead);
     };
+    const release = async (): Promise<void> => {
+      const client = fallback.client;
+      fallback.client = null;
+      await client?.dispose();
+    };
+    let root: CodexRootHistoryRead | null;
     try {
-      await this.loadThreadHistory(readThread, slicer, rolloutStamps);
+      root = await this.loadThreadHistory(readThread, slicer, {
+        rolloutStamps,
+        deferSubAgents: true,
+      });
     } catch (error) {
+      await release();
       if (error instanceof CodexHistoryLoadAbandonedError) throw this.createClosedError();
       throw error;
-    } finally {
-      await fallback.client?.dispose();
     }
-    this.logger.info(
-      {
-        threadId,
-        durationMs: Math.round(performance.now() - startedAt),
-        ...reads,
-        timelineItems: this.persistedHistory.length,
-      },
-      "Loaded Codex history",
-    );
+    const timelineMs = Math.round(performance.now() - startedAt);
+    const timelineItems = this.persistedHistory.length;
+    const finish = async (): Promise<void> => {
+      try {
+        if (root) await this.loadSubAgentHistories(root, readThread, slicer, rolloutStamps);
+      } catch (error) {
+        if (error instanceof CodexHistoryLoadAbandonedError) throw this.createClosedError();
+        throw error;
+      } finally {
+        await release();
+      }
+      this.logger.info(
+        {
+          threadId,
+          durationMs: Math.round(performance.now() - startedAt),
+          timelineMs,
+          ...reads,
+          timelineItems,
+        },
+        "Loaded Codex history",
+      );
+    };
+    if (!root || root.subAgentRoutes.length === 0) {
+      await finish();
+      return;
+    }
+    this.deferredSubAgentHistory = { load: null, run: finish, release };
+  }
+
+  /** The caller was expected to hold the timeline; reads the replay it asks for after all. */
+  private async reloadDroppedHistoryReplay(): Promise<void> {
+    if (!this.historyReplayDropped || this.closed) return;
+    if (this.connectionState !== "connected" || !this.client || this.client.isClosed) {
+      await this.connect();
+    }
+    if (this.historyReplayDropped) await this.loadPersistedHistory(this.client);
+  }
+
+  /** Reads the sub-agent histories a closed thread's own timeline was handed over without. */
+  private async loadDeferredSubAgentHistory(): Promise<void> {
+    const deferred = this.deferredSubAgentHistory;
+    if (!deferred) return;
+    deferred.load ??= deferred.run();
+    try {
+      await deferred.load;
+    } finally {
+      if (this.deferredSubAgentHistory === deferred) this.deferredSubAgentHistory = null;
+    }
   }
 
   private logRolloutFallback(threadId: string, error: unknown): void {
@@ -4673,13 +4737,20 @@ export class CodexAppServerAgentSession implements AgentSession {
   /**
    * `rolloutStamps` holds the rollout each thread was read from, when it was read from one; the
    * index this read leaves can vouch only for sub-agent threads it has a rollout for.
+   *
+   * With `deferSubAgents` the sub-agents' own histories are left unread, and so is the index,
+   * whose routes would miss theirs: the thread's timeline does not depend on them, and in a long
+   * thread they are most of the bytes. {@link loadSubAgentHistories} reads them and leaves it.
    */
   private async loadThreadHistory(
     readThread: CodexThreadReadRequest,
     slicer: CodexHistorySlicer,
-    rolloutStamps?: ReadonlyMap<string, CodexRolloutStamp>,
-  ): Promise<void> {
-    if (!this.currentThreadId) return;
+    options?: {
+      rolloutStamps?: ReadonlyMap<string, CodexRolloutStamp>;
+      deferSubAgents?: boolean;
+    },
+  ): Promise<CodexRootHistoryRead | null> {
+    if (!this.currentThreadId) return null;
     const threadId = this.currentThreadId;
 
     const history = await loadCodexThreadHistoryTimeline({
@@ -4694,13 +4765,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.subAgentCallIdByChildThreadId.clear();
     this.pendingSubAgentNotificationsByThreadId.clear();
     this.persistedProviderSubagentEvents = [];
-    this.loadingPersistedHistory = true;
-    let subAgents: CodexSubAgentHistoryLoad;
-    try {
-      subAgents = await this.loadPersistedSubAgentHistories(readThread, subAgentRoutes, slicer);
-    } finally {
-      this.loadingPersistedHistory = false;
-    }
+    const subAgents = options?.deferSubAgents
+      ? null
+      : await this.replayPersistedSubAgentHistories(readThread, subAgentRoutes, slicer);
     for (const entry of timeline) {
       if (slicer.due) await slicer.pause();
       if (entry.item.type === "tool_call" && entry.item.name === "request_user_input_async") {
@@ -4723,23 +4790,76 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.persistedHistory = timeline;
     this.historyPending = timeline.length > 0;
     this.historyReplayDropped = false;
-    if (subAgents.complete) {
-      this.deps.historyIndexes?.set(this.historyIndexKey(threadId), {
+    const root: CodexRootHistoryRead = {
+      threadId,
+      subAgentRoutes,
+      index: {
         rootShape: history.shape,
         firstTurnId: history.firstTurnId,
         latestTurnId: history.latestTurnId,
         userMessageTurns,
-        subAgentRegistrations: subAgents.registrations.map(
-          ({ childThreadId, toolCall, parentCallId, parentSubagentId }) => ({
-            childThreadId,
-            toolCall,
-            parentCallId,
-            parentSubagentId,
-            rollout: rolloutStamps?.get(childThreadId) ?? null,
-          }),
-        ),
-      });
+      },
+    };
+    if (subAgents) this.rememberHistoryIndex(root, subAgents, options?.rolloutStamps);
+    return root;
+  }
+
+  /**
+   * Reads the sub-agent threads a `deferSubAgents` read of `root` left unread, then leaves the
+   * index that read would have left. A read that fails or is abandoned leaves none.
+   */
+  private async loadSubAgentHistories(
+    root: CodexRootHistoryRead,
+    readThread: CodexThreadReadRequest,
+    slicer: CodexHistorySlicer,
+    rolloutStamps: ReadonlyMap<string, CodexRolloutStamp>,
+  ): Promise<void> {
+    const subAgents = await this.replayPersistedSubAgentHistories(
+      readThread,
+      root.subAgentRoutes,
+      slicer,
+    );
+    // Closing abandons the read; its last reads may simply have needed no pause to notice.
+    if (this.closed) return;
+    this.rememberHistoryIndex(root, subAgents, rolloutStamps);
+  }
+
+  /** Replays sub-agent histories into the events `streamHistory` hands over. */
+  private async replayPersistedSubAgentHistories(
+    readThread: CodexThreadReadRequest,
+    routes: readonly PersistedSubAgentRoute[],
+    slicer: CodexHistorySlicer,
+  ): Promise<CodexSubAgentHistoryLoad> {
+    this.loadingPersistedHistory = true;
+    try {
+      return await this.loadPersistedSubAgentHistories(readThread, routes, slicer);
+    } finally {
+      this.loadingPersistedHistory = false;
     }
+  }
+
+  /**
+   * Leaves the index a later resume of the same thread may take instead of reading it again,
+   * once every sub-agent thread below the root was read.
+   */
+  private rememberHistoryIndex(
+    root: CodexRootHistoryRead,
+    subAgents: CodexSubAgentHistoryLoad,
+    rolloutStamps: ReadonlyMap<string, CodexRolloutStamp> | undefined,
+  ): void {
+    if (!subAgents.complete) return;
+    this.deps.historyIndexes?.set(this.historyIndexKey(root.threadId), {
+      ...root.index,
+      subAgentRegistrations: subAgents.registrations.map(
+        ({ childThreadId, toolCall, parentCallId, parentSubagentId }) => ({
+          childThreadId,
+          toolCall,
+          parentCallId,
+          parentSubagentId,
+          rollout: rolloutStamps?.get(childThreadId) ?? null,
+        }),
+      ),
+    });
   }
 
   private async loadPersistedSubAgentHistories(
@@ -5348,13 +5468,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
-    if (this.historyReplayDropped && !this.closed) {
-      // The caller was expected to hold the timeline; read the replay it asks for after all.
-      if (this.connectionState !== "connected" || !this.client || this.client.isClosed) {
-        await this.connect();
-      }
-      if (this.historyReplayDropped) await this.loadPersistedHistory(this.client);
-    }
+    await this.reloadDroppedHistoryReplay();
+    await this.loadDeferredSubAgentHistory();
     if (
       (!this.historyPending || this.persistedHistory.length === 0) &&
       this.persistedProviderSubagentEvents.length === 0
@@ -5381,6 +5496,43 @@ export class CodexAppServerAgentSession implements AgentSession {
         item: entry.item,
         timestamp: entry.timestamp,
       };
+    }
+  }
+
+  /**
+   * The thread's own timeline is complete before its sub-agents' rollouts are read, so it is
+   * handed over first; those rollouts are read when `rest` is.
+   */
+  streamHistoryTimelineFirst(): AgentHistoryStages {
+    return { timeline: this.streamHistoryTimeline(), rest: this.streamHistoryAfterTimeline() };
+  }
+
+  private async *streamHistoryTimeline(): AsyncGenerator<AgentStreamEvent> {
+    await this.reloadDroppedHistoryReplay();
+    if (!this.historyPending) return;
+    const history = this.persistedHistory;
+    this.persistedHistory = [];
+    const slicer = new CodexHistorySlicer();
+    for (const entry of history) {
+      if (slicer.due) await slicer.pause();
+      yield {
+        type: "timeline",
+        provider: CODEX_PROVIDER,
+        item: entry.item,
+        timestamp: entry.timestamp,
+      };
+    }
+  }
+
+  private async *streamHistoryAfterTimeline(): AsyncGenerator<AgentStreamEvent> {
+    await this.loadDeferredSubAgentHistory();
+    const providerSubagents = this.persistedProviderSubagentEvents;
+    this.persistedProviderSubagentEvents = [];
+    this.historyPending = false;
+    const slicer = new CodexHistorySlicer();
+    for (const event of providerSubagents) {
+      if (slicer.due) await slicer.pause();
+      yield event;
     }
   }
 
@@ -5939,6 +6091,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.activeClientMessageId = null;
     this.pendingForegroundTurnIdentification?.resolve(null);
     this.pendingForegroundTurnIdentification = null;
+    const deferredSubAgentHistory = this.deferredSubAgentHistory;
+    this.deferredSubAgentHistory = null;
+    await deferredSubAgentHistory?.release();
     await this.disposeClient();
     this.currentThreadId = null;
   }

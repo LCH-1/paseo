@@ -253,6 +253,21 @@ function paginatedResumeAnswer(threadId: string, turns: unknown[]): unknown {
 
 const LATER_CODEX = "codex_cli_rs/0.168.0 (Windows 10.0.26300; x86_64) paseo";
 
+/** Sends to `session`, whose turn's sub-agents speak before the root does; returns what it emitted. */
+async function runLiveTurn(session: AgentSession, server: FakeCodexAppServer): Promise<string[]> {
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+  const run = session.run("keep going");
+  await server.waitForTurnStart();
+  server.startsTurn({ threadId: ROOT, turnId: "turn-live" });
+  server.says({ threadId: GRANDCHILD, itemId: "grandchild-live", text: "still working" });
+  server.says({ threadId: CHILD, itemId: "child-live", text: "child done" });
+  server.says({ threadId: ROOT, itemId: "root-live", text: "all done" });
+  server.completeTurn({ threadId: ROOT });
+  await run;
+  return events.map(describeEvent);
+}
+
 describe("resuming a Codex chat that was opened", () => {
   test("does not read the thread or its sub-agent threads again", async () => {
     const server = resumeServer();
@@ -528,19 +543,6 @@ describe("resuming a Codex chat that was opened", () => {
   });
 
   test("routes live sub-agent events in the same order as after a full reread", async () => {
-    const runLiveTurn = async (session: AgentSession, server: FakeCodexAppServer) => {
-      const events: AgentStreamEvent[] = [];
-      session.subscribe((event) => events.push(event));
-      const run = session.run("keep going");
-      await server.waitForTurnStart();
-      server.startsTurn({ threadId: ROOT, turnId: "turn-live" });
-      server.says({ threadId: GRANDCHILD, itemId: "grandchild-live", text: "still working" });
-      server.says({ threadId: CHILD, itemId: "child-live", text: "child done" });
-      server.says({ threadId: ROOT, itemId: "root-live", text: "all done" });
-      server.completeTurn({ threadId: ROOT });
-      await run;
-      return events.map(describeEvent);
-    };
     const reread = resumeServer({ resumeTurns: () => undefined });
     const rereadSession = await resumeChat(fixtureProvider(reread));
     const server = resumeServer();
@@ -593,6 +595,285 @@ describe("resuming a Codex chat that was opened", () => {
           totalMs: expect.any(Number),
         }),
       ]);
+    } finally {
+      await session.close();
+    }
+  });
+});
+
+/**
+ * Opening a closed chat can hand its timeline over before its sub-agent threads are read; those
+ * are read with the rest. Until that read has ended with every sub-agent thread read, the chat
+ * leaves no index, since the routes of a thread still unread would be missing from it.
+ */
+describe("resuming a Codex chat opened timeline first", () => {
+  /** Opens the closed chat the way AgentManager does when it answers with the timeline first. */
+  async function openTimelineFirst(provider: CodexAppServerAgentClient) {
+    const reader = await provider.resumeSession(handle, undefined, launch(), {
+      purpose: "history",
+    });
+    const stages = reader.streamHistoryTimelineFirst!();
+    const timeline: AgentStreamEvent[] = [];
+    for await (const event of stages.timeline) timeline.push(event);
+    return {
+      reader,
+      timeline,
+      readRest: async (): Promise<AgentStreamEvent[]> => {
+        const rest: AgentStreamEvent[] = [];
+        for await (const event of stages.rest) rest.push(event);
+        return rest;
+      },
+    };
+  }
+
+  /** What a send emits from a chat whose resume read every thread again. */
+  async function rereadLiveTurn(): Promise<string[]> {
+    const reread = resumeServer({ resumeTurns: () => undefined });
+    const session = await resumeChat(fixtureProvider(reread));
+    try {
+      return await runLiveTurn(session, reread.servers.at(-1)!);
+    } finally {
+      await session.close();
+    }
+  }
+
+  test("a resume before the sub-agent threads are read reads them and sends as after a full reread", async () => {
+    const expected = await fullRereadState();
+    const expectedTurn = await rereadLiveTurn();
+    const { logger, lines } = infoLog();
+    const server = resumeServer();
+    const provider = fixtureProvider(server, logger);
+    const opened = await openTimelineFirst(provider);
+    try {
+      expect(opened.timeline.length).toBeGreaterThan(0);
+
+      const session = await resumeChat(provider, { timelineHeld: true });
+      try {
+        expect(connectLine(lines)).toMatchObject({
+          history: "read",
+          indexMiss: "absent",
+          rootFromResume: true,
+        });
+        expect(server.threadReads).toEqual([CHILD, GRANDCHILD]);
+        expect(resumeState(session)).toEqual(expected);
+        expect(await runLiveTurn(session, server.servers.at(-1)!)).toEqual(expectedTurn);
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await opened.reader.close();
+    }
+  });
+
+  test("the rest still hands over every sub-agent event after a resume went ahead of it", async () => {
+    const full = await openChat(fixtureProvider(resumeServer()));
+    const server = resumeServer();
+    const provider = fixtureProvider(server);
+    const opened = await openTimelineFirst(provider);
+    const session = await resumeChat(provider, { timelineHeld: true });
+    try {
+      const rest = await opened.readRest();
+
+      expect(opened.timeline).toEqual(full.filter((event) => event.type === "timeline"));
+      expect(rest).toEqual(full.filter((event) => event.type !== "timeline"));
+    } finally {
+      await Promise.all([session.close(), opened.reader.close()]);
+    }
+  });
+
+  test("a resume once the rest has read the sub-agent threads takes the index and sends as after a full reread", async () => {
+    const expected = await fullRereadState();
+    const expectedTurn = await rereadLiveTurn();
+    const { logger, lines } = infoLog();
+    const server = resumeServer();
+    const provider = fixtureProvider(server, logger);
+    const opened = await openTimelineFirst(provider);
+    expect((await opened.readRest()).length).toBeGreaterThan(0);
+    await opened.reader.close();
+
+    const session = await resumeChat(provider, { timelineHeld: true });
+    try {
+      expect(connectLine(lines)).toMatchObject({ history: "index", threadReads: 0 });
+      expect(server.threadReads).toEqual([]);
+      expect(resumeState(session)).toEqual(expected);
+      expect(await runLiveTurn(session, server.servers.at(-1)!)).toEqual(expectedTurn);
+      expect(server.threadReads).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("a resume after a resume that went ahead of the rest takes the index the rest left", async () => {
+    const expected = await fullRereadState();
+    const server = resumeServer();
+    const provider = fixtureProvider(server);
+    const opened = await openTimelineFirst(provider);
+    const early = await resumeChat(provider, { timelineHeld: true });
+    await opened.readRest();
+    await Promise.all([early.close(), opened.reader.close()]);
+    const readsBefore = server.threadReads.length;
+
+    const session = await resumeChat(provider, { timelineHeld: true });
+    try {
+      expect(server.threadReads.slice(readsBefore)).toEqual([]);
+      expect(resumeState(session)).toEqual(expected);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("leaves no index when the reader closes before the rest is read", async () => {
+    const { logger, lines } = infoLog();
+    const server = resumeServer();
+    const provider = fixtureProvider(server, logger);
+    const opened = await openTimelineFirst(provider);
+    await opened.reader.close();
+
+    const session = await resumeChat(provider, { timelineHeld: true });
+    try {
+      expect(connectLine(lines)).toMatchObject({ history: "read", indexMiss: "absent" });
+      expect(server.threadReads).toEqual([CHILD, GRANDCHILD]);
+      expect(resumeState(session)).toEqual(await fullRereadState());
+    } finally {
+      await session.close();
+    }
+  });
+
+  // With its rollout the grandchild is read with no pause that would notice the close, so the
+  // rest can still end with every thread read; without it, the rest gives up.
+  test.each([
+    ["the next sub-agent thread has a rollout", true],
+    ["the next sub-agent thread needs an app-server too", false],
+  ] as const)(
+    "leaves no index when the reader closes while the rest reads a sub-agent thread and %s",
+    async (_case, grandchildRollout) => {
+      // Without its rollout the child is read through an app-server, held until the reader closed.
+      rmSync(fixtureRolloutPath(codexHome, CHILD));
+      if (!grandchildRollout) rmSync(fixtureRolloutPath(codexHome, GRANDCHILD));
+      const { logger, lines } = infoLog();
+      const server = resumeServer();
+      let asked!: () => void;
+      const starting = new Promise<void>((resolve) => {
+        asked = resolve;
+      });
+      let letStart!: () => void;
+      const startable = new Promise<void>((resolve) => {
+        letStart = resolve;
+      });
+      let spawns = 0;
+      const provider = fixtureProvider(
+        {
+          ...server,
+          spawn: async () => {
+            spawns += 1;
+            if (spawns === 1) {
+              asked();
+              await startable;
+            }
+            return server.spawn();
+          },
+        },
+        logger,
+      );
+      const opened = await openTimelineFirst(provider);
+      const rest = opened.readRest();
+      await starting;
+      await opened.reader.close();
+      letStart();
+      if (grandchildRollout) await rest.catch(() => undefined);
+      else await expect(rest).rejects.toThrow("Codex app-server session is closed");
+
+      const session = await resumeChat(provider, { timelineHeld: true });
+      try {
+        // An index whose child was read through app-server would miss with subAgentRollout.
+        expect(connectLine(lines)).toMatchObject({ history: "read", indexMiss: "absent" });
+        expect(resumeState(session)).toEqual(await fullRereadState());
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test("leaves no index when the rest could not read a sub-agent thread", async () => {
+    // The rest reads the child through app-server once its rollout is gone, and that read fails.
+    rmSync(fixtureRolloutPath(codexHome, CHILD));
+    let childReadable = false;
+    const { logger, lines } = infoLog();
+    const server = resumeServer({
+      handlers: {
+        "thread/read": async (params) => {
+          const id = threadIdOf(params);
+          if (id === CHILD && !childReadable) throw new Error("child unavailable");
+          return { thread: { id, turns: recordedThreadTurns(id) } };
+        },
+      },
+    });
+    const provider = fixtureProvider(server, logger);
+    const opened = await openTimelineFirst(provider);
+    await opened.readRest();
+    await opened.reader.close();
+    childReadable = true;
+
+    const session = await resumeChat(provider, { timelineHeld: true });
+    try {
+      expect(connectLine(lines)).toMatchObject({ history: "read", indexMiss: "absent" });
+      const reads = server.servers
+        .slice(1)
+        .flatMap((appServer) => appServer.requests())
+        .filter((request) => request.method === "thread/read")
+        .map((request) => threadIdOf(request.params));
+      expect(reads).toEqual([CHILD, GRANDCHILD]);
+      expect(resumeState(session)).toEqual(await fullRereadState());
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("the index the rest left still tells when another client continued a sub-agent thread", async () => {
+    const { logger, lines } = infoLog();
+    const server = resumeServer();
+    const provider = fixtureProvider(server, logger);
+    const opened = await openTimelineFirst(provider);
+    await opened.readRest();
+    await opened.reader.close();
+    // Another client's turn lands in the sub-agent thread's rollout; the root stays as it was.
+    appendFileSync(
+      fixtureRolloutPath(codexHome, CHILD),
+      `${JSON.stringify({
+        timestamp: "2026-10-20T03:10:00.000Z",
+        ordinal: 40,
+        type: "event_msg",
+        payload: { type: "task_started", turn_id: "turn-c2-elsewhere" },
+      })}\n`,
+    );
+
+    const session = await resumeChat(provider, { timelineHeld: true });
+    try {
+      expect(connectLine(lines)).toMatchObject({ history: "read", indexMiss: "subAgentRollout" });
+      expect(server.threadReads).toEqual([CHILD, GRANDCHILD]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("hands over the dropped replay timeline first when the caller asks for it after all", async () => {
+    const full = await openChat(fixtureProvider(resumeServer()));
+    const server = resumeServer();
+    const provider = fixtureProvider(server);
+    await openChat(provider);
+    const session = await resumeChat(provider, { timelineHeld: true });
+    try {
+      expect(asInternals<ResumeInternals>(session).persistedHistory).toEqual([]);
+
+      const stages = session.streamHistoryTimelineFirst!();
+      const timeline: AgentStreamEvent[] = [];
+      for await (const event of stages.timeline) timeline.push(event);
+      const rest: AgentStreamEvent[] = [];
+      for await (const event of stages.rest) rest.push(event);
+
+      expect(server.threadReads).toEqual([ROOT, CHILD, GRANDCHILD]);
+      expect(timeline).toEqual(full.filter((event) => event.type === "timeline"));
+      expect(rest).toEqual(full.filter((event) => event.type !== "timeline"));
     } finally {
       await session.close();
     }
@@ -1041,8 +1322,8 @@ describe("Codex session metadata", () => {
 });
 
 class FixtureCodexClient extends CodexAppServerAgentClient {
-  constructor(server: ResumeServer, home: string) {
-    super(createTestLogger(), { env: { CODEX_HOME: home } });
+  constructor(server: ResumeServer, home: string, logger = createTestLogger()) {
+    super(logger, { env: { CODEX_HOME: home } });
     const internals = asInternals<{
       goalsEnabledPromise: Promise<boolean> | null;
       autoReviewEnabledPromise: Promise<boolean> | null;
@@ -1110,6 +1391,85 @@ test("AgentManager sends to an opened Codex chat without reading its threads aga
       }),
     ]);
   } finally {
+    await manager.closeAgent(record.id).catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("AgentManager answers an opened Codex chat's timeline first and resumes it only once its sub-agent threads are read", async () => {
+  // Without its rollout the rest reads the child through an app-server, held until the resume
+  // is asked for; the root's own rollout gives the timeline.
+  rmSync(fixtureRolloutPath(codexHome, CHILD));
+  const server = resumeServer();
+  let asked!: () => void;
+  const starting = new Promise<void>((resolve) => {
+    asked = resolve;
+  });
+  let letStart!: () => void;
+  const startable = new Promise<void>((resolve) => {
+    letStart = resolve;
+  });
+  let spawns = 0;
+  const held: ResumeServer = {
+    ...server,
+    spawn: async () => {
+      spawns += 1;
+      if (spawns === 1) {
+        asked();
+        await startable;
+      }
+      return server.spawn();
+    },
+  };
+  const { logger, lines } = infoLog();
+  const manager = new AgentManager({
+    clients: { codex: new FixtureCodexClient(held, codexHome, logger) },
+    logger,
+  });
+  const workdir = mkdtempSync(path.join(tmpdir(), "paseo-codex-resume-cwd-"));
+  const metadata = { cwd: workdir, model: "gpt-5.4" };
+  const record: StoredAgentRecord = {
+    id: "00000000-0000-4000-8000-000000000452",
+    provider: "codex",
+    cwd: workdir,
+    createdAt: "2026-11-01T00:00:00.000Z",
+    updatedAt: "2026-11-01T00:00:00.000Z",
+    lastUserMessageAt: "2026-11-01T00:00:00.000Z",
+    lastStatus: "closed",
+    labels: {},
+    persistence: { provider: "codex", sessionId: ROOT, metadata },
+  };
+  try {
+    const opened = await manager.readStoredTimeline(record, { direction: "tail", limit: 1000 });
+    await starting;
+    expect(opened.rows.length).toBeGreaterThan(0);
+    expect(server.threadReads).toEqual([]);
+
+    const resuming = manager.resumeAgentFromPersistence(
+      record.persistence!,
+      { cwd: workdir },
+      record.id,
+    );
+    // Given the time, a resume that did not wait for the rest would start its app-server.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(spawns).toBe(1);
+    letStart();
+    const agent = await resuming;
+    await manager.hydrateTimelineFromProvider(agent.id);
+
+    // The rest read the child through app-server, which leaves its rollout unvouched for.
+    expect(connectLine(lines)).toMatchObject({ history: "read", indexMiss: "subAgentRollout" });
+    expect(server.threadReads).toEqual([CHILD, CHILD, GRANDCHILD]);
+    expect(manager.fetchTimeline(agent.id, { direction: "tail", limit: 1000 }).rows).toEqual(
+      opened.rows,
+    );
+    expect(manager.listProviderSubagents(agent.id).map((subagent) => subagent.id)).toEqual([
+      CHILD,
+      GRANDCHILD,
+    ]);
+    expect(resumeState(agent.session)).toEqual(await fullRereadState());
+  } finally {
+    letStart();
     await manager.closeAgent(record.id).catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });
   }
