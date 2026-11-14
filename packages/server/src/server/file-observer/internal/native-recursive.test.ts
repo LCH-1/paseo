@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
@@ -881,6 +881,11 @@ async function createSplitFixture(options: {
   };
 }
 
+/** How the platform names a watched directory that was deleted or moved away. */
+function vanishedWatchFilename(directory: string): string {
+  return process.platform === "win32" ? `\\\\?\\${directory}` : directory;
+}
+
 test("ignored reports are counted per root and per ignored directory", async () => {
   const fixture = await createSplitFixture({});
   try {
@@ -902,3 +907,328 @@ test("ignored reports are counted per root and per ignored directory", async () 
     await fixture.close();
   }
 });
+
+test("a root whose ignored top-level directory keeps reporting stops being watched recursively", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 3 });
+  try {
+    expect(fixture.fake.live()).toEqual([{ directory: fixture.root, recursive: true }]);
+    const rootWatch = fixture.fake.liveFor(fixture.root);
+    for (let index = 0; index < 3; index += 1) {
+      rootWatch.emit("change", join("node_modules", "pkg", `file-${index}.js`));
+    }
+    await expect.poll(() => fixture.diagnostics().splitWatch).toBe(true);
+    // The root on its own, its kept directory recursively, nothing at all for node_modules.
+    expect(fixture.fake.live()).toEqual([
+      { directory: fixture.root, recursive: false },
+      { directory: fixture.src, recursive: true },
+    ]);
+    expect(fixture.diagnostics().nativeHandleCount).toBe(2);
+
+    // Each watch reports what is below it under its real path.
+    const nested = join(fixture.src, "deep", "b.txt");
+    await writeFile(nested, "b");
+    fixture.fake.liveFor(fixture.src).emit("rename", join("deep", "b.txt"));
+    const top = join(fixture.root, "top-2.txt");
+    await writeFile(top, "t");
+    fixture.fake.liveFor(fixture.root).emit("rename", "top-2.txt");
+    await expect.poll(() => fixture.has("create", nested) && fixture.has("create", top)).toBe(true);
+    expect(fixture.errors).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("a split never happens on its own outside Windows", async () => {
+  const fixture = await createSplitFixture({ platform: "darwin" });
+  try {
+    const rootWatch = fixture.fake.liveFor(fixture.root);
+    for (let index = 0; index < 2_000; index += 1) {
+      rootWatch.emit("change", join("node_modules", "pkg", `file-${index}.js`));
+    }
+    await new Promise((done) => setImmediate(done));
+    expect(fixture.diagnostics().splitWatch).toBe(false);
+    expect(fixture.fake.live()).toEqual([{ directory: fixture.root, recursive: true }]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("a kept directory deleted under its watch closes that watch at once and is reported", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
+  try {
+    const srcWatch = fixture.fake.liveFor(fixture.src);
+    const file = join(fixture.src, "deep", "a.txt");
+    await rm(fixture.src, { recursive: true, force: true });
+    const before = fixture.metrics.nativeEventCount;
+    // Windows names the deleted directory itself, again and again until the handle closes.
+    for (let index = 0; index < 1_000; index += 1) {
+      srcWatch.deliverLate("rename", vanishedWatchFilename(fixture.src));
+    }
+    expect(srcWatch.closed).toBe(true);
+    expect(fixture.metrics.nativeEventCount - before).toBe(1);
+    fixture.fake.liveFor(fixture.root).emit("rename", "src");
+    await expect.poll(() => fixture.has("delete", file), { timeout: 10_000 }).toBe(true);
+    await fixture.settled();
+    expect(fixture.fake.live()).toEqual([{ directory: fixture.root, recursive: false }]);
+    expect(fixture.errors).toEqual([]);
+
+    // Recreated: watched again, and what was written before the watch opened is found.
+    const recreated = join(fixture.src, "again.txt");
+    await mkdir(fixture.src);
+    await writeFile(recreated, "again");
+    fixture.fake.liveFor(fixture.root).emit("rename", "src");
+    await expect.poll(() => fixture.has("create", recreated), { timeout: 10_000 }).toBe(true);
+    expect(fixture.fake.live()).toEqual([
+      { directory: fixture.root, recursive: false },
+      { directory: fixture.src, recursive: true },
+    ]);
+  } finally {
+    await fixture.close();
+  }
+}, 20_000);
+
+test("a renamed kept directory is watched under its new name and its entries move with it", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
+  try {
+    const lib = join(fixture.root, "lib");
+    const oldWatch = fixture.fake.liveFor(fixture.src);
+    await rename(fixture.src, lib);
+    const rootWatch = fixture.fake.liveFor(fixture.root);
+    rootWatch.emit("rename", "src");
+    rootWatch.emit("rename", "lib");
+    await expect
+      .poll(() => fixture.has("create", join(lib, "deep", "a.txt")), { timeout: 10_000 })
+      .toBe(true);
+    await expect
+      .poll(() => fixture.has("delete", join(fixture.src, "deep", "a.txt")), { timeout: 10_000 })
+      .toBe(true);
+    // The old handle followed the directory; it must not report lib's entries under src.
+    expect(oldWatch.closed).toBe(true);
+    expect(fixture.fake.live()).toEqual([
+      { directory: fixture.root, recursive: false },
+      { directory: lib, recursive: true },
+    ]);
+
+    const later = join(lib, "deep", "later.txt");
+    await writeFile(later, "later");
+    fixture.fake.liveFor(lib).emit("rename", join("deep", "later.txt"));
+    await expect.poll(() => fixture.has("create", later)).toBe(true);
+    expect(fixture.errors).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+}, 20_000);
+
+test("a kept directory replaced under the same name gets a fresh watch and a rescan", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
+  try {
+    const oldWatch = fixture.fake.liveFor(fixture.src);
+    await rm(fixture.src, { recursive: true, force: true });
+    await mkdir(fixture.src);
+    const replaced = join(fixture.src, "replaced.txt");
+    await writeFile(replaced, "replaced");
+    fixture.fake.liveFor(fixture.root).emit("rename", "src");
+    await expect.poll(() => fixture.has("create", replaced), { timeout: 10_000 }).toBe(true);
+    expect(oldWatch.closed).toBe(true);
+    expect(fixture.fake.liveFor(fixture.src)).not.toBe(oldWatch);
+  } finally {
+    await fixture.close();
+  }
+}, 20_000);
+
+test("a new top-level directory is watched and what was written before its watch opened is found", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
+  try {
+    const added = join(fixture.root, "added");
+    const early = join(added, "nested", "early.txt");
+    await mkdir(join(added, "nested"), { recursive: true });
+    await writeFile(early, "early");
+    fixture.fake.liveFor(fixture.root).emit("rename", "added");
+    await expect.poll(() => fixture.has("create", early), { timeout: 10_000 }).toBe(true);
+
+    const late = join(added, "nested", "late.txt");
+    await writeFile(late, "late");
+    fixture.fake.liveFor(added).emit("rename", join("nested", "late.txt"));
+    await expect.poll(() => fixture.has("create", late)).toBe(true);
+  } finally {
+    await fixture.close();
+  }
+}, 20_000);
+
+test("a kept directory's own watch error leaves the root watched, any other error fails it", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
+  try {
+    const srcWatch = fixture.fake.liveFor(fixture.src);
+    srcWatch.emitError(Object.assign(new Error("gone"), { code: "ENOENT" }));
+    expect(srcWatch.closed).toBe(true);
+    // Still there: the sync attaches a fresh watch.
+    await expect.poll(() => fixture.fake.live().length).toBe(2);
+    expect(fixture.errors).toEqual([]);
+
+    fixture.fake.liveFor(fixture.src).emitError(Object.assign(new Error("odd"), { code: "EIO" }));
+    expect(fixture.errors.map((error) => error.message)).toEqual(["odd"]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("a root with more kept directories than the limit stays on one recursive watch", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0, maxSplitWatches: 0 });
+  try {
+    expect(fixture.diagnostics().splitWatch).toBe(false);
+    expect(fixture.fake.live()).toEqual([{ directory: fixture.root, recursive: true }]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("a split that cannot open a kept directory's watch goes back to one recursive watch", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
+  try {
+    const added = join(fixture.root, "added");
+    await mkdir(added);
+    fixture.fake.refused.add(added);
+    fixture.fake.liveFor(fixture.root).emit("rename", "added");
+    await expect.poll(() => fixture.diagnostics().splitWatch).toBe(false);
+    expect(fixture.fake.live()).toEqual([{ directory: fixture.root, recursive: true }]);
+    expect(fixture.errors).toEqual([]);
+
+    // The recursive watch covers what the split would have: the new directory included.
+    const early = join(added, "early.txt");
+    await writeFile(early, "early");
+    fixture.fake.liveFor(fixture.root).emit("rename", join("added", "early.txt"));
+    await expect.poll(() => fixture.has("create", early)).toBe(true);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("an ignore update closes the watch of a directory it now ignores and reopens it after", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
+  try {
+    const subscription = fixture.observation.subscription();
+    await subscription.updateIgnore([fixture.nodeModules, fixture.src]);
+    expect(fixture.fake.live()).toEqual([{ directory: fixture.root, recursive: false }]);
+    await subscription.updateIgnore([fixture.nodeModules]);
+    expect(fixture.fake.live()).toEqual([
+      { directory: fixture.root, recursive: false },
+      { directory: fixture.src, recursive: true },
+    ]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+// The platform's own watcher, where its behaviour (absolute names for a vanished directory, a
+// handle that follows a rename) is what the split has to get right.
+const onWindows = process.platform === "win32";
+
+/**
+ * Applies create/update/delete reports to a picture of which files exist. Directories are left
+ * out: a nested one that goes away is reported through its parent, not on its own.
+ */
+function filesFromEvents(events: FileChange[], initial: string[], directories: string[]): string[] {
+  const files = new Set(initial);
+  for (const event of events) {
+    if (event.type === "delete") files.delete(event.path);
+    else files.add(event.path);
+  }
+  for (const directory of directories) files.delete(directory);
+  return [...files].sort();
+}
+
+/** Every file below `root`, skipping `skip` and anything below it. */
+async function listFiles(root: string, skip: string): Promise<string[]> {
+  const found: string[] = [];
+  const pending = [root];
+  while (pending.length > 0) {
+    const directory = pending.pop();
+    if (directory === undefined) continue;
+    for (const child of await readdir(directory, { withFileTypes: true })) {
+      const path = join(directory, child.name);
+      if (path === skip) continue;
+      if (child.isDirectory()) pending.push(path);
+      else found.push(path);
+    }
+  }
+  return found.sort();
+}
+
+/** The directories editSplitFixture creates, renames or removes. */
+function splitFixtureDirectories(root: string, src: string): string[] {
+  return [
+    src,
+    join(src, "deep"),
+    join(root, "added"),
+    join(root, "added", "nested"),
+    join(root, "moved"),
+    join(root, "moved", "nested"),
+  ];
+}
+
+/** Edits a root in every way the split has to follow: nested, new, renamed and deleted entries. */
+async function editSplitFixture(root: string, src: string): Promise<void> {
+  await writeFile(join(src, "deep", "edited.txt"), "edited");
+  const added = join(root, "added");
+  await mkdir(join(added, "nested"), { recursive: true });
+  await writeFile(join(added, "nested", "early.txt"), "early");
+  await new Promise((done) => setTimeout(done, 200));
+  await writeFile(join(added, "nested", "late.txt"), "late");
+  await rename(added, join(root, "moved"));
+  await writeFile(join(root, "moved", "after-move.txt"), "after");
+  await rm(src, { recursive: true, force: true });
+  await writeFile(join(root, "top-2.txt"), "t");
+}
+
+test.runIf(onWindows)(
+  "on Windows a split root and a recursive one report the same files for the same edits",
+  async () => {
+    const split = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0, real: true });
+    const recursive = await createSplitFixture({ real: true });
+    try {
+      expect(split.diagnostics().splitWatch).toBe(true);
+      expect(recursive.diagnostics().splitWatch).toBe(false);
+      const splitInitial = await listFiles(split.root, split.nodeModules);
+      const recursiveInitial = await listFiles(recursive.root, recursive.nodeModules);
+
+      const splitBefore = split.metrics.nativeEventCount;
+      await Promise.all(
+        Array.from({ length: 300 }, (_unused, index) =>
+          writeFile(join(split.nodeModules, "pkg", `burst-${index}.js`), "x"),
+        ),
+      );
+      await new Promise((done) => setTimeout(done, 300));
+      // At most the root's own report of node_modules itself changing.
+      expect(split.metrics.nativeEventCount - splitBefore).toBeLessThan(10);
+
+      await Promise.all([
+        editSplitFixture(split.root, split.src),
+        editSplitFixture(recursive.root, recursive.src),
+      ]);
+      for (const fixture of [
+        { observed: split, initial: splitInitial },
+        { observed: recursive, initial: recursiveInitial },
+      ]) {
+        await expect
+          .poll(
+            async () =>
+              filesFromEvents(
+                fixture.observed.events,
+                fixture.initial,
+                splitFixtureDirectories(fixture.observed.root, fixture.observed.src),
+              ).join("\n") ===
+              (await listFiles(fixture.observed.root, fixture.observed.nodeModules)).join("\n"),
+            { timeout: 15_000, interval: 250 },
+          )
+          .toBe(true);
+        expect(fixture.observed.errors).toEqual([]);
+      }
+      // The deleted kept directory's watch closed instead of repeating its own name.
+      expect(split.diagnostics().nativeHandleCount).toBe(2);
+    } finally {
+      await split.close();
+      await recursive.close();
+    }
+  },
+  40_000,
+);

@@ -1,6 +1,6 @@
 import { type Dirent, type Stats, watch } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { BackendDiagnostics, ObservationBackend, ObservationHost } from "./contracts.js";
 import type { ObserverPaths } from "./paths.js";
 import { isMissingPathError, toError } from "./paths.js";
@@ -32,6 +32,14 @@ const CHANGE_SIGNATURE_RACY_WINDOW_MS = 3_000;
 // watched working tree and Git directory has its own. The paths that keep reporting (Git metadata,
 // files an agent keeps rereading) stay; an evicted path costs one extra announced change.
 const MAX_CHANGE_SIGNATURES = 1_024;
+// Windows: once ignored directories directly below a root have dropped this many native events,
+// the root stops being watched recursively. ReadDirectoryChangesW reports the whole subtree and
+// the kernel pays for each event (about 0.3 ms and 50 I/O operations, measured) before JavaScript
+// can drop it, so a dependency install under node_modules costs CPU however early it is filtered.
+// Counting first keeps a root whose ignored directories stay quiet on its single handle.
+const SPLIT_WATCH_AFTER_IGNORED_EVENTS = 1_000;
+// Handles a split root may hold. A root with more kept directories goes back to one recursive watch.
+const MAX_SPLIT_WATCHES = 128;
 
 interface DirectoryEntry {
   directories: Set<string>;
@@ -45,15 +53,18 @@ interface Inventory {
 }
 
 type WatchDirectory = (
-  root: string,
+  directory: string,
   listener: (eventType: string, filename: string | null) => void,
+  options?: { recursive: boolean },
 ) => {
   close(): void;
   on(event: "error", listener: (error: Error) => void): unknown;
 };
 
-const watchDirectory: WatchDirectory = (root, listener) =>
-  watch(root, { recursive: true }, listener);
+type DirectoryWatch = ReturnType<WatchDirectory>;
+
+const watchDirectory: WatchDirectory = (directory, listener, options) =>
+  watch(directory, { recursive: options?.recursive ?? true }, listener);
 
 export interface NativeRecursiveOptions {
   /**
@@ -66,6 +77,19 @@ export interface NativeRecursiveOptions {
   platform?: NodeJS.Platform;
   maxChangeSignatures?: number;
   now?: () => number;
+  /**
+   * How many native events ignored directories directly below the root may drop before the root
+   * is watched on its own and each kept directory below it recursively. 0 splits once the initial
+   * inventory is taken; Infinity never splits. Windows only by default: elsewhere it is Infinity.
+   */
+  splitWatchAfterIgnoredEvents?: number;
+  maxSplitWatches?: number;
+}
+
+interface SubWatch {
+  directory: string;
+  handle: DirectoryWatch | null;
+  closed: boolean;
 }
 
 interface ChangeSignature {
@@ -88,7 +112,20 @@ export function createNativeRecursiveBackend(
 }
 
 class NativeRecursiveBackend implements ObservationBackend {
-  private watcher: ReturnType<WatchDirectory> | null = null;
+  private watcher: DirectoryWatch | null = null;
+  // The recursive root watch, kept open while a split attaches its own watches so that no change
+  // goes unwatched in between.
+  private retiringWatcher: DirectoryWatch | null = null;
+  private splitWatch = false;
+  private splitRequested = false;
+  private splitDisabled = false;
+  private rootLevelIgnoredEventCount = 0;
+  // Keyed by ObserverPaths.key: one recursive watch per kept directory directly below the root.
+  private readonly subWatches = new Map<string, SubWatch>();
+  // Kept directories the root reported renamed: their handle may follow a directory moved away.
+  private readonly suspectSubWatches = new Set<string>();
+  private splitSyncTail: Promise<void> = Promise.resolve();
+  private queuedSplitSync: Promise<void> | null = null;
   private files = new Set<string>();
   // Files classified before their parent directory has an entries bucket.
   // walkSubtree can only reach files through that bucket, so these stay
@@ -105,6 +142,8 @@ class NativeRecursiveBackend implements ObservationBackend {
   // paths are harmless: a recreated file has a new identity and change time.
   private readonly changeSignatures = new Map<string, ChangeSignature>();
   private readonly filterUnchangedChanges: boolean;
+  private readonly splitWatchAfterIgnoredEvents: number;
+  private readonly maxSplitWatches: number;
   private readonly maxChangeSignatures: number;
   private readonly now: () => number;
   private readonly localScopes = new Set<string>();
@@ -134,23 +173,30 @@ class NativeRecursiveBackend implements ObservationBackend {
     private readonly observe: WatchDirectory,
     options: NativeRecursiveOptions,
   ) {
-    this.filterUnchangedChanges =
-      options.filterUnchangedChanges ?? (options.platform ?? process.platform) === "win32";
+    const windows = (options.platform ?? process.platform) === "win32";
+    this.filterUnchangedChanges = options.filterUnchangedChanges ?? windows;
+    this.splitWatchAfterIgnoredEvents =
+      options.splitWatchAfterIgnoredEvents ??
+      (windows ? SPLIT_WATCH_AFTER_IGNORED_EVENTS : Number.POSITIVE_INFINITY);
+    this.maxSplitWatches = options.maxSplitWatches ?? MAX_SPLIT_WATCHES;
     this.maxChangeSignatures = options.maxChangeSignatures ?? MAX_CHANGE_SIGNATURES;
     this.now = options.now ?? Date.now;
   }
 
   async start(): Promise<void> {
-    this.watchRoot();
+    this.watcher = this.openRootWatch(true);
     this.fullAuditRequested = true;
     this.auditQueued = true;
     await this.enqueueAudit(false, this.generation);
+    if (this.splitWatchAfterIgnoredEvents <= 0) await this.enterSplitWatch();
   }
 
   async updateIgnore(): Promise<void> {
     this.discardIgnoredClassifications();
     const inFlight = [...this.classifications];
     this.generation += 1;
+    // Watch what the new list keeps before the full audit below reads it.
+    if (this.splitWatch) await this.syncSplitWatches();
     this.cancelAudits();
     this.fullAuditRequested = true;
     this.auditQueued = true;
@@ -161,15 +207,17 @@ class NativeRecursiveBackend implements ObservationBackend {
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.cancelAudits();
-    this.watcher?.close();
-    this.watcher = null;
+    this.closeWatches();
     this.closePromise = this.finishClose();
     return this.closePromise;
   }
 
   getDiagnostics(): BackendDiagnostics {
     return {
-      nativeHandleCount: this.watcher ? 1 : 0,
+      nativeHandleCount:
+        Number(this.watcher !== null) +
+        Number(this.retiringWatcher !== null) +
+        this.subWatches.size,
       nativeTrackedFileCount: this.files.size,
       pendingReconciliationWorkCount:
         this.localScopes.size +
@@ -181,15 +229,25 @@ class NativeRecursiveBackend implements ObservationBackend {
         Number(this.auditTimer !== null || this.auditQueued || this.auditDirty),
       pendingClassificationCount: this.classifications.size + this.classificationQueue.length,
       reconciliationInFlight: this.inFlight,
+      splitWatch: this.splitWatch,
     };
+  }
+
+  private closeWatches(): void {
+    this.watcher?.close();
+    this.watcher = null;
+    this.retiringWatcher?.close();
+    this.retiringWatcher = null;
+    for (const [key, subWatch] of this.subWatches) this.detachSubWatch(key, subWatch);
+    this.suspectSubWatches.clear();
   }
 
   private async finishClose(): Promise<void> {
     await this.reconcileTail;
+    await this.splitSyncTail;
     this.classificationQueue.length = 0;
     await Promise.allSettled(this.classifications);
-    this.watcher?.close();
-    this.watcher = null;
+    this.closeWatches();
     this.files.clear();
     this.orphanFiles.clear();
     this.directories.clear();
@@ -197,73 +255,280 @@ class NativeRecursiveBackend implements ObservationBackend {
     this.changeSignatures.clear();
   }
 
-  private watchRoot(): void {
-    const watcher = this.observe(this.host.root, (eventType, filename) => {
-      if (!this.host.isActive()) return;
-      this.host.metrics.nativeEventCount += 1;
-      if (!filename) {
-        this.host.metrics.nativePathlessEventCount += 1;
-        this.host.queueEvent("update", this.host.root);
-        this.requestAudit(this.host.root);
-        return;
-      }
-      const path = resolve(this.host.root, filename.toString());
-      const ignoredRoot = this.ignoredRootOf(path);
-      if (ignoredRoot !== null) {
-        this.host.metrics.nativeIgnoredEventCount += 1;
-        this.host.noteIgnoredEvent?.(ignoredRoot);
-        return;
-      }
-      const scope = path === this.host.root ? this.host.root : dirname(path);
-      const knownDirectory = this.directories.has(path);
-      if (eventType === "change") {
-        this.host.metrics.nativeChangeEventCount += 1;
-        if (knownDirectory || this.files.has(path)) {
-          if (this.filterUnchangedChanges) this.verifyChange(path, scope, knownDirectory);
-          else this.acceptChange(path, scope, knownDirectory);
-          return;
-        }
-        // A coalesced creation can arrive only as a change. Classify unknown
-        // paths so later deletion scans can find them in the inventory.
-        this.requestChangeAudit(scope);
-        this.host.queueEvent("update", path);
-      } else {
-        this.requestChangeAudit(scope);
-        this.host.metrics.nativeRenameEventCount += 1;
-        if (knownDirectory) this.requestAudit(scope);
-      }
-      this.classify(path, (isDirectory) => {
-        if (!isDirectory) {
-          const entry = this.entries.get(scope);
-          if (entry) {
-            // Remember files as soon as we announce them. A coalesced delete must
-            // still be found by the next audit, even before the first directory scan.
-            this.files.add(path);
-            entry.files.add(path);
-          } else {
-            // No inventory for the parent yet. runClassification already
-            // announced this as a create, so it must stay findable for a
-            // matching delete: track it directly until a scoped audit builds
-            // the bucket and adopts it (see orphanFiles above).
-            this.files.add(path);
-            this.orphanFiles.add(path);
-            this.requestAudit(scope);
-          }
-          return;
-        }
-        if (knownDirectory) this.requestAudit(path, true);
-        else this.requestAudit(scope);
-      });
-    });
+  private openRootWatch(recursive: boolean): DirectoryWatch {
+    const root = this.host.root;
+    let watcher: DirectoryWatch | null = null;
+    watcher = this.observe(
+      root,
+      (eventType, filename) => {
+        // A replaced root watch can still deliver what it read before it closed.
+        if (watcher !== this.watcher && watcher !== this.retiringWatcher) return;
+        this.onNativeEvent(root, eventType, filename);
+      },
+      { recursive },
+    );
     watcher.on("error", (error) => {
       if (this.host.isActive()) this.host.fail(toError(error));
     });
-    this.watcher = watcher;
+    return watcher;
+  }
+
+  private onNativeEvent(base: string, eventType: string, filename: string | null): void {
+    if (!this.host.isActive()) return;
+    this.host.metrics.nativeEventCount += 1;
+    if (!filename) {
+      this.host.metrics.nativePathlessEventCount += 1;
+      this.host.queueEvent("update", base);
+      // Lost events below `base`. A root scan is shallow; the safety audit it arms covers the rest.
+      this.requestAudit(base, base !== this.host.root);
+      return;
+    }
+    const path = resolve(base, filename.toString());
+    const ignoredRoot = this.ignoredRootOf(path);
+    if (ignoredRoot !== null) {
+      this.noteIgnoredEvent(ignoredRoot);
+      return;
+    }
+    if (this.splitWatch && eventType !== "change" && this.isRootEntry(path)) {
+      this.noteRootEntryRenamed(path);
+    }
+    const scope = path === this.host.root ? this.host.root : dirname(path);
+    const knownDirectory = this.directories.has(path);
+    if (eventType === "change") {
+      this.host.metrics.nativeChangeEventCount += 1;
+      if (knownDirectory || this.files.has(path)) {
+        if (this.filterUnchangedChanges) this.verifyChange(path, scope, knownDirectory);
+        else this.acceptChange(path, scope, knownDirectory);
+        return;
+      }
+      // A coalesced creation can arrive only as a change. Classify unknown
+      // paths so later deletion scans can find them in the inventory.
+      this.requestChangeAudit(scope);
+      this.host.queueEvent("update", path);
+    } else {
+      this.requestChangeAudit(scope);
+      this.host.metrics.nativeRenameEventCount += 1;
+      if (knownDirectory) this.requestAudit(scope);
+    }
+    this.classify(path, (isDirectory) => {
+      if (!isDirectory) {
+        const entry = this.entries.get(scope);
+        if (entry) {
+          // Remember files as soon as we announce them. A coalesced delete must
+          // still be found by the next audit, even before the first directory scan.
+          this.files.add(path);
+          entry.files.add(path);
+        } else {
+          // No inventory for the parent yet. runClassification already
+          // announced this as a create, so it must stay findable for a
+          // matching delete: track it directly until a scoped audit builds
+          // the bucket and adopts it (see orphanFiles above).
+          this.files.add(path);
+          this.orphanFiles.add(path);
+          this.requestAudit(scope);
+        }
+        return;
+      }
+      if (knownDirectory) this.requestAudit(path, true);
+      else this.requestAudit(scope);
+    });
   }
 
   private ignoredRootOf(path: string): string | null {
     if (this.host.ignoredRootOf) return this.host.ignoredRootOf(path);
     return this.host.isIgnored(path) ? path : null;
+  }
+
+  private noteIgnoredEvent(ignoredRoot: string): void {
+    this.host.metrics.nativeIgnoredEventCount += 1;
+    this.host.noteIgnoredEvent?.(ignoredRoot);
+    if (this.splitWatch || this.splitRequested || this.splitDisabled) return;
+    if (!this.isRootEntry(ignoredRoot)) return;
+    this.rootLevelIgnoredEventCount += 1;
+    if (this.rootLevelIgnoredEventCount < this.splitWatchAfterIgnoredEvents) return;
+    this.splitRequested = true;
+    // Not from inside the native callback: the events queued behind this one still arrive there.
+    setImmediate(() => {
+      void this.enterSplitWatch().catch((error: unknown) => {
+        if (this.host.isActive()) this.host.fail(toError(error));
+      });
+    });
+  }
+
+  private isRootEntry(path: string): boolean {
+    return this.paths.key(dirname(path)) === this.paths.key(this.host.root);
+  }
+
+  /**
+   * Stops watching the root recursively. The root keeps a watch of its own for its direct entries,
+   * and each directory directly below it that the ignore list keeps gets a recursive watch, so the
+   * ignored ones (node_modules, build output, Git objects) cost the kernel nothing at all.
+   */
+  private async enterSplitWatch(): Promise<void> {
+    if (this.splitWatch || this.splitDisabled || !this.host.isActive()) return;
+    this.splitWatch = true;
+    this.retiringWatcher = this.watcher;
+    this.watcher = this.openRootWatch(false);
+    await this.syncSplitWatches();
+    // Every kept directory has a watch of its own now (or the split was given up, and the
+    // recursive watch took over again).
+    this.retiringWatcher?.close();
+    this.retiringWatcher = null;
+  }
+
+  /**
+   * Back to one recursive watch, for good: it opens before the split ones close, so nothing goes
+   * unwatched. A split that cannot keep up with its directories is never worse than no split.
+   */
+  private leaveSplitWatch(): void {
+    if (!this.splitWatch) return;
+    this.splitDisabled = true;
+    this.splitWatch = false;
+    const split = this.watcher;
+    this.watcher = this.retiringWatcher ?? (this.host.isActive() ? this.openRootWatch(true) : null);
+    this.retiringWatcher = null;
+    split?.close();
+    for (const [key, subWatch] of this.subWatches) this.detachSubWatch(key, subWatch);
+    this.suspectSubWatches.clear();
+  }
+
+  /** Brings the watches of a split root in line with the directories directly below it. */
+  private syncSplitWatches(): Promise<void> {
+    if (this.queuedSplitSync) return this.queuedSplitSync;
+    const run = this.splitSyncTail.then(() => {
+      this.queuedSplitSync = null;
+      return this.runSplitSync();
+    });
+    this.queuedSplitSync = run;
+    this.splitSyncTail = run.catch(() => undefined);
+    return run;
+  }
+
+  private scheduleSplitSync(): void {
+    void this.syncSplitWatches();
+  }
+
+  /** The directories directly below the root that the ignore list keeps, by key; null if unlisted. */
+  private async listKeptDirectories(): Promise<Map<string, string> | null> {
+    const root = this.host.root;
+    let children: Dirent[];
+    try {
+      children = await readdir(root, { withFileTypes: true });
+    } catch (error) {
+      // A vanished root is the audit's to report; anything else, the recursive watch handles.
+      if (!isMissingPathError(error)) this.leaveSplitWatch();
+      return null;
+    }
+    const kept = new Map<string, string>();
+    for (const child of children) {
+      // Junctions and links are entries, not directories, here as in every scan.
+      if (!child.isDirectory()) continue;
+      const path = join(root, child.name);
+      if (!this.host.isIgnored(path)) kept.set(this.paths.key(path), path);
+    }
+    return kept;
+  }
+
+  private async runSplitSync(): Promise<void> {
+    if (!this.splitWatch || !this.host.isActive()) return;
+    const root = this.host.root;
+    const kept = await this.listKeptDirectories();
+    if (!kept || !this.splitWatch || !this.host.isActive()) return;
+    if (kept.size > this.maxSplitWatches) {
+      this.leaveSplitWatch();
+      return;
+    }
+    for (const [key, subWatch] of this.subWatches) {
+      // Removed, renamed away, or ignored now. The root's own events and audit report the entries.
+      if (!kept.has(key)) this.detachSubWatch(key, subWatch);
+    }
+    // While the recursive root watch is still open it covers every directory being attached.
+    const covered = this.retiringWatcher !== null;
+    let attached = false;
+    for (const [key, directory] of kept) {
+      const current = this.subWatches.get(key);
+      const suspect = this.suspectSubWatches.delete(key);
+      if (current && !suspect) continue;
+      let subWatch: SubWatch | null;
+      try {
+        subWatch = this.attachSubWatch(key, directory);
+      } catch {
+        // Out of handles or refused: the recursive watch never needed more than one.
+        this.leaveSplitWatch();
+        return;
+      }
+      if (!subWatch) continue;
+      // The fresh handle is open before the old one closes: until now the old one was the only
+      // watch on this name, even if it may follow a directory moved elsewhere.
+      if (current) this.detachSubWatch(key, current);
+      this.subWatches.set(key, subWatch);
+      if (covered) continue;
+      // Entries written before this watch opened went unreported: scan for them.
+      this.requestAudit(directory, true);
+      attached = true;
+    }
+    this.suspectSubWatches.clear();
+    if (attached) this.requestAudit(root);
+  }
+
+  private attachSubWatch(key: string, directory: string): SubWatch | null {
+    const subWatch: SubWatch = { directory, handle: null, closed: false };
+    try {
+      subWatch.handle = this.observe(
+        directory,
+        (eventType, filename) => this.onSubWatchEvent(key, subWatch, eventType, filename),
+        { recursive: true },
+      );
+    } catch (error) {
+      // Gone again before the watch opened; the next sync sees what is there.
+      if (isMissingPathError(error) || this.paths.isExpectedWatchDisappearance(error)) return null;
+      throw error;
+    }
+    subWatch.handle.on("error", (error) => {
+      if (subWatch.closed || !this.host.isActive()) return;
+      if (this.paths.isExpectedWatchDisappearance(error)) {
+        this.dropSubWatch(key, subWatch);
+        return;
+      }
+      this.host.fail(toError(error));
+    });
+    return subWatch;
+  }
+
+  private onSubWatchEvent(
+    key: string,
+    subWatch: SubWatch,
+    eventType: string,
+    filename: string | null,
+  ): void {
+    if (subWatch.closed || !this.host.isActive()) return;
+    if (filename && isAbsolute(filename.toString())) {
+      // Windows names the watched directory itself, by its absolute path and over and over until
+      // the handle closes, once that directory is deleted or moved away.
+      this.host.metrics.nativeEventCount += 1;
+      this.dropSubWatch(key, subWatch);
+      return;
+    }
+    this.onNativeEvent(subWatch.directory, eventType, filename);
+  }
+
+  /** A kept directory's watch lost its directory: let the root audit and a sync find out why. */
+  private dropSubWatch(key: string, subWatch: SubWatch): void {
+    this.detachSubWatch(key, subWatch);
+    this.requestAudit(this.host.root);
+    this.scheduleSplitSync();
+  }
+
+  private detachSubWatch(key: string, subWatch: SubWatch): void {
+    subWatch.closed = true;
+    subWatch.handle?.close();
+    if (this.subWatches.get(key) === subWatch) this.subWatches.delete(key);
+  }
+
+  private noteRootEntryRenamed(path: string): void {
+    const key = this.paths.key(path);
+    if (this.subWatches.has(key)) this.suspectSubWatches.add(key);
+    this.scheduleSplitSync();
   }
 
   private enqueueAudit(emitDiff: boolean, generation: number): Promise<void> {
