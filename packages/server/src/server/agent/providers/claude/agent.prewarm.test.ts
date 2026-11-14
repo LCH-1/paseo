@@ -441,6 +441,41 @@ describe("Claude runtime prewarm", () => {
     expect(queryFactory).toHaveBeenCalledTimes(1);
   });
 
+  test("a prewarm while another call is starting Claude starts no second process", async () => {
+    const { queryFactory } = createQueryFactory();
+    let releaseBinary!: () => void;
+    const binaryHeld = new Promise<void>((resolve) => {
+      releaseBinary = resolve;
+    });
+    const session = await createSession(queryFactory, {}, async () => {
+      await binaryHeld;
+      return "/test/claude/bin";
+    });
+
+    try {
+      const commands = session.listCommands?.();
+      await expect(session.prewarmRuntime?.()).resolves.toBe(false);
+      releaseBinary();
+      await commands;
+
+      expect(queryFactory).toHaveBeenCalledTimes(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("an internal session is not prewarmed", async () => {
+    const { queryFactory } = createQueryFactory();
+    const session = await createSession(queryFactory, { internal: true });
+
+    try {
+      await expect(session.prewarmRuntime?.()).resolves.toBe(false);
+      expect(queryFactory).not.toHaveBeenCalled();
+    } finally {
+      await session.close();
+    }
+  });
+
   test("closing the session stops a prewarmed process", async () => {
     const { queryFactory, launched } = createQueryFactory();
     const session = await createSession(queryFactory);

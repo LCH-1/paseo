@@ -397,6 +397,30 @@ describe("AgentRuntimePrewarmer", () => {
     expect(fixture.logs.map((line) => line.msg)).not.toContain("Loaded agent for runtime prewarm");
   });
 
+  test("an agent whose process got used leaves the limit without an attempt to stop it", async () => {
+    const fixture = createFixture(["a", "b"], { maxUnused: 1 });
+    await focus(fixture, "a");
+
+    fixture.busy.add("a");
+    await focus(fixture, "b");
+
+    expect(prewarms(fixture)).toEqual({ a: 1, b: 1 });
+    expect(fixture.exclusive).toEqual([]);
+  });
+
+  test("after the daemon shut down, a started process is not stopped by the prewarmer and nothing new starts", async () => {
+    const fixture = createFixture(["a", "b"]);
+    await focus(fixture, "a");
+
+    fixture.prewarmer.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(UNUSED_MS);
+    expect(releases(fixture)).toEqual({ a: 0, b: 0 });
+
+    await fixture.prewarmer.prewarm("b");
+    expect(prewarms(fixture)).toEqual({ a: 1, b: 0 });
+  });
+
   test("a disconnected client or a shut-down daemon starts nothing more", async () => {
     const fixture = createFixture(["a", "b"]);
     fixture.prewarmer.observeFocus(fixture.source, "a");

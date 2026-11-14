@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
-import type { AgentSessionConfig } from "./agent-sdk-types.js";
+import type { AgentLaunchContext, AgentSession, AgentSessionConfig } from "./agent-sdk-types.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
@@ -30,6 +30,16 @@ class AvailableClaudeClient extends ClaudeAgentClient {
 /** A provider whose sessions start nothing ahead of a send. */
 class NonPrewarmingClaudeClient extends AvailableClaudeClient {
   override readonly prewarmsRuntime = false;
+}
+
+/** Hides the internal flag from its sessions, so only the manager can hold an internal agent back. */
+class InternalBlindClaudeClient extends AvailableClaudeClient {
+  override async createSession(
+    config: AgentSessionConfig,
+    launchContext?: AgentLaunchContext,
+  ): Promise<AgentSession> {
+    return super.createSession({ ...config, internal: undefined }, launchContext);
+  }
 }
 
 // Each query answers one turn after its first message and then stays open, as Claude does.
@@ -274,4 +284,33 @@ test("a look loads no agent of a provider whose sessions start nothing ahead of 
 
   expect(manager.getAgent(agentId)).toBeNull();
   expect(queryFactory).toHaveBeenCalledTimes(1);
+});
+
+test("the manager holds back an internal agent even when its session would prewarm", async () => {
+  const { queryFactory } = createQueryFactory();
+  manager = createManager(queryFactory, InternalBlindClaudeClient);
+  const internal = await manager.createAgent(
+    { provider: "claude", cwd: workdir, internal: true },
+    undefined,
+    { workspaceId: undefined },
+  );
+
+  manager.observeClientFocus({}, internal.id);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  expect(queryFactory).not.toHaveBeenCalled();
+});
+
+test("after the daemon starts shutting down, a look starts nothing", async () => {
+  const { queryFactory } = createQueryFactory();
+  manager = createManager(queryFactory);
+  const agent = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+
+  manager.prepareForShutdown();
+  manager.observeClientFocus({}, agent.id);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  expect(queryFactory).not.toHaveBeenCalled();
 });
