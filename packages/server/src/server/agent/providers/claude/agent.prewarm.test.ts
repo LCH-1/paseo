@@ -27,6 +27,8 @@ interface QueryFactoryOptions {
   onFlagSettings?: (launchIndex: number) => void;
   /** Holds the launch's return() until this settles, as an exiting Claude process holds it. */
   holdReturn?: (launchIndex: number) => Promise<void> | undefined;
+  /** Sees each launch as Claude starts, before the session gets its query. */
+  onLaunch?: (launchIndex: number, launch: LaunchedQuery) => void;
 }
 
 // Each query answers one turn and then stays open, as a live Claude process does.
@@ -93,6 +95,7 @@ function createQueryFactory(factoryOptions: QueryFactoryOptions = {}) {
       },
     } as unknown as Query;
     launched.push({ query, options: input.options, sent, close, return: queryReturn });
+    factoryOptions.onLaunch?.(launchIndex, launched[launchIndex]!);
     return query;
   });
   return { queryFactory, launched, order };
@@ -224,6 +227,87 @@ describe("Claude runtime prewarm", () => {
       expect(launched[0]!.return).toHaveBeenCalled();
       expect(launched[1]!.options.effort).toBe("high");
       expect(launched[1]!.sent).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("a thinking change while the prewarmed process is unused replaces it at once, so the send after it waits for neither process", async () => {
+    const { queryFactory, launched, order } = createQueryFactory();
+    const session = await createSession(queryFactory, { model: "claude-opus-4-8" });
+
+    try {
+      await session.prewarmRuntime?.();
+      await session.setThinkingOption?.("high");
+
+      // Before any send, the old process is stopped and Claude starts again with the setting.
+      await vi.waitFor(() => expect(queryFactory).toHaveBeenCalledTimes(2));
+      expect(order).toEqual(["launch#0", "returned#0", "launch#1"]);
+      expect(launched[0]!.sent).toEqual([]);
+      expect(launched[1]!.options.effort).toBe("high");
+
+      await runTurn(session, "summarize the release notes");
+      expect(queryFactory).toHaveBeenCalledTimes(2);
+      expect(launched[1]!.sent).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("a model change that resets the thinking setting replaces the unused prewarmed process at once", async () => {
+    const { queryFactory, launched } = createQueryFactory();
+    // Opus 5.5 cannot run with thinking off, so moving to it changes a launch setting.
+    const session = await createSession(queryFactory, {
+      model: "claude-opus-4-8",
+      thinkingOptionId: "off",
+    });
+
+    try {
+      await session.prewarmRuntime?.();
+      await session.setModel?.("claude-opus-5-5");
+
+      await vi.waitFor(() => expect(queryFactory).toHaveBeenCalledTimes(2));
+      expect(launched[0]!.return).toHaveBeenCalled();
+      expect(launched[1]!.options.model).toBe("claude-opus-5-5");
+      expect(launched[0]!.sent).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("the process that replaced an unused prewarmed one is still stopped when nobody sends, even while it starts", async () => {
+    const child = createChildProcessStub();
+    const { queryFactory, launched } = createQueryFactory({
+      onLaunch: (launchIndex, launch) => {
+        if (launchIndex === 1) spawnProcessFor(launch, child);
+      },
+    });
+    let releaseBinary: (() => void) | null = null;
+    const session = await createSession(queryFactory, { model: "claude-opus-4-8" }, async () => {
+      // Only the replacement's launch waits for the binary.
+      if (launched.length === 1) {
+        await new Promise<void>((resolve) => {
+          releaseBinary = resolve;
+        });
+      }
+      return "/test/claude/bin";
+    });
+
+    try {
+      await session.prewarmRuntime?.();
+      await session.setThinkingOption?.("high");
+      await vi.waitFor(() => expect(releaseBinary).not.toBeNull());
+
+      // The wait for a send ran out while the replacement starts: it is stopped once started.
+      const release = session.releasePrewarmedRuntime?.();
+      releaseBinary!();
+      await expect(release).resolves.toBe(true);
+
+      expect(queryFactory).toHaveBeenCalledTimes(2);
+
+      expect(launched[1]!.sent).toEqual([]);
+      expect(launched[1]!.close).toHaveBeenCalled();
+      expect(child.killSignals).not.toEqual([]);
     } finally {
       await session.close();
     }

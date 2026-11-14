@@ -2822,6 +2822,8 @@ class ClaudeAgentSession implements AgentSession {
     this.cachedRuntimeInfo = null;
     // Model change affects persistence metadata, so invalidate cached handle.
     this.persistence = null;
+    // Last, so the old process has answered every request above before it is stopped.
+    this.replaceStalePrewarmedQuery();
   }
 
   private reconcileThinkingOptionForModel(modelId: string | null): void {
@@ -2854,6 +2856,7 @@ class ClaudeAgentSession implements AgentSession {
       throw new Error(`Unknown thinking option: ${normalizedThinkingOptionId}`);
     }
     this.queryRestartNeeded = true;
+    this.replaceStalePrewarmedQuery();
     if (this.activeForegroundTurnId || this.autonomousTurn) {
       return THINKING_APPLIES_NEXT_TURN_NOTICE;
     }
@@ -3583,15 +3586,22 @@ class ClaudeAgentSession implements AgentSession {
     return this.prewarmedQuery === query;
   }
 
-  /** Stops the process prewarmRuntime() started, unless a turn has used it since. */
+  /**
+   * Stops the process prewarmRuntime() started, unless a turn has used it since. A launch in
+   * progress is waited for first: it may be the one that replaces the unused process for a
+   * changed setting, and that one is the prewarm's to stop as well.
+   */
   async releasePrewarmedRuntime(): Promise<boolean> {
+    for (;;) {
+      const pending: Promise<unknown> | null = this.queryLaunch ?? this.queryRetire;
+      if (!pending) break;
+      await pending.catch(() => undefined);
+    }
     const query = this.prewarmedQuery;
     if (
       !query ||
       this.closed ||
       this.query !== query ||
-      this.queryLaunch ||
-      this.queryRetire ||
       this.queryPumpPromise ||
       this.activeForegroundTurnId ||
       this.autonomousTurn
@@ -3605,6 +3615,33 @@ class ClaudeAgentSession implements AgentSession {
     this.queryRetire = retire;
     await retire;
     return true;
+  }
+
+  /**
+   * A launch setting changed while the process prewarmRuntime() started is still unused. Start
+   * Claude again with it now, in the background: left to the first send, that send would wait
+   * for the old process to exit and then for the new one to start, longer than a cold start.
+   */
+  private replaceStalePrewarmedQuery(): void {
+    const query = this.prewarmedQuery;
+    if (
+      !query ||
+      !this.queryRestartNeeded ||
+      this.closed ||
+      this.query !== query ||
+      this.queryLaunch ||
+      this.queryRetire ||
+      this.queryPumpPromise ||
+      this.activeForegroundTurnId ||
+      this.autonomousTurn
+    ) {
+      return;
+    }
+    void this.startQueryLaunch(this.currentMode, true).catch((error: unknown) => {
+      // The first send starts Claude itself.
+      if (this.closed) return;
+      this.logger.warn({ err: error }, "Failed to start Claude again for a changed setting");
+    });
   }
 
   /** Ends the current query's process on purpose, so its exit is not reported as a crash. */
