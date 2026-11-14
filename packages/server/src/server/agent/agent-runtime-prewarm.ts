@@ -91,6 +91,12 @@ export class AgentRuntimePrewarmer {
   private stopping = 0;
   /** The agent whose start waits for a process to finish stopping. */
   private deferred: string | null = null;
+  /**
+   * Agents whose process waited out `unusedReleaseMs` while a client kept showing them, with the
+   * session that process ran in. A new connection of that client that shows one does not start
+   * it; see observeFocus.
+   */
+  private readonly waitedUnused = new Map<string, AgentSession>();
   private disposed = false;
 
   constructor(options: AgentRuntimePrewarmerOptions) {
@@ -113,16 +119,26 @@ export class AgentRuntimePrewarmer {
   /**
    * Takes the agent a client shows, or null when it shows none or is hidden. Only a change starts
    * anything: heartbeats repeat the focus, and an agent whose process was stopped unused is not
-   * started again until the client looks away and back.
+   * started again until the client looks away and back. A client that reconnects is a new source
+   * that reports the focus it had, which is no change either: an agent whose process waited
+   * unused while it was shown is not started for a new source's first report.
    */
   observeFocus(source: object, agentId: string | null): void {
-    if (this.focusBySource.has(source) && this.focusBySource.get(source) === agentId) return;
+    const known = this.focusBySource.has(source);
+    const previous = this.focusBySource.get(source);
+    if (known && previous === agentId) return;
+    // Looking away, hidden included, and back is a new look.
+    if (previous) this.waitedUnused.delete(previous);
     this.focusBySource.set(source, agentId);
     this.cancelDwell(source);
     if (!agentId || !this.enabled) return;
+    // Also when that wait ends during the dwell.
+    const firstReport = !known;
+    if (firstReport && this.skipsWaitedUnused(agentId)) return;
     const timer = this.timers.setTimeout(() => {
       this.dwellTimers.delete(source);
       if (this.focusBySource.get(source) !== agentId) return;
+      if (firstReport && this.skipsWaitedUnused(agentId)) return;
       void this.prewarm(agentId);
     }, this.focusDwellMs);
     timer.unref?.();
@@ -138,6 +154,7 @@ export class AgentRuntimePrewarmer {
   dispose(): void {
     this.disposed = true;
     this.deferred = null;
+    this.waitedUnused.clear();
     for (const timer of this.dwellTimers.values()) this.timers.clearTimeout(timer);
     this.dwellTimers.clear();
     this.focusBySource.clear();
@@ -194,6 +211,7 @@ export class AgentRuntimePrewarmer {
       releaseTimer: null,
     };
     this.entries.set(agentId, entry);
+    this.waitedUnused.delete(agentId);
     let started: boolean;
     try {
       started = await session.prewarmRuntime();
@@ -296,6 +314,25 @@ export class AgentRuntimePrewarmer {
     return false;
   }
 
+  private skipsWaitedUnused(agentId: string): boolean {
+    const session = this.waitedUnused.get(agentId);
+    if (!session) return false;
+    if (this.host.currentSession(agentId) !== session) {
+      this.waitedUnused.delete(agentId);
+      return false;
+    }
+    this.logger.debug({ agentId }, "Skipped agent runtime prewarm: it waited unused while shown");
+    return true;
+  }
+
+  private rememberWaitedUnused(agentId: string, session: AgentSession): void {
+    // Agents closed or given a new session since are forgotten here.
+    for (const [waitedId, waitedSession] of this.waitedUnused) {
+      if (this.host.currentSession(waitedId) !== waitedSession) this.waitedUnused.delete(waitedId);
+    }
+    this.waitedUnused.set(agentId, session);
+  }
+
   private startRateReached(): boolean {
     const windowStart = this.now() - START_RATE_WINDOW_MS;
     while (this.recentStarts.length > 0 && this.recentStarts[0]! <= windowStart) {
@@ -348,6 +385,9 @@ export class AgentRuntimePrewarmer {
     reason: ReleaseReason,
   ): Promise<void> {
     this.forgetEntry(agentId, entry);
+    if (reason === "unused" && this.isShown(agentId)) {
+      this.rememberWaitedUnused(agentId, entry.session);
+    }
     this.stopping += 1;
     try {
       await this.host.runExclusive(agentId, async () => {

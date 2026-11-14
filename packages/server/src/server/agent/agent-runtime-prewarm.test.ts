@@ -241,6 +241,68 @@ describe("AgentRuntimePrewarmer", () => {
     expect(prewarms(fixture)).toEqual({ a: 2 });
   });
 
+  test("a client that reconnects while it shows an agent whose process waited unused does not start it again; looking away and back does", async () => {
+    const fixture = createFixture(["a"]);
+    await focus(fixture, "a");
+    await vi.advanceTimersByTimeAsync(UNUSED_MS);
+    expect(releases(fixture)).toEqual({ a: 1 });
+
+    // Its socket drops and a new one reports the same focus, again and again.
+    let socket = fixture.source;
+    for (let reconnect = 0; reconnect < 3; reconnect += 1) {
+      fixture.prewarmer.forgetSource(socket);
+      socket = {};
+      await focus(fixture, "a", socket);
+    }
+    expect(prewarms(fixture)).toEqual({ a: 1 });
+
+    await focus(fixture, null, socket);
+    await focus(fixture, "a", socket);
+    expect(prewarms(fixture)).toEqual({ a: 2 });
+  });
+
+  test("a client that reconnects just before the process it shows ends its wait does not start it again either", async () => {
+    const fixture = createFixture(["a"]);
+    await focus(fixture, "a");
+    await vi.advanceTimersByTimeAsync(UNUSED_MS - DWELL_MS / 2);
+
+    fixture.prewarmer.forgetSource(fixture.source);
+    fixture.prewarmer.observeFocus({}, "a");
+    // The wait ends while the new connection's dwell runs.
+    await vi.advanceTimersByTimeAsync(DWELL_MS);
+    expect(releases(fixture)).toEqual({ a: 1 });
+    expect(prewarms(fixture)).toEqual({ a: 1 });
+  });
+
+  test("a new connection still starts an agent the client hid or left before, one not shown when its process stopped, or one with a new session", async () => {
+    const hidden = createFixture(["a"]);
+    await focus(hidden, "a");
+    await vi.advanceTimersByTimeAsync(UNUSED_MS);
+    // A phone app reports itself hidden before the system drops its socket.
+    await focus(hidden, null);
+    hidden.prewarmer.forgetSource(hidden.source);
+    await focus(hidden, "a", {});
+    expect(prewarms(hidden)).toEqual({ a: 2 });
+
+    const away = createFixture(["a", "b"]);
+    await focus(away, "a");
+    await focus(away, "b");
+    await vi.advanceTimersByTimeAsync(UNUSED_MS);
+    expect(releases(away)).toEqual({ a: 1, b: 1 });
+    away.prewarmer.forgetSource(away.source);
+    await focus(away, "a", {});
+    await focus(away, "b", {});
+    expect(prewarms(away)).toEqual({ a: 2, b: 1 });
+
+    const reopened = createFixture(["a"]);
+    await focus(reopened, "a");
+    await vi.advanceTimersByTimeAsync(UNUSED_MS);
+    reopened.sessions.set("a", createFakeSession());
+    reopened.prewarmer.forgetSource(reopened.source);
+    await focus(reopened, "a", {});
+    expect(reopened.sessions.get("a")!.prewarms).toBe(1);
+  });
+
   test("leaves the process of an agent that got work by the time the wait ends", async () => {
     const fixture = createFixture(["a"]);
     await focus(fixture, "a");
