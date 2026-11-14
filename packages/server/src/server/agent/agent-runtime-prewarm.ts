@@ -8,6 +8,13 @@ export const RUNTIME_PREWARM_FOCUS_DWELL_MS = 1_000;
 export const RUNTIME_PREWARM_MAX_UNUSED = 2;
 /** Below this much free memory no process is started ahead of a send. */
 export const RUNTIME_PREWARM_MIN_FREE_MEMORY_BYTES = 1024 * 1024 * 1024;
+/**
+ * Processes started ahead of a send within a minute. Each start runs Claude's start-up hooks and
+ * MCP servers, and stopping it its end hooks, so looking through many agents in turn starts at
+ * most this many.
+ */
+export const RUNTIME_PREWARM_MAX_STARTS_PER_MINUTE = 6;
+const START_RATE_WINDOW_MS = 60_000;
 
 export interface AgentRuntimePrewarmHost {
   /** The agent's live session, or null once the agent is gone. */
@@ -35,6 +42,7 @@ export interface AgentRuntimePrewarmerOptions {
   unusedReleaseMs: number;
   focusDwellMs?: number;
   maxUnused?: number;
+  maxStartsPerMinute?: number;
   minFreeMemoryBytes?: number;
   freeMemoryBytes: () => number;
   timers?: PrewarmTimers;
@@ -62,6 +70,7 @@ export class AgentRuntimePrewarmer {
   private readonly unusedReleaseMs: number;
   private readonly focusDwellMs: number;
   private readonly maxUnused: number;
+  private readonly maxStartsPerMinute: number;
   private readonly minFreeMemoryBytes: number;
   private readonly freeMemoryBytes: () => number;
   private readonly timers: PrewarmTimers;
@@ -71,6 +80,8 @@ export class AgentRuntimePrewarmer {
   private readonly entries = new Map<string, PrewarmEntry>();
   /** Agents being loaded to prewarm them. */
   private readonly loading = new Set<string>();
+  /** When the starts of the last minute happened. */
+  private readonly recentStarts: number[] = [];
   private disposed = false;
 
   constructor(options: AgentRuntimePrewarmerOptions) {
@@ -79,6 +90,7 @@ export class AgentRuntimePrewarmer {
     this.unusedReleaseMs = options.unusedReleaseMs;
     this.focusDwellMs = options.focusDwellMs ?? RUNTIME_PREWARM_FOCUS_DWELL_MS;
     this.maxUnused = options.maxUnused ?? RUNTIME_PREWARM_MAX_UNUSED;
+    this.maxStartsPerMinute = options.maxStartsPerMinute ?? RUNTIME_PREWARM_MAX_STARTS_PER_MINUTE;
     this.minFreeMemoryBytes = options.minFreeMemoryBytes ?? RUNTIME_PREWARM_MIN_FREE_MEMORY_BYTES;
     this.freeMemoryBytes = options.freeMemoryBytes;
     this.timers = options.timers ?? { setTimeout, clearTimeout };
@@ -136,10 +148,20 @@ export class AgentRuntimePrewarmer {
       if (!session || !this.enabled || this.entries.has(agentId)) return;
     }
     if (!session.prewarmRuntime || !this.host.isQuiet(agentId)) return;
+    if (!this.makeRoomToStart(agentId)) return;
+    await this.start(agentId, session);
+  }
+
+  /** Whether a start may go ahead now, stopping the oldest unused process for room if needed. */
+  private makeRoomToStart(agentId: string): boolean {
+    if (this.startRateReached()) {
+      this.logger.debug({ agentId }, "Skipped agent runtime prewarm: start rate reached");
+      return false;
+    }
     this.dropUsedEntries();
     if (this.entries.size >= this.maxUnused && !this.evictOldestUnused()) {
       this.logger.debug({ agentId }, "Skipped agent runtime prewarm: limit reached");
-      return;
+      return false;
     }
     const freeBytes = this.freeMemoryBytes();
     if (freeBytes < this.minFreeMemoryBytes) {
@@ -147,9 +169,13 @@ export class AgentRuntimePrewarmer {
         { agentId, freeMb: Math.round(freeBytes / (1024 * 1024)) },
         "Skipped agent runtime prewarm: low memory",
       );
-      return;
+      return false;
     }
+    return true;
+  }
 
+  private async start(agentId: string, session: AgentSession): Promise<void> {
+    if (!session.prewarmRuntime) return;
     const entry: PrewarmEntry = {
       session,
       state: "starting",
@@ -161,6 +187,8 @@ export class AgentRuntimePrewarmer {
     try {
       started = await session.prewarmRuntime();
     } catch (error) {
+      // It may have started Claude before it failed.
+      this.recentStarts.push(this.now());
       if (this.entries.get(agentId) === entry) this.entries.delete(agentId);
       if (this.host.currentSession(agentId) !== session) {
         // Closed or replaced while it started, which stops whatever it started.
@@ -171,6 +199,8 @@ export class AgentRuntimePrewarmer {
       this.logger.warn({ err: error, agentId }, "Failed to prewarm agent runtime");
       return;
     }
+    // An agent whose process already runs started nothing, and does not count.
+    if (started) this.recentStarts.push(this.now());
     if (this.entries.get(agentId) !== entry) return;
     if (!started || this.disposed) {
       this.entries.delete(agentId);
@@ -212,13 +242,25 @@ export class AgentRuntimePrewarmer {
     return this.host.currentSession(agentId);
   }
 
-  /** Whether a start could go ahead now: room under the limit, or room to make, and memory. */
+  /**
+   * Whether a start could go ahead now: the start rate allows it, the limit has room or room to
+   * make, and memory suffices.
+   */
   private couldStart(): boolean {
+    if (this.startRateReached()) return false;
     this.dropUsedEntries();
     const room =
       this.entries.size < this.maxUnused ||
       [...this.entries.values()].some((entry) => entry.state === "unused");
     return room && this.freeMemoryBytes() >= this.minFreeMemoryBytes;
+  }
+
+  private startRateReached(): boolean {
+    const windowStart = this.now() - START_RATE_WINDOW_MS;
+    while (this.recentStarts.length > 0 && this.recentStarts[0]! <= windowStart) {
+      this.recentStarts.shift();
+    }
+    return this.recentStarts.length >= this.maxStartsPerMinute;
   }
 
   private cancelDwell(source: object): void {

@@ -397,6 +397,30 @@ describe("AgentRuntimePrewarmer", () => {
     expect(fixture.logs.map((line) => line.msg)).not.toContain("Loaded agent for runtime prewarm");
   });
 
+  test("starts at most the start rate within a minute, so looking through many agents starts few", async () => {
+    const fixture = createFixture(["a", "b", "c", "d"], { maxStartsPerMinute: 2 }, ["e"]);
+
+    for (const agentId of ["a", "b", "c", "e"]) await focus(fixture, agentId);
+    expect(prewarms(fixture)).toEqual({ a: 1, b: 1, c: 0, d: 0 });
+    // Nor is a stored agent loaded for a start that cannot happen.
+    expect(fixture.loads).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await focus(fixture, "d");
+    expect(prewarms(fixture)).toEqual({ a: 1, b: 1, c: 0, d: 1 });
+  });
+
+  test("agents whose processes already run do not use up the start rate", async () => {
+    const fixture = createFixture(["a", "b", "c"], { maxStartsPerMinute: 1 });
+    fixture.sessions.get("a")!.startResult = false;
+    fixture.sessions.get("b")!.startResult = false;
+
+    for (const agentId of ["a", "b", "c"]) await focus(fixture, agentId);
+
+    expect(prewarms(fixture)).toEqual({ a: 1, b: 1, c: 1 });
+    expect(fixture.logs.map((line) => line.msg)).toContain("Prewarmed agent runtime");
+  });
+
   test("an agent whose process got used leaves the limit without an attempt to stop it", async () => {
     const fixture = createFixture(["a", "b"], { maxUnused: 1 });
     await focus(fixture, "a");
