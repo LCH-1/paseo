@@ -8,12 +8,20 @@ import {
   sendScreenLockChanges,
 } from "./index.js";
 
+/**
+ * Behaves like Electron 44's powerMonitor: getSystemIdleState throws a TypeError for a threshold
+ * that is not above 0 before it looks at the session, and reports a locked session as locked for
+ * any valid threshold (Chromium checks the lock before the idle time).
+ */
 class FakePowerMonitor extends EventEmitter {
   idleState = "active";
   reads = 0;
   failReads = false;
 
-  getSystemIdleState(_idleThresholdSeconds: number): string {
+  getSystemIdleState(idleThresholdSeconds: number): string {
+    if (!(idleThresholdSeconds > 0)) {
+      throw new TypeError("Invalid idle threshold, must be greater than 0");
+    }
     this.reads += 1;
     if (this.failReads) throw new Error("WTSQuerySessionInformation failed");
     return this.idleState;
@@ -63,6 +71,21 @@ describe("screen lock tracker", () => {
     expect(harness.tracker.isLocked()).toBe(true);
     expect(harness.monitor.reads).toBe(1);
     expect(harness.recheckTimers).toBe(1);
+    expect(harness.errors).toEqual([]);
+  });
+
+  it("keeps a lock-screen lock through its rechecks while the OS still reports locked", () => {
+    const harness = createHarness();
+
+    harness.monitor.emit("lock-screen");
+    harness.monitor.idleState = "locked";
+    harness.runRecheck();
+    harness.runRecheck();
+
+    expect(harness.tracker.isLocked()).toBe(true);
+    expect(harness.tracker.refresh()).toBe(true);
+    expect(harness.published).toEqual([true]);
+    expect(harness.errors).toEqual([]);
   });
 
   it("starts unlocked without polling when the session is unlocked", () => {

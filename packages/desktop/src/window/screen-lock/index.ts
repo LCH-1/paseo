@@ -9,6 +9,14 @@ export const SCREEN_LOCK_EVENT_CHANNEL = "paseo:event:screen-lock";
  */
 export const LOCKED_RECHECK_INTERVAL_MS = 10_000;
 
+/**
+ * The idle threshold passed to powerMonitor.getSystemIdleState, which only the lock answer is
+ * read from. Electron throws a TypeError for a threshold that is not above 0, and Chromium
+ * reports a locked session as locked before it compares the idle time, so the smallest valid
+ * threshold reads the lock for any idle time.
+ */
+const LOCK_READ_IDLE_THRESHOLD_SECONDS = 1;
+
 type ScreenLockEvent = "lock-screen" | "unlock-screen";
 
 export interface ScreenLockPowerMonitor {
@@ -69,7 +77,7 @@ export function createScreenLockTracker(options: ScreenLockTrackerOptions): Scre
 
   const readLocked = (): boolean => {
     try {
-      return monitor.getSystemIdleState(0) === "locked";
+      return monitor.getSystemIdleState(LOCK_READ_IDLE_THRESHOLD_SECONDS) === "locked";
     } catch (error) {
       options.onError?.(error);
       return false;
