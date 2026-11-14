@@ -647,6 +647,12 @@ export interface AgentResumeSessionOptions {
   purpose?: AgentResumePurpose;
   /** See AgentCreateSessionOptions.configuredModelIds. */
   configuredModelIds?: readonly string[];
+  /**
+   * The caller already holds this agent's timeline and does not expect the session to replay
+   * its history. A provider may skip preparing that replay, but streamHistory must still
+   * produce it if asked.
+   */
+  timelineHeld?: boolean;
 }
 
 /**

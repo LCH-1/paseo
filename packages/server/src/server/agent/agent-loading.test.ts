@@ -70,7 +70,11 @@ test("loads archived records for history and active records with the interactive
     await ensureAgentLoaded(archived.id, { agentManager: manager, agentStorage: storage, logger });
     await ensureAgentLoaded(active.id, { agentManager: manager, agentStorage: storage, logger });
 
-    expect(resumeOptions).toEqual([{ purpose: "history" }, { purpose: "interactive" }]);
+    // The closed agent's timeline stays in the manager, so its session need not replay it.
+    expect(resumeOptions).toEqual([
+      { purpose: "history" },
+      { purpose: "interactive", timelineHeld: true },
+    ]);
   } finally {
     await Promise.all([
       manager.closeAgent(archivedId).catch(() => undefined),
