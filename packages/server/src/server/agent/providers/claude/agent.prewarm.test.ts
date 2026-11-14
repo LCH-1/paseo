@@ -380,6 +380,35 @@ describe("Claude runtime prewarm", () => {
     }
   });
 
+  test("a thinking change while the replacement of an unused prewarmed process starts replaces that one too", async () => {
+    const { queryFactory, launched } = createQueryFactory();
+    let releaseBinary: (() => void) | null = null;
+    const session = await createSession(queryFactory, { model: "claude-opus-4-8" }, async () => {
+      // Only the first replacement's launch waits for the binary.
+      if (launched.length === 1 && !releaseBinary) {
+        await new Promise<void>((resolve) => {
+          releaseBinary = resolve;
+        });
+      }
+      return "/test/claude/bin";
+    });
+
+    try {
+      await session.prewarmRuntime?.();
+      await session.setThinkingOption?.("high");
+      await vi.waitFor(() => expect(releaseBinary).not.toBeNull());
+      await session.setThinkingOption?.("low");
+      releaseBinary!();
+
+      await vi.waitFor(() => expect(queryFactory).toHaveBeenCalledTimes(3));
+      expect(launched[1]!.options.effort).toBe("high");
+      expect(launched[2]!.options.effort).toBe("low");
+      expect(launched[1]!.sent).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
   test("a prewarm that arrives while an unused prewarmed process is being stopped starts no second process", async () => {
     let finishReturn!: () => void;
     const returnHeld = new Promise<void>((resolve) => {
@@ -542,6 +571,41 @@ describe("Claude runtime prewarm", () => {
       await vi.waitFor(() => expect(queryFactory).toHaveBeenCalledTimes(2));
       expect(order).toEqual(["launch#0", "returned#0", "launch#1"]);
       expect(launched[1]!.options.effort).toBe("high");
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("a thinking change while the prewarm is starting Claude replaces that process once it started", async () => {
+    const { queryFactory, launched, order } = createQueryFactory();
+    let releaseBinary: (() => void) | null = null;
+    const session = await createSession(queryFactory, { model: "claude-opus-4-8" }, async () => {
+      // Only the prewarm's launch waits for the binary.
+      if (launched.length === 0 && !releaseBinary) {
+        await new Promise<void>((resolve) => {
+          releaseBinary = resolve;
+        });
+      }
+      return "/test/claude/bin";
+    });
+
+    try {
+      const prewarm = session.prewarmRuntime?.();
+      await vi.waitFor(() => expect(releaseBinary).not.toBeNull());
+      // The launch already read the thinking setting.
+      await session.setThinkingOption?.("high");
+      releaseBinary!();
+      // Still the prewarm's process to stop when nobody sends, as its replacement is.
+      await expect(prewarm).resolves.toBe(true);
+
+      await vi.waitFor(() => expect(queryFactory).toHaveBeenCalledTimes(2));
+      expect(order).toEqual(["launch#0", "returned#0", "launch#1"]);
+      expect(launched[0]!.options.effort).toBeUndefined();
+      expect(launched[1]!.options.effort).toBe("high");
+
+      await runTurn(session, "summarize the release notes");
+      expect(queryFactory).toHaveBeenCalledTimes(2);
+      expect(launched[1]!.sent).toHaveLength(1);
     } finally {
       await session.close();
     }

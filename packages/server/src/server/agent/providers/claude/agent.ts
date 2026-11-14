@@ -3603,7 +3603,10 @@ class ClaudeAgentSession implements AgentSession {
       return false;
     }
     const query = await this.startQueryLaunch(this.currentMode, true);
-    return this.prewarmedQuery === query;
+    const unused = this.prewarmedQuery === query;
+    // A setting changed while Claude started, after the launch had read it.
+    this.replaceStalePrewarmedQuery();
+    return unused;
   }
 
   /**
@@ -3657,11 +3660,15 @@ class ClaudeAgentSession implements AgentSession {
     ) {
       return;
     }
-    void this.startQueryLaunch(this.currentMode, true).catch((error: unknown) => {
-      // The first send starts Claude itself.
-      if (this.closed) return;
-      this.logger.warn({ err: error }, "Failed to start Claude again for a changed setting");
-    });
+    void this.startQueryLaunch(this.currentMode, true).then(
+      // The setting may have changed again while Claude started.
+      () => this.replaceStalePrewarmedQuery(),
+      (error: unknown) => {
+        // The first send starts Claude itself.
+        if (this.closed) return;
+        this.logger.warn({ err: error }, "Failed to start Claude again for a changed setting");
+      },
+    );
   }
 
   /**
