@@ -9,6 +9,12 @@ import type { DaemonConfigStore } from "./daemon-config-store.js";
 import type { ScheduleService } from "./schedule/service.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
+import type {
+  PersistedProjectRecord,
+  PersistedWorkspaceRecord,
+  ProjectRegistry,
+  WorkspaceRegistry,
+} from "./workspace-registry.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
 import {
@@ -242,6 +248,34 @@ interface KnownAgent {
   provider: string;
 }
 
+interface KnownWorkspace {
+  workspaceId: string;
+  projectId: string;
+  cwd: string;
+}
+
+// Only the fields a slow request lookup reads; the rest of a record stays out of the fixture.
+function createRegistries(options: { workspaces: KnownWorkspace[]; projectIds: string[] }) {
+  const workspaces = options.workspaces as unknown as PersistedWorkspaceRecord[];
+  const projects = options.projectIds.map((projectId) => ({
+    projectId,
+  })) as unknown as PersistedProjectRecord[];
+  return {
+    projectRegistry: createStub<ProjectRegistry>({
+      list: vi.fn(async () => projects),
+      get: vi.fn(
+        async (id: string) => projects.find((project) => project.projectId === id) ?? null,
+      ),
+    }),
+    workspaceRegistry: createStub<WorkspaceRegistry>({
+      list: vi.fn(async () => workspaces),
+      get: vi.fn(
+        async (id: string) => workspaces.find((workspace) => workspace.workspaceId === id) ?? null,
+      ),
+    }),
+  };
+}
+
 // Socket identity lives in child-logger bindings, so assertions on it need pino's real output.
 function createCapturingLog(): { log: pino.Logger; lines: CapturedLogLine[]; raw: string[] } {
   const lines: CapturedLogLine[] = [];
@@ -276,6 +310,7 @@ function createServer(options?: {
   startPaused?: boolean;
   auth?: { password: string; localCredential: () => string | null };
   agents?: { live?: KnownAgent[]; stored?: KnownAgent[]; storageFails?: boolean };
+  registries?: ReturnType<typeof createRegistries>;
 }) {
   const speechReadiness = options?.speechReadiness ?? null;
   const daemonConfigStore = {
@@ -338,8 +373,8 @@ function createServer(options?: {
     undefined,
     TEST_DAEMON_VERSION,
     undefined,
-    undefined,
-    undefined,
+    options?.registries?.projectRegistry,
+    options?.registries?.workspaceRegistry,
     createStub<ScheduleService>({}),
     createStub<CheckoutDiffManager>({
       subscribe: vi.fn(),
@@ -1317,6 +1352,130 @@ describe("relay external socket reconnect behavior", () => {
       expect.objectContaining({
         requestType: "list_provider_features_request",
         provider: "claude",
+      }),
+    ]);
+
+    await server.close();
+  });
+
+  // A subagent request names its agent as the parent; the slow line still names that agent.
+  test("names the parent agent and its provider on a slow subagent request", async () => {
+    const { log, lines } = createCapturingLog();
+    const agentId = "ce12f74e-5a0b-4c3d-8e9f-0a1b2c3d4e5f";
+    const server = createServer({ log, agents: { live: [{ id: agentId, provider: "codex" }] } });
+    const socket = new MockSocket();
+    await attachRelayAndHello({ server, socket, clientId: "cid-slow-subagents" });
+
+    await sendSlowRequest({
+      socket,
+      request: {
+        type: "agent.provider_subagents.list.request",
+        requestId: "subagents-1",
+        parentAgentId: agentId,
+      },
+      durationMs: 2_728,
+    });
+
+    expect(linesWithMessage(lines, "ws_slow_request")).toEqual([
+      expect.objectContaining({
+        requestType: "agent.provider_subagents.list.request",
+        agentId,
+        provider: "codex",
+        durationMs: 2_728,
+      }),
+    ]);
+
+    await server.close();
+  });
+
+  test("names the workspace of a slow checkout request by id and never logs its path", async () => {
+    const { log, lines, raw } = createCapturingLog();
+    const registries = createRegistries({
+      workspaces: [
+        { workspaceId: "wks_0011aabb", projectId: "prj_0099ccdd", cwd: "/home/someone/payroll" },
+        { workspaceId: "wks_0022eeff", projectId: "prj_0099ccdd", cwd: "/home/someone/other" },
+      ],
+      projectIds: ["prj_0099ccdd"],
+    });
+    const server = createServer({ log, registries });
+    const socket = new MockSocket();
+    await attachRelayAndHello({ server, socket, clientId: "cid-slow-checkout" });
+
+    for (const [index, cwd] of ["/home/someone/payroll", "/home/someone/unregistered"].entries()) {
+      await sendSlowRequest({
+        socket,
+        request: { type: "checkout_status_request", requestId: `status-${index}`, cwd },
+        durationMs: 1_200 + index,
+      });
+    }
+
+    const slow = linesWithMessage(lines, "ws_slow_request");
+    expect(slow).toEqual([
+      expect.objectContaining({
+        requestType: "checkout_status_request",
+        workspaceId: "wks_0011aabb",
+        projectId: "prj_0099ccdd",
+        durationMs: 1_200,
+      }),
+      expect.objectContaining({ requestType: "checkout_status_request", durationMs: 1_201 }),
+    ]);
+    expect(slow[1]).not.toHaveProperty("workspaceId");
+    expect(slow[1]).not.toHaveProperty("projectId");
+    expect(raw.join("")).not.toContain("/home/someone");
+
+    await server.close();
+  });
+
+  test("keeps the first slow request of each workspace on a line of its own", async () => {
+    const { log, lines } = createCapturingLog();
+    const registries = createRegistries({
+      workspaces: [
+        { workspaceId: "wks_first", projectId: "prj_shared", cwd: "/tmp/first" },
+        { workspaceId: "wks_second", projectId: "prj_shared", cwd: "/tmp/second" },
+      ],
+      projectIds: ["prj_shared"],
+    });
+    const server = createServer({ log, registries });
+    const socket = new MockSocket();
+    await attachRelayAndHello({ server, socket, clientId: "cid-slow-workspaces" });
+
+    for (const cwd of ["/tmp/first", "/tmp/second"]) {
+      await sendSlowRequest({
+        socket,
+        request: { type: "checkout_status_request", requestId: `status-${cwd}`, cwd },
+        durationMs: 900,
+      });
+    }
+
+    expect(linesWithMessage(lines, "ws_slow_request")).toEqual([
+      expect.objectContaining({ workspaceId: "wks_first" }),
+      expect.objectContaining({ workspaceId: "wks_second" }),
+    ]);
+
+    await server.close();
+  });
+
+  test("counts the projects a slow project list read", async () => {
+    const { log, lines } = createCapturingLog();
+    const registries = createRegistries({
+      workspaces: [],
+      projectIds: ["prj_a", "prj_b", "prj_c"],
+    });
+    const server = createServer({ log, registries });
+    const socket = new MockSocket();
+    await attachRelayAndHello({ server, socket, clientId: "cid-slow-project-list" });
+
+    await sendSlowRequest({
+      socket,
+      request: { type: "project.list.request", requestId: "projects-1" },
+      durationMs: 1_471,
+    });
+
+    expect(linesWithMessage(lines, "ws_slow_request")).toEqual([
+      expect.objectContaining({
+        requestType: "project.list.request",
+        projectCount: 3,
+        durationMs: 1_471,
       }),
     ]);
 

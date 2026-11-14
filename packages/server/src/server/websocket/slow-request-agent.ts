@@ -38,13 +38,20 @@ export async function describeSlowRequestAgent(
   request: SessionRequest,
   agents: KnownAgentLookup,
 ): Promise<SlowRequestAgent> {
-  const identifier = "agentId" in request ? request.agentId : undefined;
+  const identifier = requestedAgentIdentifier(request);
   if (typeof identifier === "string" && identifier.trim()) {
     const agent = await resolveKnownAgent(identifier.trim(), agents).catch(() => null);
     if (agent) return { agentId: agent.id, provider: agent.provider };
   }
   const provider = loggableProviderId(requestedProvider(request));
   return provider !== undefined ? { provider } : {};
+}
+
+/** The agent a request is aimed at; a subagent request names that agent as its parent. */
+function requestedAgentIdentifier(request: SessionRequest): unknown {
+  if ("agentId" in request) return request.agentId;
+  if ("parentAgentId" in request) return request.parentAgentId;
+  return undefined;
 }
 
 async function resolveKnownAgent(

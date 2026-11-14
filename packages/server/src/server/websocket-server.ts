@@ -13,7 +13,11 @@ import type { AgentStorage } from "./agent/agent-storage.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import type pino from "pino";
-import type { ProjectRegistry, WorkspaceRegistry } from "./workspace-registry.js";
+import type {
+  PersistedWorkspaceRecord,
+  ProjectRegistry,
+  WorkspaceRegistry,
+} from "./workspace-registry.js";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import { startDurableRecordExpiry } from "./durable-record-expiry.js";
 import type { ScheduleService } from "./schedule/service.js";
@@ -101,6 +105,12 @@ import {
   type KnownAgentLookup,
   type SlowRequestAgent,
 } from "./websocket/slow-request-agent.js";
+import {
+  describeSlowRequestWorkspace,
+  type KnownWorkspaceLookup,
+  type SlowRequestWorkspace,
+} from "./websocket/slow-request-workspace.js";
+import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
 import { getProcessMemoryDiagnostics, getProcessUptimeSeconds } from "./process-diagnostics.js";
 import {
   CLIENT_SHUTDOWN_RPC_REASON,
@@ -171,7 +181,8 @@ interface SocketLogState {
   attachLogDeferred: boolean;
 }
 
-interface SlowRequestKind extends SessionRequestDescription, SlowRequestAgent {
+interface SlowRequestKind
+  extends SessionRequestDescription, SlowRequestAgent, SlowRequestWorkspace {
   clientId: string;
 }
 
@@ -374,6 +385,12 @@ function createNoopWorkspaceRegistry(): WorkspaceRegistry {
     archive: async () => {},
     remove: async () => {},
   };
+}
+
+function knownWorkspaceRecord(
+  workspace: PersistedWorkspaceRecord | null,
+): { workspaceId: string; projectId: string } | null {
+  return workspace ? { workspaceId: workspace.workspaceId, projectId: workspace.projectId } : null;
 }
 
 function toServerCapabilityState(params: {
@@ -634,6 +651,20 @@ export class VoiceAssistantWebSocketServer {
         ...this.agentManager.listAgents({ includeInternal: true }),
         ...(await this.agentStorage.list()),
       ].map((agent) => ({ id: agent.id, provider: agent.provider })),
+  };
+  // Names the workspace behind a slow request by its ids; read only when a request was slow.
+  private readonly knownWorkspaces: KnownWorkspaceLookup = {
+    get: async (id) => knownWorkspaceRecord(await this.workspaceRegistry.get(id)),
+    forDirectory: async (cwd) => {
+      const workspaces = await this.workspaceRegistry.list();
+      const workspaceId = resolveWorkspaceIdForPath(cwd, workspaces);
+      return knownWorkspaceRecord(
+        workspaces.find((workspace) => workspace.workspaceId === workspaceId) ?? null,
+      );
+    },
+    hasProject: async (id) => (await this.projectRegistry.get(id)) !== null,
+    countProjects: async () =>
+      (await this.projectRegistry.list()).filter((project) => !project.archivedAt).length,
   };
   private readonly unusedSocketDigest = new RepeatDigest<UnusedSocketKind>();
   private readonly socketLogStates = new WeakMap<WebSocketLike, SocketLogState>();
@@ -2490,8 +2521,8 @@ export class VoiceAssistantWebSocketServer {
 
   // Polling requests are slow in the same way every minute. After the first report of a kind
   // they are folded into ws_slow_request_summary, which leaves one-off slow requests visible.
-  // A request aimed at an agent is a kind of its own per agent, so each agent's first slow
-  // request keeps its own line.
+  // A request aimed at an agent or a workspace is a kind of its own per agent and per workspace,
+  // so each one's first slow request keeps its own line.
   private async logSlowRequest(
     ws: WebSocketLike,
     connection: SessionConnection,
@@ -2499,9 +2530,10 @@ export class VoiceAssistantWebSocketServer {
     durationMs: number,
   ): Promise<void> {
     const inflightRequests = connection.session.getRuntimeMetrics().inflightRequests;
-    const description: SessionRequestDescription & SlowRequestAgent = {
+    const description: SessionRequestDescription & SlowRequestAgent & SlowRequestWorkspace = {
       ...describeSessionRequest(request),
       ...(await describeSlowRequestAgent(request, this.knownAgents)),
+      ...(await describeSlowRequestWorkspace(request, this.knownWorkspaces)),
     };
     const kind = { ...description, clientId: connection.clientId };
     const kindKey = JSON.stringify([
@@ -2511,6 +2543,8 @@ export class VoiceAssistantWebSocketServer {
       kind.method,
       kind.agentId,
       kind.provider,
+      kind.workspaceId,
+      kind.projectId,
     ]);
     if (!this.slowRequestDigest.record(kindKey, kind, durationMs)) return;
     this.socketLogger(ws).warn(
