@@ -1,16 +1,34 @@
 import { constants as perfConstants, monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  EVENT_LOOP_DELAY_POLL_MS,
   EventLoopDelayWindow,
   GcPauseWindow,
   observeGcPauses,
+  startEventLoopStallObservers,
   type EventLoopDelayHistogram,
   type GcPause,
 } from "./event-loop-stalls.js";
 
 const MS = 1e6;
+
+function exposeGc(): () => void {
+  setFlagsFromString("--expose-gc");
+  return runInNewContext("gc") as () => void;
+}
+
+function holdMainThread(ms: number): void {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < ms) {
+    // Hold the main thread the way a long synchronous task does.
+  }
+}
+
+function nextTasks(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function fakeHistogram(): EventLoopDelayHistogram & { max: number } {
   return {
@@ -81,14 +99,11 @@ describe("EventLoopDelayWindow", () => {
     histogram.enable();
     try {
       const window = new EventLoopDelayWindow(histogram);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await nextTasks(30);
       window.poll();
-      const stallStartedAt = Date.now();
-      while (Date.now() - stallStartedAt < 150) {
-        // Hold the main thread the way a long synchronous task does.
-      }
+      holdMainThread(150);
       const stallEndedAt = Date.now();
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await nextTasks(30);
       window.poll();
 
       const snapshot = window.snapshotAndReset();
@@ -104,12 +119,19 @@ describe("EventLoopDelayWindow", () => {
 describe("GcPauseWindow", () => {
   const major = perfConstants.NODE_PERFORMANCE_GC_MAJOR;
   const minor = perfConstants.NODE_PERFORMANCE_GC_MINOR;
+  const incremental = perfConstants.NODE_PERFORMANCE_GC_INCREMENTAL;
+  const weakCallbacks = perfConstants.NODE_PERFORMANCE_GC_WEAKCB;
 
   it("counts full collections and names the longest pause of any kind", () => {
     const window = new GcPauseWindow();
+    // Incremental marking and weak callbacks come as entries of their own (allocation churn on
+    // Node 24 gives one incremental entry per full one); they are not further full collections.
     const pauses: GcPause[] = [
       { kind: minor, durationMs: 3.1, at: 1_000.4 },
+      { kind: incremental, durationMs: 6.3, at: 1_990 },
       { kind: major, durationMs: 84.24, at: 2_000.6 },
+      { kind: weakCallbacks, durationMs: 0.4, at: 2_085 },
+      { kind: incremental, durationMs: 5, at: 2_990 },
       { kind: major, durationMs: 12, at: 3_000 },
     ];
     for (const pause of pauses) window.record(pause);
@@ -138,8 +160,7 @@ describe("GcPauseWindow", () => {
 
 describe("observeGcPauses", () => {
   it("reports a full collection with its kind, duration and start time", async () => {
-    setFlagsFromString("--expose-gc");
-    const collectGarbage = runInNewContext("gc") as () => void;
+    const collectGarbage = exposeGc();
     const pauses: GcPause[] = [];
     const stop = observeGcPauses((pause) => pauses.push(pause));
     try {
@@ -159,8 +180,7 @@ describe("observeGcPauses", () => {
   });
 
   it("dates a pause on the wall clock after it drifted from the monotonic timeline", async () => {
-    setFlagsFromString("--expose-gc");
-    const collectGarbage = runInNewContext("gc") as () => void;
+    const collectGarbage = exposeGc();
     // The wall clock of a daemon up for two days, adjusted 7.7s away from performance.timeOrigin
     // plus the monotonic time.
     const driftMs = 7_671;
@@ -181,6 +201,66 @@ describe("observeGcPauses", () => {
       expect(full!.at).toBeLessThanOrEqual(wallNow());
     } finally {
       stop();
+    }
+  });
+});
+
+// The observers the daemon's metrics windows read; the tests above cover their parts on their own.
+describe("startEventLoopStallObservers", () => {
+  it("feeds the process's GC pauses into its window until stopped", async () => {
+    const collectGarbage = exposeGc();
+    const observers = startEventLoopStallObservers();
+    try {
+      collectGarbage();
+      // Entries reach observers after the task that collected.
+      await nextTasks(20);
+      expect(observers.gc.snapshotAndReset().major).toBeGreaterThanOrEqual(1);
+    } finally {
+      observers.stop();
+    }
+
+    collectGarbage();
+    await nextTasks(20);
+    expect(observers.gc.snapshotAndReset()).toEqual({ major: 0, majorMaxMs: 0, maxMs: 0 });
+  });
+
+  it("measures the event loop delay until stopped", async () => {
+    const observers = startEventLoopStallObservers();
+    try {
+      await nextTasks(30);
+      holdMainThread(150);
+      await nextTasks(30);
+      const snapshot = observers.eventLoop.snapshotAndReset();
+      expect(snapshot.maxMs).toBeGreaterThanOrEqual(100);
+      expect(snapshot.maxAt).toBeDefined();
+    } finally {
+      observers.stop();
+    }
+
+    holdMainThread(150);
+    await nextTasks(30);
+    expect(observers.eventLoop.snapshotAndReset().maxMs).toBe(0);
+  });
+
+  it("looks for a new longest delay every EVENT_LOOP_DELAY_POLL_MS until stopped", () => {
+    vi.useFakeTimers();
+    const poll = vi.spyOn(EventLoopDelayWindow.prototype, "poll");
+    try {
+      const observers = startEventLoopStallObservers();
+      try {
+        vi.advanceTimersByTime(EVENT_LOOP_DELAY_POLL_MS - 1);
+        expect(poll).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(EVENT_LOOP_DELAY_POLL_MS + 1);
+        expect(poll).toHaveBeenCalledTimes(2);
+      } finally {
+        observers.stop();
+      }
+
+      vi.advanceTimersByTime(EVENT_LOOP_DELAY_POLL_MS * 3);
+      expect(poll).toHaveBeenCalledTimes(2);
+    } finally {
+      poll.mockRestore();
+      vi.useRealTimers();
     }
   });
 });
