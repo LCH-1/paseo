@@ -7,7 +7,11 @@ import type {
   AgentFeature,
   AgentModelDefinition,
   AgentMode,
+  AgentPersistenceHandle,
+  AgentResumeSessionOptions,
+  AgentSession,
   AgentSessionConfig,
+  AgentStreamEvent,
   ProviderCatalog,
 } from "./agent-sdk-types.js";
 
@@ -57,6 +61,37 @@ const mockState = vi.hoisted(() => {
     runtimeModels: new Map<string, AgentModelDefinition[]>(),
     cursorListFeaturesConfigs: [] as AgentSessionConfig[],
     codexNativeArchiveCalls: [] as Array<{ state: "archive" | "restore"; handle: unknown }>,
+    resumedSessions: [] as Array<{
+      provider: string;
+      handle: AgentPersistenceHandle;
+      purpose: AgentResumeSessionOptions["purpose"];
+    }>,
+    /** Resumes a session whose history splits like the Claude and Codex readers' do. */
+    resumeSplitHistorySession(
+      provider: string,
+      handle: AgentPersistenceHandle,
+      options: AgentResumeSessionOptions | undefined,
+    ): AgentSession {
+      this.resumedSessions.push({ provider, handle, purpose: options?.purpose });
+      const timeline: AgentStreamEvent[] = [
+        { type: "timeline", provider, item: { type: "assistant_message", text: "Parent row" } },
+      ];
+      const rest: AgentStreamEvent[] = [
+        { type: "provider_subagent", provider, event: { type: "upsert", id: "sub-1" } },
+      ];
+      async function* yieldEach(events: AgentStreamEvent[]): AsyncGenerator<AgentStreamEvent> {
+        yield* events;
+      }
+      return {
+        provider,
+        id: handle.sessionId,
+        streamHistory: () => yieldEach([...rest, ...timeline]),
+        streamHistoryTimelineFirst: () => ({
+          timeline: yieldEach(timeline),
+          rest: yieldEach(rest),
+        }),
+      } satisfies Partial<AgentSession> as AgentSession;
+    },
     reset() {
       this.constructorArgs.claude = [];
       this.constructorArgs.codex = [];
@@ -71,6 +106,7 @@ const mockState = vi.hoisted(() => {
       this.runtimeModels.clear();
       this.cursorListFeaturesConfigs = [];
       this.codexNativeArchiveCalls = [];
+      this.resumedSessions = [];
     },
   };
 });
@@ -105,8 +141,13 @@ vi.mock("./providers/claude/agent.js", async () => {
         throw new Error("not implemented");
       }
 
-      async resumeSession(): Promise<never> {
-        throw new Error("not implemented");
+      async resumeSession(
+        handle: AgentPersistenceHandle,
+        _overrides?: Partial<AgentSessionConfig>,
+        _launchContext?: unknown,
+        options?: AgentResumeSessionOptions,
+      ): Promise<AgentSession> {
+        return mockState.resumeSplitHistorySession(this.provider, handle, options);
       }
 
       async fetchCatalog(): Promise<ProviderCatalog> {
@@ -165,8 +206,13 @@ vi.mock("./providers/codex-app-server-agent.js", () => ({
       throw new Error("not implemented");
     }
 
-    async resumeSession(): Promise<never> {
-      throw new Error("not implemented");
+    async resumeSession(
+      handle: AgentPersistenceHandle,
+      _overrides?: Partial<AgentSessionConfig>,
+      _launchContext?: unknown,
+      options?: AgentResumeSessionOptions,
+    ): Promise<AgentSession> {
+      return mockState.resumeSplitHistorySession(this.provider, handle, options);
     }
 
     async fetchCatalog(): Promise<ProviderCatalog> {
@@ -664,6 +710,46 @@ test("new provider extending codex archives and unarchives its native sessions",
     { state: "restore", handle: { ...handle, provider: "codex" } },
   ]);
 });
+
+// The agent manager answers a closed agent's first timeline page early only through this split.
+test.each([
+  ["claude", "claude"],
+  ["codex", "codex"],
+  ["custom-claude", "claude"],
+  ["my-codex", "codex"],
+])(
+  "%s history sessions keep the timeline-first split under the registered provider id",
+  async (provider, baseProvider) => {
+    const registry = buildProviderRegistry(logger, {
+      providerOverrides: {
+        "custom-claude": { extends: "claude", label: "Custom Claude" },
+        "my-codex": { extends: "codex", label: "My Codex" },
+      },
+    });
+    const client = registry[provider].createClient(logger);
+    const handle = { provider, sessionId: "thread-1", nativeHandle: "thread-1" };
+
+    const session = await client.resumeSession(handle, undefined, undefined, {
+      purpose: "history",
+    });
+    const stages = session.streamHistoryTimelineFirst?.();
+
+    expect(stages).toBeDefined();
+    const timeline: AgentStreamEvent[] = [];
+    for await (const event of stages!.timeline) timeline.push(event);
+    const rest: AgentStreamEvent[] = [];
+    for await (const event of stages!.rest) rest.push(event);
+    expect(timeline).toEqual([
+      { type: "timeline", provider, item: { type: "assistant_message", text: "Parent row" } },
+    ]);
+    expect(rest).toEqual([
+      { type: "provider_subagent", provider, event: { type: "upsert", id: "sub-1" } },
+    ]);
+    expect(mockState.resumedSessions).toEqual([
+      { provider: baseProvider, handle: { ...handle, provider: baseProvider }, purpose: "history" },
+    ]);
+  },
+);
 
 test("built-in OMP override keeps the real OMP adapter enabled and launchable", async () => {
   const omp = new FakeOmp(["custom-omp"]);

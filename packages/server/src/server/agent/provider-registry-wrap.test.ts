@@ -2,10 +2,12 @@ import { describe, expect, test } from "vitest";
 
 import type {
   AgentCapabilityFlags,
+  AgentHistoryStages,
   AgentPromptInput,
   AgentSession,
   AgentStreamEvent,
   AgentRuntimeInfo,
+  AgentUsageSession,
   SteerActiveTurnOptions,
   SteerResult,
   ImportedTimelineEntry,
@@ -21,7 +23,9 @@ type OptionalAgentSessionMethodName = {
 }[keyof AgentSession];
 
 const OPTIONAL_AGENT_SESSION_METHOD_NAMES = [
+  "usageSession",
   "steerActiveTurn",
+  "streamHistoryTimelineFirst",
   "listCommands",
   "setModel",
   "setThinkingOption",
@@ -31,6 +35,7 @@ const OPTIONAL_AGENT_SESSION_METHOD_NAMES = [
   "revertBoth",
   "tryHandleOutOfBand",
   "getRunningBackgroundWorkIds",
+  "releaseIdleRuntime",
 ] as const satisfies readonly OptionalAgentSessionMethodName[];
 
 type MissingOptionalAgentSessionMethod = Exclude<
@@ -59,20 +64,68 @@ const RUNTIME_INFO: AgentRuntimeInfo = {
   sessionId: "session-1",
 };
 
+const USAGE_SESSION: AgentUsageSession = {
+  provider: "claude",
+  env: {},
+  sessionKey: "usage-1",
+};
+
+// What the provider reads for each stage, still labeled with the provider's own id.
+const HISTORY_TIMELINE: AgentStreamEvent[] = [
+  {
+    type: "timeline",
+    provider: "claude",
+    item: { type: "user_message", text: "Find the bug", messageId: "user-1" },
+    timestamp: "2026-11-01T00:00:00.000Z",
+  },
+  {
+    type: "timeline",
+    provider: "claude",
+    item: { type: "assistant_message", text: "Looking", messageId: "assistant-1" },
+    turnId: "turn-1",
+    timestamp: "2026-11-01T00:00:01.000Z",
+  },
+];
+
+const HISTORY_REST: AgentStreamEvent[] = [
+  {
+    type: "provider_subagent",
+    provider: "claude",
+    event: { type: "upsert", id: "sub-1", title: "Explore", status: "completed" },
+  },
+  {
+    type: "provider_subagent",
+    provider: "claude",
+    event: { type: "timeline", id: "sub-1", item: { type: "assistant_message", text: "Found" } },
+  },
+];
+
+function underProvider(provider: string, events: AgentStreamEvent[]): AgentStreamEvent[] {
+  return events.map((event) => ({ ...event, provider }));
+}
+
 class FakeSession implements AgentSession {
   readonly provider = "claude";
   id = "session-1";
   capabilities = CAPABILITIES;
   initialTimeline: ImportedTimelineEntry[] = [
-    { item: { type: "assistant_message", id: "initial", text: "Provider setup" } },
+    { item: { type: "assistant_message", messageId: "initial", text: "Provider setup" } },
   ];
   readonly steers: Array<{ prompt: AgentPromptInput; options: SteerActiveTurnOptions }> = [];
   readonly features = [];
   readonly recordedCalls: string[] = [];
+  /** The stage each history event was read from, in read order. */
+  readonly historyStageReads: string[] = [];
+  historyRestFailure: Error | null = null;
+
+  usageSession() {
+    this.recordedCalls.push("usageSession");
+    return USAGE_SESSION;
+  }
 
   async run() {
     this.recordedCalls.push("run");
-    return { timeline: [] };
+    return { sessionId: "session-1", finalText: "", timeline: [] };
   }
 
   async startTurn() {
@@ -97,6 +150,25 @@ class FakeSession implements AgentSession {
   async *streamHistory() {
     this.recordedCalls.push("streamHistory");
     yield* emptyHistory();
+  }
+
+  streamHistoryTimelineFirst(): AgentHistoryStages {
+    this.recordedCalls.push("streamHistoryTimelineFirst");
+    return {
+      timeline: this.readHistoryStage("timeline", HISTORY_TIMELINE),
+      rest: this.readHistoryStage("rest", HISTORY_REST),
+    };
+  }
+
+  private async *readHistoryStage(
+    stage: "timeline" | "rest",
+    events: AgentStreamEvent[],
+  ): AsyncGenerator<AgentStreamEvent> {
+    for (const event of events) {
+      this.historyStageReads.push(stage);
+      yield event;
+    }
+    if (stage === "rest" && this.historyRestFailure) throw this.historyRestFailure;
   }
 
   async getRuntimeInfo() {
@@ -145,6 +217,11 @@ class FakeSession implements AgentSession {
     this.recordedCalls.push("close");
   }
 
+  async releaseIdleRuntime(_idleForMs: number) {
+    this.recordedCalls.push("releaseIdleRuntime");
+    return true;
+  }
+
   async listCommands() {
     this.recordedCalls.push("listCommands");
     return [];
@@ -190,12 +267,30 @@ async function* emptyHistory(): AsyncGenerator<AgentStreamEvent> {
   }
 }
 
+async function drainInto(
+  events: AsyncGenerator<AgentStreamEvent>,
+  into: AgentStreamEvent[],
+): Promise<void> {
+  for await (const event of events) into.push(event);
+}
+
+async function drain(events: AsyncGenerator<AgentStreamEvent>): Promise<AgentStreamEvent[]> {
+  const drained: AgentStreamEvent[] = [];
+  await drainInto(events, drained);
+  return drained;
+}
+
 describe("wrapSessionProvider", () => {
   test("forwards every optional AgentSession method", async () => {
     const session = new FakeSession();
     const wrapped = wrapSessionProvider("custom-claude", session);
 
+    for (const name of OPTIONAL_AGENT_SESSION_METHOD_NAMES) {
+      expect(typeof wrapped[name], name).toBe("function");
+    }
+    expect(wrapped.usageSession?.()).toEqual(USAGE_SESSION);
     await wrapped.steerActiveTurn?.("follow-up", { expectedTurnId: "turn-1" });
+    wrapped.streamHistoryTimelineFirst?.();
     await wrapped.listCommands?.();
     await wrapped.setModel?.("sonnet");
     await wrapped.setThinkingOption?.("high");
@@ -206,12 +301,15 @@ describe("wrapSessionProvider", () => {
     const handler = wrapped.tryHandleOutOfBand?.("/compact");
     await handler?.run({ emit: () => {} });
     expect(wrapped.getRunningBackgroundWorkIds?.()).toEqual(["toolu_background"]);
+    expect(await wrapped.releaseIdleRuntime?.(60_000)).toBe(true);
 
     expect(session.steers).toEqual([
       { prompt: "follow-up", options: { expectedTurnId: "turn-1" } },
     ]);
     expect(session.recordedCalls).toEqual([
+      "usageSession",
       "steerActiveTurn",
+      "streamHistoryTimelineFirst",
       "listCommands",
       "setModel",
       "setThinkingOption",
@@ -222,8 +320,49 @@ describe("wrapSessionProvider", () => {
       "tryHandleOutOfBand",
       "tryHandleOutOfBand.run",
       "getRunningBackgroundWorkIds",
+      "releaseIdleRuntime",
     ]);
   });
+
+  test("forwards timeline-first history stage by stage under the wrapper's provider", async () => {
+    const session = new FakeSession();
+    const wrapped = wrapSessionProvider("custom-claude", session);
+
+    const stages = wrapped.streamHistoryTimelineFirst?.();
+    expect(stages).toBeDefined();
+    const timeline = await drain(stages!.timeline);
+    // The manager answers from the timeline before it reads the rest.
+    expect(session.historyStageReads).toEqual(["timeline", "timeline"]);
+    const rest = await drain(stages!.rest);
+
+    // A derived provider's subagent events must seed under its own id, as streamHistory's do.
+    expect(timeline).toEqual(underProvider("custom-claude", HISTORY_TIMELINE));
+    expect(rest).toEqual(underProvider("custom-claude", HISTORY_REST));
+    expect(session.historyStageReads).toEqual(["timeline", "timeline", "rest", "rest"]);
+    expect(session.recordedCalls).toEqual(["streamHistoryTimelineFirst"]);
+  });
+
+  test("fails the rest of a timeline-first history when the provider's rest fails", async () => {
+    const session = new FakeSession();
+    const failure = new Error("Subagent transcript unreadable");
+    session.historyRestFailure = failure;
+    const stages = wrapSessionProvider("custom-claude", session).streamHistoryTimelineFirst!();
+
+    expect(await drain(stages.timeline)).toEqual(underProvider("custom-claude", HISTORY_TIMELINE));
+    const rest: AgentStreamEvent[] = [];
+    // The manager drops the timeline it already answered with only when this rejects.
+    await expect(drainInto(stages.rest, rest)).rejects.toBe(failure);
+    expect(rest).toEqual(underProvider("custom-claude", HISTORY_REST));
+  });
+
+  test("leaves timeline-first history unavailable when the provider cannot split it", () => {
+    const session: AgentSession = new FakeSession();
+    session.streamHistoryTimelineFirst = undefined;
+    expect(
+      wrapSessionProvider("custom-claude", session).streamHistoryTimelineFirst,
+    ).toBeUndefined();
+  });
+
   test("keeps provider-owned session values live", () => {
     const session = new FakeSession();
     const wrapped = wrapSessionProvider("custom-claude", session);
