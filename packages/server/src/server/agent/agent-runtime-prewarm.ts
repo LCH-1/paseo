@@ -4,7 +4,10 @@ import type { AgentSession } from "./agent-sdk-types.js";
 
 /** How long a client has to stay on an agent before its process starts, so flicking through tabs starts none. */
 export const RUNTIME_PREWARM_FOCUS_DWELL_MS = 1_000;
-/** Processes started ahead of a send at once. Each Claude process holds about 100 MB. */
+/**
+ * Processes started ahead of a send that wait for it at once. A claude.exe measured about 190 MB
+ * of working set on average, and up to about 800 MB private in use.
+ */
 export const RUNTIME_PREWARM_MAX_UNUSED = 2;
 /** Below this much free memory no process is started ahead of a send. */
 export const RUNTIME_PREWARM_MIN_FREE_MEMORY_BYTES = 1024 * 1024 * 1024;
@@ -62,7 +65,8 @@ type ReleaseReason = "unused" | "evicted";
  * Starts the provider process of the agent a client looks at, so the first send to it does not
  * wait for the process to start. Only sessions that implement prewarmRuntime take part: Claude
  * does, Codex does not. A started process nobody sends to within `unusedReleaseMs` is stopped
- * again, and at most `maxUnused` such processes run at once.
+ * again, and at most `maxUnused` such processes wait at once: making room for another stops the
+ * oldest, which may still be exiting while the new one starts.
  */
 export class AgentRuntimePrewarmer {
   private readonly host: AgentRuntimePrewarmHost;
