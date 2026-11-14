@@ -1371,10 +1371,13 @@ test("renewals with no slow or failed call are summed up in one info line per ho
 
 test("a renewal with a failed call keeps an info line of its own", async () => {
   let now = 0;
-  let fails = false;
+  let fails: "no" | "throws" | "reports" = "no";
   const info: unknown[][] = [];
+  const warned: unknown[] = [];
   const registry = new UsageSourceRegistry(() => now, 300_000, {
-    warn: () => {},
+    warn: (_fields: unknown, msg?: string) => {
+      warned.push(msg);
+    },
     info: (...args: unknown[]) => {
       info.push(args);
     },
@@ -1385,7 +1388,8 @@ test("a renewal with a failed call keeps an info line of its own", async () => {
       id: "source",
       discover: async () => [{ key: "a", input: "a" }],
       fetch: async () => {
-        if (fails) throw new Error("vendor said no");
+        if (fails === "throws") throw new Error("vendor said no");
+        if (fails === "reports") return { status: "error", error: "vendor said no" };
         return { status: "available", windows: [] };
       },
     }),
@@ -1394,16 +1398,20 @@ test("a renewal with a failed call keeps an info line of its own", async () => {
   await settle();
   expect(info).toEqual([]);
 
-  fails = true;
+  fails = "throws";
+  await registry.listReports({ forceRefresh: true });
+  await settle();
+  // A source that reports its own error has no warning; the renewal's line is all there is.
+  fails = "reports";
   await registry.listReports({ forceRefresh: true });
   await settle();
 
-  expect(info).toEqual([
-    [
-      { group: "source", reason: "forced", discoveryMs: 0, fetchMs: 0, reports: 1, failed: 1 },
-      "Usage source group renewed",
-    ],
-  ]);
+  const renewed = [
+    { group: "source", reason: "forced", discoveryMs: 0, fetchMs: 0, reports: 1, failed: 1 },
+    "Usage source group renewed",
+  ];
+  expect(info).toEqual([renewed, renewed]);
+  expect(warned).toEqual(["Usage fetch failed"]);
 });
 
 test("a renewal that lists no account is logged at debug unless a discovery took over 500ms", async () => {
@@ -1672,6 +1680,56 @@ test("slow renewals of an agent's report behind the host's polls are folded into
     ],
   ]);
   expect(JSON.stringify(lines)).not.toMatch(/agent-only|someone@example.com|token/);
+});
+
+test("quick renewals of an agent's report behind the host's polls log no slow call", async () => {
+  let now = 0;
+  const lines: unknown[][] = [];
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    {
+      warn: () => {},
+      info: (...args: unknown[]) => {
+        lines.push(args);
+      },
+    },
+    {
+      hasAgent: () => true,
+      usageSession: () => ({ provider: "claude", env: {}, sessionKey: "launch" }),
+    },
+  );
+  let agentFetches = 0;
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    // The agent runs under a login the host does not list, so no host renewal fetches its report.
+    discover: async (scope) =>
+      scope.kind === "global"
+        ? [{ key: "host", input: { token: "host-token" } }]
+        : [{ key: "agent-only", input: { token: "agent-token" } }],
+    fetch: async (input) => {
+      if (JSON.stringify(input).includes("agent-token")) {
+        agentFetches++;
+        await settle();
+        // As long as a call can take without being named slow.
+        now += 500;
+      }
+      return { status: "available", windows: [] };
+    },
+  });
+  await registry.listReports({ agentId: "agent" });
+  for (let minute = 1; minute <= 126; minute++) {
+    now = Math.max(now, minute * 60_000);
+    await registry.listReports();
+    for (let step = 0; step < 4; step++) await settle();
+  }
+
+  // The renewals behind the answers ran, and none of them was slow.
+  expect(agentFetches).toBe(26);
+  expect(
+    lines.filter(([, msg]) => typeof msg === "string" && msg.startsWith("Usage source call slow")),
+  ).toEqual([]);
 });
 
 test("an account added to the host appears on a forced refresh or once the cache window ends", async () => {

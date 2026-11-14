@@ -508,9 +508,10 @@ export class UsageSourceRegistry {
   /**
    * One line per renewal, so the time spent discovering and fetching can be read from the log.
    * Its slow source calls, in the order they finished, ride on the same line rather than adding a
-   * line each every five minutes, and its failed calls are counted there (each failure has its own
-   * warning). A renewal with neither is logged at debug and summed up at info; see
-   * QUIET_RENEWAL_SUMMARY_WINDOW_MS.
+   * line each every five minutes, and its failed calls are counted there. A thrown call also has a
+   * warning of its own, but an error report a source returns, or a fetch past its deadline, has no
+   * other line, so a renewal with a failure stays at info. A renewal with neither is logged at
+   * debug and summed up at info; see QUIET_RENEWAL_SUMMARY_WINDOW_MS.
    */
   private async logRenewal(
     group: HostGroup,
