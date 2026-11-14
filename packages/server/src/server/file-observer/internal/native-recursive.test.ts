@@ -942,6 +942,13 @@ async function createSplitFixture(options: {
   };
 }
 
+/** Lets what was scheduled with setImmediate run. */
+async function nextTurns(count = 3): Promise<void> {
+  for (let index = 0; index < count; index += 1) {
+    await new Promise((done) => setImmediate(done));
+  }
+}
+
 /** How the platform names a watched directory that was deleted or moved away. */
 function vanishedWatchFilename(directory: string): string {
   return process.platform === "win32" ? `\\\\?\\${directory}` : directory;
@@ -1180,6 +1187,73 @@ test("an ignore update closes the watch of a directory it now ignores and reopen
   }
 });
 
+test("a top-level directory created while the root's own watch overflowed is still watched", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
+  try {
+    const added = join(fixture.root, "added");
+    const early = join(added, "early.txt");
+    await mkdir(added);
+    await writeFile(early, "early");
+    // The root's report naming `added` was lost; all that arrives is that something was.
+    fixture.fake.liveFor(fixture.root).emit("rename", null);
+    await expect
+      .poll(() => fixture.fake.live(), { timeout: 10_000 })
+      .toContainEqual({ directory: added, recursive: true });
+    await expect.poll(() => fixture.has("create", early), { timeout: 10_000 }).toBe(true);
+
+    // An edit in place inside it is reported by its own watch.
+    await writeFile(early, "edited");
+    fixture.fake.liveFor(added).emit("change", "early.txt");
+    await expect.poll(() => fixture.has("update", early)).toBe(true);
+    expect(fixture.errors).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+}, 25_000);
+
+test("a top-level directory a scan of the root finds without a watch gets one", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
+  try {
+    const added = join(fixture.root, "added");
+    await mkdir(added);
+    // Reported as a change only, the way a coalesced creation can be: no rename names it.
+    fixture.fake.liveFor(fixture.root).emit("change", "added");
+    await expect
+      .poll(() => fixture.fake.live(), { timeout: 10_000 })
+      .toContainEqual({ directory: added, recursive: true });
+    expect(fixture.errors).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+}, 20_000);
+
+test("a top-level directory only the safety audit finds gets a watch", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
+  try {
+    await fixture.settled();
+    const added = join(fixture.root, "added");
+    await mkdir(added);
+    const fullAudits = fixture.metrics.fullReconciliationCount;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    // A report below src arms the full safety audit; nothing ever names `added`.
+    fixture.fake.liveFor(fixture.src).emit("change", join("deep", "a.txt"));
+    // Up to the audit's five-minute bound, a second at a time so the scans' real reads settle.
+    for (let second = 0; second < 400; second += 1) {
+      if (fixture.metrics.fullReconciliationCount > fullAudits) break;
+      await vi.advanceTimersByTimeAsync(1_000);
+      await nextTurns(5);
+    }
+    vi.useRealTimers();
+    expect(fixture.metrics.fullReconciliationCount).toBeGreaterThan(fullAudits);
+    await expect
+      .poll(() => fixture.fake.live(), { timeout: 10_000 })
+      .toContainEqual({ directory: added, recursive: true });
+  } finally {
+    vi.useRealTimers();
+    await fixture.close();
+  }
+}, 20_000);
+
 test("a kept directory whose watch errors out while it stays is rescanned once watched again", async () => {
   const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0 });
   try {
@@ -1229,6 +1303,20 @@ test("the switch to a split keeps the recursive watch until every kept directory
     await fixture.close();
   }
 }, 20_000);
+
+test("a split that cannot reopen its recursive watch on the way back fails the observation", async () => {
+  const fixture = await createSplitFixture({ splitWatchAfterIgnoredEvents: 0, maxSplitWatches: 1 });
+  try {
+    expect(fixture.diagnostics().splitWatch).toBe(true);
+    // One kept directory more than the split may watch, and no handle left for the whole root.
+    await mkdir(join(fixture.root, "added"));
+    fixture.fake.refused.add(fixture.root);
+    fixture.fake.liveFor(fixture.root).emit("rename", "added");
+    await expect.poll(() => fixture.errors.map((error) => error.message)).toEqual(["EMFILE"]);
+  } finally {
+    await fixture.close();
+  }
+});
 
 // The platform's own watcher, where its behaviour (absolute names for a vanished directory, a
 // handle that follows a rename) is what the split has to get right.

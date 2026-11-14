@@ -283,6 +283,8 @@ class NativeRecursiveBackend implements ObservationBackend {
       this.host.queueEvent("update", base);
       // Lost events below `base`. A root scan is shallow; the safety audit it arms covers the rest.
       this.requestAudit(base, base !== this.host.root);
+      // What the root lost may have named a new kept directory, and only a sync watches one.
+      if (this.splitWatch && base === this.host.root) this.scheduleSplitSync();
       return;
     }
     const path = resolve(base, filename.toString());
@@ -387,8 +389,19 @@ class NativeRecursiveBackend implements ObservationBackend {
     this.splitDisabled = true;
     this.splitWatch = false;
     const split = this.watcher;
-    this.watcher = this.retiringWatcher ?? (this.host.isActive() ? this.openRootWatch(true) : null);
+    let recursive = this.retiringWatcher;
     this.retiringWatcher = null;
+    if (!recursive && this.host.isActive()) {
+      try {
+        recursive = this.openRootWatch(true);
+      } catch (error) {
+        // Without it nothing outside the kept directories is watched any more. The failed
+        // observation closes the split watches, and its subscriber falls back to polling.
+        this.host.fail(toError(error));
+        return;
+      }
+    }
+    this.watcher = recursive;
     split?.close();
     for (const [key, subWatch] of this.subWatches) this.detachSubWatch(key, subWatch);
     this.suspectSubWatches.clear();
@@ -407,7 +420,19 @@ class NativeRecursiveBackend implements ObservationBackend {
   }
 
   private scheduleSplitSync(): void {
-    void this.syncSplitWatches();
+    void this.syncSplitWatches().catch((error: unknown) => {
+      if (this.host.isActive()) this.host.fail(toError(error));
+    });
+  }
+
+  /** A kept directory a scan of a split root found with no watch of its own (its report was lost). */
+  private watchFoundDirectories(directories: Iterable<string>): void {
+    if (!this.splitWatch) return;
+    for (const directory of directories) {
+      if (this.subWatches.has(this.paths.key(directory))) continue;
+      this.scheduleSplitSync();
+      return;
+    }
   }
 
   /** The directories directly below the root that the ignore list keeps, by key; null if unlisted. */
@@ -465,7 +490,8 @@ class NativeRecursiveBackend implements ObservationBackend {
       if (current) this.detachSubWatch(key, current);
       this.subWatches.set(key, subWatch);
       if (covered) continue;
-      // Entries written before this watch opened went unreported: scan for them.
+      // Entries written before this watch opened went unreported: scan for them. This finds them
+      // in a directory the inventory knows; the root scan below finds one it does not know whole.
       this.requestAudit(directory, true);
       attached = true;
     }
@@ -571,6 +597,7 @@ class NativeRecursiveBackend implements ObservationBackend {
           this.queueRemovedDirectories(next.directories, this.directories);
         }
         this.replaceInventory(next);
+        this.watchFoundDirectories(next.entries.get(this.host.root)?.directories ?? []);
         this.lastFullAuditAt = performance.now();
         this.host.metrics.fullReconciliationCount += 1;
       } else {
@@ -711,6 +738,7 @@ class NativeRecursiveBackend implements ObservationBackend {
     this.directories.add(directory);
     this.entries.set(directory, next);
     this.assertWithinLimit(this.files.size + this.directories.size);
+    if (directory === this.host.root) this.watchFoundDirectories(next.directories);
   }
 
   private async reconcileUnknownSubtree(directory: string, generation: number): Promise<void> {
