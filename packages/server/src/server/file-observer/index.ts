@@ -5,6 +5,8 @@ import { createNativeRecursiveBackend } from "./internal/native-recursive.js";
 import { createManagedObservation, type ManagedObservation } from "./internal/observation.js";
 import { createObserverPaths } from "./internal/paths.js";
 
+export { SIGNATURE_BASELINE_READ_MARGIN_MS } from "./internal/contracts.js";
+
 export type FileChangeType = "create" | "update" | "delete";
 
 export interface FileChange {
@@ -14,6 +16,22 @@ export interface FileChange {
 
 export interface FileObserverOptions {
   ignore?: string[];
+  /**
+   * Files and directories below the root (a directory covers what is below it) whose current state
+   * the subscriber already reflects. Their stat signature is taken before the watch starts, so a
+   * report that moves nothing about them (a Windows access-time commit) is dropped from the first
+   * one on instead of only from the second.
+   */
+  signatureBaseline?: string[];
+  /**
+   * When the subscriber last read the state of the baseline paths, in epoch milliseconds (the
+   * clock file times use). The baseline is the state when the watch starts and may already hold a
+   * change made after that read, which no report will bring: the filter would then keep it from
+   * the subscriber until the next real change. Once the watch is up, every baseline path changed
+   * after this (or less than `SIGNATURE_BASELINE_READ_MARGIN_MS` before it) is reported. Leave it
+   * out only when the subscriber reads after the watch starts.
+   */
+  signatureBaselineReadAt?: number;
 }
 
 export type FileObserverCallback = (error: Error | null, events: FileChange[]) => void;
@@ -45,9 +63,24 @@ export interface FileObserverDiagnostics {
   nativeShallowScanCount: number;
   /** Changes dropped because the path's stat signature did not move (Windows access-time updates). */
   nativeUnchangedChangeEventCount: number;
+  /** Native events dropped because an ignored directory covers their path. */
+  nativeIgnoredEventCount: number;
+  /** The live roots that dropped the most ignored events, with the ignored directories behind them. */
+  ignoredEventRoots: FileObserverIgnoredEventRoot[];
   lastReconciliationDurationMs: number;
   maxReconciliationDurationMs: number;
 }
+
+export interface FileObserverIgnoredEventRoot {
+  root: string;
+  ignoredEventCount: number;
+  /** The share an ignored directory directly below the root accounts for: what a split watch skips. */
+  rootLevelIgnoredEventCount: number;
+  splitWatch: boolean;
+  topIgnoredDirectories: Array<{ path: string; eventCount: number }>;
+}
+
+const MAX_REPORTED_IGNORED_EVENT_ROOTS = 5;
 
 export interface FileObserver {
   subscribe(
@@ -125,8 +158,12 @@ class FileObserverService implements FileObserver {
     let pendingReconciliationWorkCount = 0;
     let pendingClassificationCount = 0;
     let reconciliationInFlightCount = 0;
+    const ignoredEventRoots: FileObserverIgnoredEventRoot[] = [];
     for (const observation of observations) {
       const diagnostics = observation.getDiagnostics();
+      if (diagnostics.ignoredEvents.ignoredEventCount > 0) {
+        ignoredEventRoots.push(diagnostics.ignoredEvents);
+      }
       nativeHandleCount += diagnostics.nativeHandleCount;
       nativeTrackedFileCount += diagnostics.nativeTrackedFileCount;
       pendingEventCount += diagnostics.pendingEventCount;
@@ -143,6 +180,9 @@ class FileObserverService implements FileObserver {
       pendingClassificationCount,
       reconciliationInFlightCount,
       ...metrics,
+      ignoredEventRoots: ignoredEventRoots
+        .sort((left, right) => right.ignoredEventCount - left.ignoredEventCount)
+        .slice(0, MAX_REPORTED_IGNORED_EVENT_ROOTS),
     };
   }
 
@@ -173,6 +213,7 @@ function createObserverMetrics(): ObserverMetrics {
     nativeClassificationCount: 0,
     nativeShallowScanCount: 0,
     nativeUnchangedChangeEventCount: 0,
+    nativeIgnoredEventCount: 0,
     lastReconciliationDurationMs: 0,
     maxReconciliationDurationMs: 0,
   };
@@ -188,5 +229,6 @@ function emptyDiagnostics(): FileObserverDiagnostics {
     pendingClassificationCount: 0,
     reconciliationInFlightCount: 0,
     ...createObserverMetrics(),
+    ignoredEventRoots: [],
   };
 }

@@ -90,6 +90,153 @@ test("a fresh checkout read makes a newly initialized repository available to ca
   expect(realpathSync.native(repoRoot)).toBe(realpathSync.native(repo));
 }, 30_000);
 
+// Windows only: the repository watch takes a signature baseline there, which drops the
+// access-time reports that once brought in a change made before the watch started.
+test.runIf(process.platform === "win32")(
+  "a branch switch between the first read and the repository watch reaches the workspace",
+  async () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-late-metadata-watch-")));
+    const repo = path.join(root, "repo");
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repo, encoding: "utf8", stdio: "pipe" });
+    mkdirSync(repo);
+    git("init", "-q", "-b", "main");
+    writeFileSync(path.join(repo, "a.txt"), "a\n");
+    git("add", "a.txt");
+    git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "fixture");
+    const observer = createFileObserver();
+    let releaseWorkingTreeWatch!: () => void;
+    const workingTreeWatchReleased = new Promise<void>((resolve) => {
+      releaseWorkingTreeWatch = resolve;
+    });
+    let repositoryWatchStarted = false;
+    const fileObserver: FileObserver = {
+      subscribe: async (directory, callback, options) => {
+        // A slow working-tree scan at a busy boot holds up the repository watch behind it.
+        const repository = path.basename(directory) === ".git";
+        if (!repository) await workingTreeWatchReleased;
+        const subscription = await observer.subscribe(directory, callback, options);
+        if (repository) repositoryWatchStarted = true;
+        return subscription;
+      },
+      getDiagnostics: () => observer.getDiagnostics(),
+      close: () => observer.close(),
+    };
+    const service = new WorkspaceGitServiceImpl({
+      logger: pino({ enabled: false }),
+      paseoHome: path.join(root, "home"),
+      fileObserver,
+    });
+    const subscription = service.registerWorkspace({ cwd: repo }, () => {});
+    cleanup.push(async () => {
+      releaseWorkingTreeWatch();
+      subscription.unsubscribe();
+      await service.dispose();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    await vi.waitFor(() => expect(service.peekSnapshot(repo)?.git.currentBranch).toBe("main"), {
+      timeout: 10_000,
+    });
+    git("switch", "-q", "-c", "feature");
+    releaseWorkingTreeWatch();
+    await vi.waitFor(() => expect(repositoryWatchStarted).toBe(true), { timeout: 10_000 });
+    // Nothing touches the repository again: the watch itself has to bring the switch in.
+    await vi.waitFor(() => expect(service.peekSnapshot(repo)?.git.currentBranch).toBe("feature"), {
+      timeout: 5_000,
+    });
+  },
+  30_000,
+);
+
+// A linked worktree whose working-tree scan outlasts the main checkout's joins the repository
+// watch after it started, and after the watch reported that worktree's switch to the main
+// checkout alone. Later Git reads report nothing the baseline does not drop.
+test.runIf(process.platform === "win32")(
+  "a branch switch reported before its linked worktree joined the repository watch reaches it",
+  async () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-late-join-")));
+    const repo = path.join(root, "repo");
+    const worktree = path.join(root, "wt");
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" });
+    mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    writeFileSync(path.join(repo, "a.txt"), "a\n");
+    git(repo, "add", "a.txt");
+    git(repo, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "init");
+    git(repo, "worktree", "add", "-q", worktree, "-b", "wtbranch");
+    // Metadata at rest: only the switch below is new to the watch.
+    await new Promise((resolve) => setTimeout(resolve, 3_100));
+    const observer = createFileObserver();
+    let releaseMainWatch!: () => void;
+    const mainWatchReleased = new Promise<void>((resolve) => {
+      releaseMainWatch = resolve;
+    });
+    let releaseLinkedWatch!: () => void;
+    const linkedWatchReleased = new Promise<void>((resolve) => {
+      releaseLinkedWatch = resolve;
+    });
+    const reported: string[] = [];
+    const fileObserver: FileObserver = {
+      subscribe: async (directory, callback, options) => {
+        if (path.basename(directory) !== ".git") {
+          const linked = path.resolve(directory) === path.resolve(worktree);
+          await (linked ? linkedWatchReleased : mainWatchReleased);
+          return observer.subscribe(directory, callback, options);
+        }
+        return observer.subscribe(
+          directory,
+          (error, events) => {
+            for (const event of events) reported.push(path.relative(directory, event.path));
+            callback(error, events);
+          },
+          options,
+        );
+      },
+      getDiagnostics: () => observer.getDiagnostics(),
+      close: () => observer.close(),
+    };
+    const service = new WorkspaceGitServiceImpl({
+      logger: pino({ enabled: false }),
+      paseoHome: path.join(root, "home"),
+      fileObserver,
+    });
+    const subscriptions = [
+      service.registerWorkspace({ cwd: repo }, () => {}),
+      service.registerWorkspace({ cwd: worktree }, () => {}),
+    ];
+    cleanup.push(async () => {
+      releaseMainWatch();
+      releaseLinkedWatch();
+      for (const subscription of subscriptions) subscription.unsubscribe();
+      await service.dispose();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    await vi.waitFor(
+      () => expect(service.peekSnapshot(worktree)?.git.currentBranch).toBe("wtbranch"),
+      { timeout: 10_000 },
+    );
+    git(worktree, "switch", "-q", "-c", "feature");
+    releaseMainWatch();
+    // The repository watch reports the switch once it is up; the worktree has not joined.
+    const worktreeHead = path.join("worktrees", "wt", "HEAD");
+    await vi.waitFor(() => expect(reported).toContain(worktreeHead), { timeout: 10_000 });
+    expect(service.getMetrics().repositoryWorkspaceLinkCount).toBe(1);
+    releaseLinkedWatch();
+    await vi.waitFor(
+      () => {
+        expect(service.getMetrics().repositoryWorkspaceLinkCount).toBe(2);
+        expect(service.peekSnapshot(worktree)?.git.currentBranch).toBe("feature");
+        expect(service.peekObservedCheckout(worktree)?.currentBranch).toBe("feature");
+      },
+      { timeout: 5_000 },
+    );
+  },
+  30_000,
+);
+
 test("recursive observation updates tracked state and prunes ignored storms", async () => {
   const tempDir = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-git-observation-")));
   const repoDir = path.join(tempDir, "repo");
@@ -548,6 +695,10 @@ test("a background fetch that moves no ref leaves every workspace of the reposit
   git(repo, "remote", "add", "origin", origin);
   git(repo, "push", "-q", "-u", "origin", "main");
   git(repo, "fetch", "-q", "origin", "--prune");
+  // A repository at rest. Metadata written this close before the first read may be newer than
+  // what the read saw, so the repository watch reports it once it is up, and the refresh that
+  // follows would land in the fetch measured below.
+  await new Promise((resolve) => setTimeout(resolve, 3_100));
 
   let releaseFetch!: () => void;
   const fetchReleased = new Promise<void>((resolve) => {

@@ -120,3 +120,52 @@ test("an ignore update drains classifications queued below the new excluded root
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("the linux backend counts the reports it drops for an ignored directory", async () => {
+  const root = await mkdtemp(join(tmpdir(), "linux-ignored-count-"));
+  const ignored = join(root, "node_modules");
+  await mkdir(ignored);
+  const paths = createObserverPaths(process.platform);
+  let onRootChange: ((eventType: string, filename: string | null) => void) | null = null;
+  const observer = createFileObserver();
+  const metrics = observer.getDiagnostics();
+  const noted: string[] = [];
+  let active = true;
+  const backend = createLinuxBackend(
+    {
+      root,
+      metrics,
+      isActive: () => active,
+      isIgnored: (path) => paths.isInside(ignored, path),
+      ignoredRootOf: (path) => (paths.isInside(ignored, path) ? ignored : null),
+      noteIgnoredEvent: (ignoredRoot) => noted.push(ignoredRoot),
+      isPathInside: paths.isInside,
+      queueEvent: () => {},
+      fail: (error) => {
+        throw error;
+      },
+    },
+    paths,
+    (directory, listener) => {
+      if (directory === root) onRootChange = listener;
+      return {
+        close: () => {},
+        on: () => {},
+      } as never;
+    },
+  );
+  try {
+    await backend.start();
+    // The ignored directory gets no watch of its own; the root still reports the entry itself.
+    onRootChange?.("change", "node_modules");
+    onRootChange?.("rename", "node_modules");
+    onRootChange?.("change", "kept.txt");
+    expect(metrics.nativeIgnoredEventCount).toBe(2);
+    expect(noted).toEqual([ignored, ignored]);
+  } finally {
+    active = false;
+    await backend.close();
+    await observer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

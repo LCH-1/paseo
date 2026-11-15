@@ -278,7 +278,40 @@ function assertBuiltInDaemonManagementEnabled(settings: DesktopSettings): void {
   }
 }
 
-async function startDaemon(): Promise<DesktopDaemonStatus> {
+let startInFlight: Promise<DesktopDaemonStatus> | null = null;
+
+/**
+ * Starts the built-in daemon, or joins the start already under way: main starts it at launch and
+ * the renderer asks again once its window loads, and both have to end up with the one daemon.
+ */
+function startDaemon(): Promise<DesktopDaemonStatus> {
+  if (startInFlight) return startInFlight;
+  const attempt = launchDaemon().finally(() => {
+    if (startInFlight === attempt) startInFlight = null;
+  });
+  startInFlight = attempt;
+  return attempt;
+}
+
+/**
+ * Starts the built-in daemon from the main process at launch, before any window exists, when the
+ * desktop settings let it manage one. A daemon takes seconds to boot, and the renderer only asks
+ * once its window has loaded, so a cold start used to wait for the window and then for the daemon.
+ * A failure here is logged and left to the renderer's own request, which reports it as before.
+ */
+export async function startBuiltInDaemonEarly(): Promise<void> {
+  try {
+    const settings = await getDesktopSettingsStore().get();
+    if (!settings.daemon.manageBuiltInDaemon) return;
+    await startDaemon();
+  } catch (error) {
+    logDesktopDaemonLifecycle("early start failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+async function launchDaemon(): Promise<DesktopDaemonStatus> {
   assertBuiltInDaemonManagementEnabled(await getDesktopSettingsStore().get());
 
   const current = await resolveDesktopDaemonStatus();

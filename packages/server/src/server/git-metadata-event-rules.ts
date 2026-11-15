@@ -145,6 +145,26 @@ export function getPrunedGitMetadataPaths(scope: GitMetadataScope): string[] {
   });
 }
 
+/**
+ * What a repository metadata watch should know the state of before it starts: every path whose
+ * change refreshes a workspace, from the same inventory. Windows reports a Git read as a change
+ * (an access-time commit, once an hour per file), and without a baseline the first one per file
+ * refreshed its workspaces for nothing, through the first hour after each daemon start.
+ * Linked worktrees keep their own HEAD and index under `worktrees/<name>/`, so that tree is in too.
+ */
+export function getGitMetadataBaselinePaths(): string[] {
+  const paths = new Set<string>();
+  for (const rule of GIT_METADATA_EVENT_RULES) {
+    if (rule.route === "ignore") continue;
+    if (rule.scope === "worktree") {
+      paths.add("worktrees");
+      continue;
+    }
+    paths.add(rule.match === "prefix" ? rule.path.slice(0, -1) : rule.path);
+  }
+  return [...paths];
+}
+
 export function classifyGitMetadataPath(
   scope: GitMetadataScope,
   inputPath: string,

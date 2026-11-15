@@ -63,7 +63,11 @@ import { WorkspaceRefreshAdmission } from "./workspace-refresh-admission.js";
 import { branchNameFromRef } from "../utils/worktree-metadata.js";
 import { listPaseoWorktrees, type PaseoWorktreeInfo } from "../utils/worktree.js";
 import { READ_ONLY_GIT_ENV } from "./checkout-git-utils.js";
-import { classifyGitMetadataPath, getPrunedGitMetadataPaths } from "./git-metadata-event-rules.js";
+import {
+  classifyGitMetadataPath,
+  getGitMetadataBaselinePaths,
+  getPrunedGitMetadataPaths,
+} from "./git-metadata-event-rules.js";
 import {
   fetchWorkspaceGitRemote,
   type WorkspaceGitFetchResult,
@@ -80,6 +84,7 @@ import {
   type FileObserverSubscription,
   type SubscribeToFileChanges,
   createFileObserver,
+  SIGNATURE_BASELINE_READ_MARGIN_MS,
 } from "./file-observer/index.js";
 import { checkoutLiteFromGitSnapshot } from "./workspace-registry-model.js";
 import { createWatcherLivenessCanary } from "./watcher-liveness-canary.js";
@@ -141,6 +146,9 @@ const WATCH_RECOVERY_BASE_DELAY_MS = 30_000;
 // restart, which kills running agents. Back off, but keep trying.
 const WATCH_RECOVERY_MAX_DELAY_MS = 300_000;
 const WATCH_RECOVERY_MAX_BACKOFF_STEPS = 4;
+// Checkouts whose own metadata change times a repository keeps apart. Past it they fold into the
+// shared time, which only costs a later joiner a read too many.
+export const REPO_CHECKOUT_METADATA_CHANGE_TIMES_MAX = 256;
 // Auxiliary reads may reuse cached values within this window; snapshots do not expire on read.
 const WORKSPACE_GIT_AUXILIARY_READ_TTL_MS = 15_000;
 // Non-forced refresh triggers share this minimum gap to absorb watcher/self-heal bursts; force bypasses it.
@@ -305,7 +313,8 @@ export interface WorkspaceGitServiceMetrics {
 export interface WorkspaceGitCheckoutOptions {
   /**
    * Accept the snapshot a live repository watcher is already keeping current instead of reading
-   * Git again. For periodic convergence only: a caller reacting to a change needs the fresh read.
+   * Git again. For convergence passes only (the periodic rescan, the boot pass): a caller reacting
+   * to a change needs the fresh read.
    */
   allowObserved?: boolean;
   /** Names the caller in Git runtime metrics. */
@@ -474,6 +483,13 @@ interface WorkspaceGitTarget {
   refreshState: WorkspaceGitRefreshState;
   latestGit: WorkspaceGitRuntimeSnapshot["git"] | null;
   latestGitLoadedAtMs: number | null;
+  /**
+   * When the latest full Git read began, done or not, and when the one `latestGit` shows began
+   * (one that read the index too): Git metadata (HEAD, refs, config, index) changed after the
+   * older of the two may not be in the snapshot yet.
+   */
+  gitReadStartedAtMs: number | null;
+  shownGitReadStartedAtMs: number | null;
   latestForge: WorkspaceGitRuntimeSnapshot["forge"] | null;
   latestForgeLoadedAtMs: number | null;
   latestSnapshot: WorkspaceGitRuntimeSnapshot | null;
@@ -485,6 +501,8 @@ interface WorkspaceGitTarget {
   clientWaiting: boolean;
   latestFacts: CheckoutSnapshotFacts | null;
   factsPromise: Promise<CheckoutSnapshotFacts> | null;
+  /** When the read `factsPromise` holds started. */
+  factsReadStartedAtMs: number | null;
   latestFingerprint: string | null;
   lastShellOutAtMs: number | null;
   lastRefreshFailed: boolean;
@@ -516,7 +534,32 @@ interface RepoGitTarget {
     { change: WorkspaceGitRemoteRefChange; expiresAtMs: number }
   >;
   knownRemoteRefs: Set<string> | null;
+  /**
+   * What a workspace joining the repository may have missed: the read time handed to the latest
+   * watch start (the watch reports what changed from shortly before it), and when a change that
+   * could refresh a workspace was last routed, to the workspaces joined then (reports of changes
+   * the watch found on start, and the refs a background fetch moved, included). Refs, packed refs
+   * and the shared config can refresh any workspace; a checkout's own HEAD, index and worktree
+   * config only that checkout, so their times are kept per checkout (`checkoutMetadataKey`).
+   */
+  metadataWatchReadAtMs: number | null;
+  sharedMetadataChangeRoutedAtMs: number | null;
+  checkoutMetadataChangeRoutedAtMs: Map<string, number>;
   closed: boolean;
+}
+
+/** Whose state a Git metadata change can move: any workspace's, or one checkout's own. */
+type RepoMetadataChangeOwner = { kind: "shared" } | { kind: "checkout"; key: string };
+
+const SHARED_REPO_METADATA_CHANGE: RepoMetadataChangeOwner = { kind: "shared" };
+
+/**
+ * A checkout's own metadata, by its Git directory under the repository's: "" for the main
+ * checkout, `worktrees/<name>` for a linked worktree. Case folded: two names that differ only in
+ * case then share one time, which costs a read too many at most.
+ */
+function checkoutMetadataKey(relativeGitDir: string): string {
+  return relativeGitDir.replaceAll("\\", "/").toLowerCase();
 }
 
 interface RepoFetchFailure {
@@ -883,9 +926,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
    * The lite checkout projects fields the repository metadata watcher already refreshes on change
    * (HEAD, config, worktree metadata). While that watcher is live, no refresh is pending, and the
    * last one succeeded, the snapshot says what a new read would. Anything else, including a
-   * directory not yet known to be a repository, falls through to the read.
+   * directory not yet known to be a repository, is null: the caller reads.
    */
-  private peekObservedCheckout(cwd: string): ProjectCheckoutLitePayload | null {
+  peekObservedCheckout(cwd: string): ProjectCheckoutLitePayload | null {
+    cwd = resolve(cwd);
     const target = this.workspaceTargets.get(cwd);
     if (
       !target ||
@@ -1327,6 +1371,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       refreshState: { status: "idle" },
       latestGit: null,
       latestGitLoadedAtMs: null,
+      gitReadStartedAtMs: null,
+      shownGitReadStartedAtMs: null,
       latestForge: null,
       latestForgeLoadedAtMs: null,
       latestSnapshot: null,
@@ -1334,6 +1380,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       clientWaiting: false,
       latestFacts: null,
       factsPromise: null,
+      factsReadStartedAtMs: null,
       latestFingerprint: null,
       lastShellOutAtMs: null,
       lastRefreshFailed: false,
@@ -1451,6 +1498,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return target.factsPromise;
     }
 
+    target.factsReadStartedAtMs = this.deps.now().getTime();
     const promise = this.deps
       .getCheckoutSnapshotFacts(target.cwd, context)
       .then((facts) => {
@@ -2274,7 +2322,27 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
     const existingTarget = this.repoTargets.get(repoGitRoot);
     if (existingTarget) {
+      if (existingTarget.workspaceKeys.has(workspaceTarget.cwd)) return;
       existingTarget.workspaceKeys.add(workspaceTarget.cwd);
+      if (this.mayHaveMissedRepoMetadataChange(existingTarget, workspaceTarget)) {
+        // Pending until it lands, so the observed checkout is not served from the old read.
+        this.scheduleRepoMetadataRefresh(
+          existingTarget,
+          "git-metadata-watch-join",
+          true,
+          new Map([
+            [
+              workspaceTarget.cwd,
+              {
+                refreshBase: true,
+                structural: true,
+                movedRemoteRefs: new Set<string>(),
+                queueIfBusy: true,
+              },
+            ],
+          ]),
+        );
+      }
       return;
     }
 
@@ -2297,6 +2365,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       bufferedFetchMetadataEvents: [],
       recentFetchRemoteRefChanges: new Map(),
       knownRemoteRefs: null,
+      metadataWatchReadAtMs: null,
+      sharedMetadataChangeRoutedAtMs: null,
+      checkoutMetadataChangeRoutedAtMs: new Map(),
       closed: false,
     };
     this.repoTargets.set(repoGitRoot, repoTarget);
@@ -2366,6 +2437,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const ignore = getPrunedGitMetadataPaths("common").map((path) =>
       join(target.repoGitRoot, path),
     );
+    // The refreshes this watch drives start from what the workspace reads, so a report that
+    // moves nothing about these paths has nothing to refresh, the first one included.
+    const signatureBaseline = getGitMetadataBaselinePaths().map((path) =>
+      join(target.repoGitRoot, path),
+    );
+    // What changed after the workspaces read Git is reported once the watch is up: the baseline
+    // would otherwise drop the reports that brought such a change in (a watch recovered after a
+    // poll, a start that trails the first read).
+    const signatureBaselineReadAt = this.repoMetadataReadAtMs(target);
+    // A workspace that joins later is held against it: see `mayHaveMissedRepoMetadataChange`.
+    target.metadataWatchReadAtMs = signatureBaselineReadAt;
     const matchesRepoGitRoot = createRealpathAwarePathMatcher(target.repoGitRoot);
     const canary = this.deps.createWatcherLivenessCanary(target.repoGitRoot);
     let openedSubscription: FileObserverSubscription | null = null;
@@ -2431,7 +2513,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             }
           }
         },
-        { ignore },
+        { ignore, signatureBaseline, signatureBaselineReadAt },
         markSubscribeSettled,
       );
       openedSubscription = subscription;
@@ -2482,6 +2564,108 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
   }
 
+  /**
+   * The oldest start of the full Git read each of the repository's workspaces shows or began last;
+   * now when none has begun, since a read still to come begins later.
+   */
+  private repoMetadataReadAtMs(target: RepoGitTarget): number {
+    let readAtMs = this.deps.now().getTime();
+    for (const workspaceKey of target.workspaceKeys) {
+      const workspaceTarget = this.workspaceTargets.get(workspaceKey);
+      const startedAtMs = workspaceTarget
+        ? this.workspaceGitReadStartedAtMs(workspaceTarget)
+        : null;
+      if (startedAtMs !== null) readAtMs = Math.min(readAtMs, startedAtMs);
+    }
+    return readAtMs;
+  }
+
+  /** The older start of the full Git read the workspace shows and the one it began last. */
+  private workspaceGitReadStartedAtMs(target: WorkspaceGitTarget): number | null {
+    const { gitReadStartedAtMs, shownGitReadStartedAtMs } = target;
+    if (gitReadStartedAtMs === null) return shownGitReadStartedAtMs;
+    if (shownGitReadStartedAtMs === null) return gitReadStartedAtMs;
+    return Math.min(gitReadStartedAtMs, shownGitReadStartedAtMs);
+  }
+
+  /**
+   * Whether a workspace joining the repository watch may have missed a Git metadata change: one
+   * that could refresh it, routed after it began its read and before it joined (a linked worktree
+   * whose working-tree scan outlasted the watch start, its own HEAD reported then, or a ref the
+   * first fetch moved), or one made before the watch started and before the time it reports
+   * changes from (its read time less the margin). Nothing would bring either in: the watch drops
+   * the reports of a later Git read as moving nothing. A workspace yet to begin a read, or that
+   * began it after both, misses nothing.
+   */
+  private mayHaveMissedRepoMetadataChange(
+    target: RepoGitTarget,
+    workspaceTarget: WorkspaceGitTarget,
+  ): boolean {
+    const readStartedAtMs = this.workspaceGitReadStartedAtMs(workspaceTarget);
+    if (readStartedAtMs === null) return false;
+    const changedAtMs = this.repoMetadataChangeRoutedAtMs(target, workspaceTarget);
+    if (changedAtMs !== null && changedAtMs >= readStartedAtMs) return true;
+    const watchReadAtMs = target.metadataWatchReadAtMs;
+    return (
+      watchReadAtMs !== null && readStartedAtMs < watchReadAtMs - SIGNATURE_BASELINE_READ_MARGIN_MS
+    );
+  }
+
+  /**
+   * When a change that could refresh the workspace was last routed: a shared one, or one to its
+   * checkout's own metadata (to any checkout's, when its Git directory is not where the repository
+   * keeps checkouts' own).
+   */
+  private repoMetadataChangeRoutedAtMs(
+    target: RepoGitTarget,
+    workspaceTarget: WorkspaceGitTarget,
+  ): number | null {
+    const key = this.workspaceCheckoutMetadataKey(target, workspaceTarget);
+    const checkoutTimes =
+      key === null
+        ? [...target.checkoutMetadataChangeRoutedAtMs.values()]
+        : [target.checkoutMetadataChangeRoutedAtMs.get(key)];
+    let changedAtMs = target.sharedMetadataChangeRoutedAtMs;
+    for (const atMs of checkoutTimes) {
+      if (atMs !== undefined && (changedAtMs === null || atMs > changedAtMs)) changedAtMs = atMs;
+    }
+    return changedAtMs;
+  }
+
+  private workspaceCheckoutMetadataKey(
+    target: RepoGitTarget,
+    workspaceTarget: WorkspaceGitTarget,
+  ): string | null {
+    const facts = workspaceTarget.latestFacts;
+    if (!facts?.isGit || !facts.absoluteGitDir) return null;
+    const relativeGitDir = getRealpathAwareRelativePath(target.repoGitRoot, facts.absoluteGitDir);
+    if (relativeGitDir === null) return null;
+    const key = checkoutMetadataKey(relativeGitDir);
+    return key === "" || /^worktrees\/[^/]+$/.test(key) ? key : null;
+  }
+
+  private recordRepoMetadataChange(
+    target: RepoGitTarget,
+    owner: RepoMetadataChangeOwner,
+    atMs: number,
+  ): void {
+    if (owner.kind === "shared") {
+      target.sharedMetadataChangeRoutedAtMs = atMs;
+      return;
+    }
+    const checkoutTimes = target.checkoutMetadataChangeRoutedAtMs;
+    if (
+      !checkoutTimes.has(owner.key) &&
+      checkoutTimes.size >= REPO_CHECKOUT_METADATA_CHANGE_TIMES_MAX
+    ) {
+      // Folded into the shared time, which none of them is later than: each then counts for
+      // every later joiner.
+      target.sharedMetadataChangeRoutedAtMs = atMs;
+      checkoutTimes.clear();
+    }
+    checkoutTimes.set(owner.key, atMs);
+  }
+
   private degradeRepoMetadataWatch(target: RepoGitTarget): void {
     const subscription = target.subscription;
     target.subscription = null;
@@ -2521,12 +2705,79 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   ): Map<string, RepoMetadataWorkspaceRefresh> | null {
     const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
     const matchesRepoGitRoot = createRealpathAwarePathMatcher(target.repoGitRoot);
+    const commonRelativePaths = events.map((event) =>
+      getRealpathAwareRelativePath(target.repoGitRoot, event.path),
+    );
+    // Every event, before routing may stop at one that refreshes the joined workspaces whole.
+    const routedAtMs = this.deps.now().getTime();
+    for (const [index, event] of events.entries()) {
+      const owner = this.repoMetadataChangeOwner(target, event, commonRelativePaths[index] ?? null);
+      if (owner !== null) this.recordRepoMetadataChange(target, owner, routedAtMs);
+    }
 
-    for (const event of events) {
-      if (!this.routeRepoMetadataEvent(target, event, matchesRepoGitRoot, refreshes)) return null;
+    for (const [index, event] of events.entries()) {
+      const commonRelativePath = commonRelativePaths[index] ?? null;
+      if (
+        !this.routeRepoMetadataEvent(
+          target,
+          event,
+          commonRelativePath,
+          matchesRepoGitRoot,
+          refreshes,
+        )
+      ) {
+        return null;
+      }
     }
 
     return refreshes;
+  }
+
+  /**
+   * Whose state routing the event could refresh, joined or not: any workspace's for refs, packed
+   * refs and the shared config, a checkout's own for its HEAD, index or worktree config (a linked
+   * worktree's though it has not joined yet), as routing sends them. Null for what routes to
+   * nobody (lock files, logs, FETCH_HEAD, a remote namespace directory a fetch touches), so a
+   * fetch that moves nothing leaves a later joiner alone.
+   */
+  private repoMetadataChangeOwner(
+    target: RepoGitTarget,
+    event: FileChange,
+    commonRelativePath: string | null,
+  ): RepoMetadataChangeOwner | null {
+    if (commonRelativePath === null) return SHARED_REPO_METADATA_CHANGE;
+    const relativePath = commonRelativePath.replaceAll("\\", "/");
+    const linkedWorktree = /^(worktrees\/[^/]+)\/(.+)$/.exec(relativePath);
+    if (linkedWorktree) {
+      const [, relativeGitDir = "", worktreePath = ""] = linkedWorktree;
+      return classifyGitMetadataPath("worktree", worktreePath).kind === "ignore"
+        ? null
+        : { kind: "checkout", key: checkoutMetadataKey(relativeGitDir) };
+    }
+    const effect = classifyGitMetadataPath("common", relativePath);
+    switch (effect.kind) {
+      case "ignore":
+        return null;
+      case "owner":
+        return { kind: "checkout", key: checkoutMetadataKey("") };
+      case "ref":
+        return effect.namespace === "remote" &&
+          event.type !== "delete" &&
+          this.isRemoteRefNamespaceDirectory(target, effect.ref)
+          ? null
+          : SHARED_REPO_METADATA_CHANGE;
+      case "all":
+        return SHARED_REPO_METADATA_CHANGE;
+    }
+  }
+
+  /** A path that prefixes a known remote ref is a namespace directory, never a ref. */
+  private isRemoteRefNamespaceDirectory(target: RepoGitTarget, remoteRef: string): boolean {
+    return (
+      target.knownRemoteRefs !== null &&
+      !target.knownRemoteRefs.has(remoteRef) &&
+      [...target.knownRemoteRefs].some((ref) => ref.startsWith(`${remoteRef}/`))
+    );
   }
 
   private refreshWorkingTreeIgnoresFromRepoMetadataEvents(
@@ -2577,12 +2828,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private routeRepoMetadataEvent(
     target: RepoGitTarget,
     event: FileChange,
+    commonRelativePath: string | null,
     matchesRepoGitRoot: ReturnType<typeof createRealpathAwarePathMatcher>,
     refreshes: Map<string, RepoMetadataWorkspaceRefresh>,
   ): boolean {
     if (this.routePrivateGitDirEvent(target, event, matchesRepoGitRoot, refreshes)) return true;
 
-    const commonRelativePath = getRealpathAwareRelativePath(target.repoGitRoot, event.path);
     const effect = classifyGitMetadataPath("common", commonRelativePath ?? "");
     switch (effect.kind) {
       case "ignore":
@@ -2608,14 +2859,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             target.recentFetchRemoteRefChanges.delete(effect.ref);
             if (target.knownRemoteRefs?.has(effect.ref)) {
               this.routeRemoteBranchRef(target, effect.ref, refreshes, { narrow: true });
-            } else if (
-              target.knownRemoteRefs &&
-              [...target.knownRemoteRefs].some((ref) => ref.startsWith(`${effect.ref}/`))
-            ) {
-              // A path that prefixes a known ref is a namespace directory, never a ref. A Git that
-              // follows the remote HEAD (2.49 does) takes and drops `<remote>/HEAD.lock` on every
-              // fetch, and Windows reports that as an update of the directory itself, after the
-              // fetch returned. The refs inside it raise their own events.
+            } else if (this.isRemoteRefNamespaceDirectory(target, effect.ref)) {
+              // A Git that follows the remote HEAD (2.49 does) takes and drops
+              // `<remote>/HEAD.lock` on every fetch, and Windows reports that as an update of the
+              // directory itself, after the fetch returned. The refs inside it raise their own
+              // events.
               return true;
             } else {
               return false;
@@ -3545,6 +3793,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   ): Promise<CheckoutSnapshotFacts> {
     const now = this.deps.now();
     target.lastShellOutAtMs = now.getTime();
+    // A facts read already running (observation setup starts one) is where this read begins.
+    const startedAtMs = target.factsPromise
+      ? Math.min(now.getTime(), target.factsReadStartedAtMs ?? now.getTime())
+      : now.getTime();
+    target.gitReadStartedAtMs = startedAtMs;
 
     const cwd = target.cwd;
     const previousForgePrStatusPollKey = this.getForgePrStatusPollKey(target);
@@ -3595,6 +3848,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     };
     const loadedAtMs = this.deps.now().getTime();
     target.latestGitLoadedAtMs = loadedAtMs;
+    // A read that kept the previous dirty state did not read the index.
+    if (refreshWorktree) target.shownGitReadStartedAtMs = startedAtMs;
 
     if (previousForgePrStatusPollKey !== this.getForgePrStatusPollKey(target)) {
       target.latestForge = buildForgeUnavailableSnapshot();
@@ -3843,14 +4098,18 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     eventsBeforeFetchSnapshot: FileChange[],
   ): void {
     this.flushFetchMetadataEvents(target, eventsBeforeFetchSnapshot);
+    // What the fetch moved goes to the workspaces joined now, not through the reports it raised
+    // (those it covers are dropped), so a later joiner is held against it here.
+    const fetchedAtMs = this.deps.now().getTime();
     if (!result || result.changes === null) {
       target.recentFetchRemoteRefChanges.clear();
       target.knownRemoteRefs = null;
       this.flushBufferedFetchMetadataEvents(target);
+      this.recordRepoMetadataChange(target, SHARED_REPO_METADATA_CHANGE, fetchedAtMs);
       this.scheduleRepoMetadataRefresh(target, "repo-fetch-unclassified", false);
       return;
     }
-    const expiresAtMs = this.deps.now().getTime() + FETCH_METADATA_ECHO_TTL_MS;
+    const expiresAtMs = fetchedAtMs + FETCH_METADATA_ECHO_TTL_MS;
     const remoteRefShapeChanged =
       target.knownRemoteRefs !== null &&
       result.remoteRefs !== undefined &&
@@ -3863,11 +4122,14 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.recentFetchRemoteRefChanges.set(change.ref, { change, expiresAtMs });
     }
     this.flushBufferedFetchMetadataEvents(target);
-    if (
+    const refShapeChanged =
       result.nonRemoteRefsChanged === true ||
       remoteRefShapeChanged ||
-      result.changes.some((change) => change.kind !== "moved")
-    ) {
+      result.changes.some((change) => change.kind !== "moved");
+    if (refShapeChanged || result.changes.length > 0) {
+      this.recordRepoMetadataChange(target, SHARED_REPO_METADATA_CHANGE, fetchedAtMs);
+    }
+    if (refShapeChanged) {
       this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", false);
       return;
     }

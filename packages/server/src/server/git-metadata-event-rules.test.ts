@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   classifyGitMetadataPath,
   GIT_METADATA_EVENT_RULES,
+  getGitMetadataBaselinePaths,
   getPrunedGitMetadataPaths,
 } from "./git-metadata-event-rules.js";
 
@@ -14,6 +15,27 @@ describe("Git metadata event rules", () => {
   test("derives watcher pruning from the same inventory", () => {
     expect(getPrunedGitMetadataPaths("common")).toEqual(["hooks", "logs", "objects"]);
     expect(getPrunedGitMetadataPaths("worktree")).toEqual([]);
+  });
+
+  test("derives the watch baseline from every path that refreshes a workspace", () => {
+    const baseline = getGitMetadataBaselinePaths();
+    expect([...baseline].sort()).toEqual(
+      [
+        "HEAD",
+        "config",
+        "index",
+        "packed-refs",
+        "refs/heads",
+        "refs/remotes",
+        "reftable",
+        "worktrees",
+      ].sort(),
+    );
+    for (const path of baseline) {
+      if (path === "worktrees") continue;
+      const probe = path.startsWith("ref") ? `${path}/main` : path;
+      expect(classifyGitMetadataPath("common", probe).kind).not.toBe("ignore");
+    }
   });
 
   test.each([

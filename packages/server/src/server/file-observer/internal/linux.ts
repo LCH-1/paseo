@@ -124,13 +124,22 @@ class LinuxBackend implements ObservationBackend {
     const watcher = this.observe(directory, (eventType, filename) => {
       if (!this.host.isActive()) return;
       const path = filename ? resolve(directory, filename.toString()) : directory;
-      if (!this.host.isIgnored(path)) {
+      const ignoredRoot = this.ignoredRootOf(path);
+      if (ignoredRoot === null) {
         if (eventType === "change") this.host.queueEvent("update", path);
         else this.classify(path);
+      } else {
+        this.host.metrics.nativeIgnoredEventCount += 1;
+        this.host.noteIgnoredEvent?.(ignoredRoot);
       }
       if (eventType === "rename" || !filename) this.requestReconcile(path);
     });
     this.attachWatcher(directory, watcher);
+  }
+
+  private ignoredRootOf(path: string): string | null {
+    if (this.host.ignoredRootOf) return this.host.ignoredRootOf(path);
+    return this.host.isIgnored(path) ? path : null;
   }
 
   private attachWatcher(directory: string, watcher: FSWatcher): void {

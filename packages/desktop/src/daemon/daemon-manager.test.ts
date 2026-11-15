@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_DESKTOP_SETTINGS } from "../settings/desktop-settings";
-import { createDaemonCommandHandlers } from "./daemon-manager";
+import { createDaemonCommandHandlers, startBuiltInDaemonEarly } from "./daemon-manager";
 
 const mocks = vi.hoisted(() => ({
   paseoHome: "",
@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
     env: {},
   })),
   spawnProcess: vi.fn(),
+  startDaemonInstance: vi.fn(),
   logInfo: vi.fn(),
   logError: vi.fn(),
   appLogPath: "",
@@ -59,6 +60,7 @@ vi.mock("@getpaseo/server/daemon-control", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   resolvePaseoHome: () => mocks.paseoHome,
   spawnProcess: mocks.spawnProcess,
+  startDaemonInstance: mocks.startDaemonInstance,
 }));
 
 vi.mock("../settings/desktop-settings-electron.js", () => ({
@@ -99,6 +101,8 @@ describe("daemon-manager commands", () => {
     mocks.createNodeEntrypointInvocation.mockReset();
     mocks.createNodeEntrypointInvocation.mockReturnValue({ command: "node", args: [], env: {} });
     mocks.spawnProcess.mockReset();
+    mocks.startDaemonInstance.mockReset();
+    mocks.startDaemonInstance.mockResolvedValue({ instance: {}, spawned: true });
     mocks.logInfo.mockReset();
     mocks.logError.mockReset();
     mocks.getElectronLogFile.mockReset();
@@ -192,5 +196,65 @@ describe("daemon-manager commands", () => {
     expect(await handler({ listen: "remote:6799" })).toBeNull();
     writeFileSync(lockPath, JSON.stringify({ ...lock, desktopManaged: false }));
     expect(await handler({ listen: "localhost:6799" })).toBeNull();
+  });
+
+  it("starts the built-in daemon at launch only when the desktop manages it", async () => {
+    mocks.settings = {
+      ...DEFAULT_DESKTOP_SETTINGS,
+      daemon: { ...DEFAULT_DESKTOP_SETTINGS.daemon, manageBuiltInDaemon: false },
+    };
+    await expect(startBuiltInDaemonEarly()).resolves.toBeUndefined();
+    expect(mocks.startDaemonInstance).not.toHaveBeenCalled();
+    expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalled();
+    // Left alone, not tried and refused: nothing failed.
+    expect(mocks.logInfo).not.toHaveBeenCalledWith(
+      "[desktop daemon]",
+      "early start failed",
+      expect.anything(),
+    );
+
+    mocks.settings = DEFAULT_DESKTOP_SETTINGS;
+    await startBuiltInDaemonEarly();
+    expect(mocks.startDaemonInstance).toHaveBeenCalledTimes(1);
+    expect(mocks.startDaemonInstance).toHaveBeenCalledWith(
+      expect.objectContaining({ home: mocks.paseoHome, mode: "managed", desktopManaged: true }),
+    );
+  });
+
+  it("joins a start already under way instead of launching a second daemon", async () => {
+    let finishLaunch!: () => void;
+    mocks.startDaemonInstance.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishLaunch = () => resolve({ instance: {}, spawned: true });
+        }),
+    );
+    const handlers = createDaemonCommandHandlers();
+    const early = startBuiltInDaemonEarly();
+    await vi.waitFor(() => expect(mocks.startDaemonInstance).toHaveBeenCalledTimes(1));
+    // The renderer loads and asks while main's launch is still booting the daemon.
+    const fromRenderer = handlers.start_desktop_daemon();
+    const retry = handlers.start_desktop_daemon();
+    finishLaunch();
+    await Promise.all([early, fromRenderer, retry]);
+    expect(mocks.startDaemonInstance).toHaveBeenCalledTimes(1);
+
+    // Once settled, a later request starts afresh.
+    await handlers.start_desktop_daemon();
+    expect(mocks.startDaemonInstance).toHaveBeenCalledTimes(2);
+  });
+
+  it("an early start that fails is logged and leaves the error to the renderer's request", async () => {
+    mocks.startDaemonInstance.mockRejectedValueOnce(new Error("spawn failed"));
+    await expect(startBuiltInDaemonEarly()).resolves.toBeUndefined();
+    expect(mocks.logInfo).toHaveBeenCalledWith(
+      "[desktop daemon]",
+      "early start failed",
+      expect.objectContaining({ error: "spawn failed" }),
+    );
+    mocks.startDaemonInstance.mockRejectedValueOnce(new Error("spawn failed"));
+    await expect(createDaemonCommandHandlers().start_desktop_daemon()).rejects.toThrow(
+      "spawn failed",
+    );
   });
 });

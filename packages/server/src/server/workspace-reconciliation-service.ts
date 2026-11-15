@@ -20,6 +20,11 @@ import { deriveProjectKey } from "./project-key.js";
 
 const DEFAULT_RESCAN_INTERVAL_MS = 5 * 60_000;
 const DEFAULT_DEBOUNCE_MS = 100;
+// How long the boot pass waits for a client's own refresh to observe a Git workspace before it
+// reads Git for that workspace itself. Measured on a busy Windows host: the first client attached
+// about 4 s after the daemon started and its refreshes settled about 8 s later.
+const DEFAULT_BOOT_OBSERVED_WAIT_MS = 20_000;
+const DEFAULT_BOOT_OBSERVED_POLL_MS = 500;
 
 export type ProjectUpdate =
   | { kind: "upsert"; project: PersistedProjectRecord }
@@ -116,7 +121,7 @@ export interface WorkspaceReconciliationServiceOptions {
   workspaceRegistry: WorkspaceRegistry;
   logger: pino.Logger;
   onChanges?: (changes: ReconciliationChange[]) => void;
-  workspaceGitService?: Pick<WorkspaceGitService, "getCheckout">;
+  workspaceGitService?: ReconciliationGitService;
   onProjectUpdate?: (update: ProjectUpdate) => void;
   onWorkspaceArchived?: (workspaceId: string) => void | Promise<void>;
   onWorkspacesChanged?: (workspaceIds: string[]) => Promise<void>;
@@ -125,7 +130,14 @@ export interface WorkspaceReconciliationServiceOptions {
   clock?: ReconciliationClock;
   rescanIntervalMs?: number;
   debounceMs?: number;
+  bootObservedWaitMs?: number;
+  bootObservedPollMs?: number;
 }
+
+export type ReconciliationGitService = Pick<WorkspaceGitService, "getCheckout"> & {
+  /** The checkout a live repository watcher keeps current, or null when Git has to be read. */
+  peekObservedCheckout?(cwd: string): ProjectCheckoutLitePayload | null;
+};
 
 interface ProjectReconciliationInput {
   project: PersistedProjectRecord;
@@ -151,9 +163,75 @@ interface ProjectRootWatchTarget {
   filteredEvents: number;
 }
 
-// "watch" answers a change at a project root and "boot" converges a fresh daemon, so both read
-// Git. "rescan" is the timer: it may take what a live repository watcher already knows.
+// "watch" answers a change at a project root, so it reads Git. "rescan" (the timer) and "boot"
+// (a fresh daemon converging) may take what a live repository watcher already knows. Nothing is
+// watched yet when boot starts, so boot waits a bounded while for the first client's own refresh
+// of each Git workspace instead of reading the same Git a few seconds earlier.
 type ReconciliationTrigger = "watch" | "rescan" | "boot";
+
+/**
+ * Lets one boot pass take the checkouts a client's refresh produces. Every waiter shares one
+ * deadline; past it, or once released, the remaining reads go to Git as they always did.
+ */
+class ObservedCheckoutWait {
+  private readonly waiters = new Set<{
+    cwd: string;
+    resolve: (checkout: ProjectCheckoutLitePayload | null) => void;
+  }>();
+  private timer: ReconciliationTimer | null = null;
+  private ticksLeft: number;
+  private released = false;
+
+  constructor(
+    private readonly peek: (cwd: string) => ProjectCheckoutLitePayload | null,
+    private readonly clock: ReconciliationClock,
+    private readonly pollMs: number,
+    waitMs: number,
+  ) {
+    this.ticksLeft = Math.ceil(waitMs / pollMs);
+  }
+
+  wait(cwd: string): Promise<ProjectCheckoutLitePayload | null> {
+    const observed = this.peek(cwd);
+    if (observed || this.released) return Promise.resolve(observed);
+    return new Promise((resolve) => {
+      this.waiters.add({ cwd, resolve });
+      this.schedule();
+    });
+  }
+
+  release(): void {
+    this.released = true;
+    if (this.timer) this.clock.clearTimeout(this.timer);
+    this.timer = null;
+    for (const waiter of this.waiters) waiter.resolve(null);
+    this.waiters.clear();
+  }
+
+  private schedule(): void {
+    if (this.released || this.timer) return;
+    if (this.ticksLeft <= 0) {
+      this.release();
+      return;
+    }
+    this.ticksLeft -= 1;
+    this.timer = this.clock.setTimeout(() => this.tick(), this.pollMs);
+    this.timer.unref?.();
+  }
+
+  private tick(): void {
+    this.timer = null;
+    if (this.released) return;
+    for (const waiter of this.waiters) {
+      const observed = this.peek(waiter.cwd);
+      if (!observed) continue;
+      this.waiters.delete(waiter);
+      waiter.resolve(observed);
+    }
+    // The deadline runs on with no one waiting: siblings ask once their root is read.
+    this.schedule();
+  }
+}
 
 export class WorkspaceReconciliationService {
   private readonly serverId: string | undefined;
@@ -161,7 +239,7 @@ export class WorkspaceReconciliationService {
   private readonly workspaceRegistry: WorkspaceRegistry;
   private readonly logger: pino.Logger;
   private readonly onChanges: ((changes: ReconciliationChange[]) => void) | null;
-  private readonly workspaceGitService: Pick<WorkspaceGitService, "getCheckout"> | null;
+  private readonly workspaceGitService: ReconciliationGitService | null;
   private readonly onProjectUpdate: ((update: ProjectUpdate) => void) | null;
   private readonly onWorkspaceArchived: ((workspaceId: string) => void | Promise<void>) | null;
   private readonly onWorkspacesChanged: ((workspaceIds: string[]) => Promise<void>) | null;
@@ -170,6 +248,8 @@ export class WorkspaceReconciliationService {
   private readonly clock: ReconciliationClock;
   private readonly rescanIntervalMs: number;
   private readonly debounceMs: number;
+  private readonly bootObservedWaitMs: number;
+  private readonly bootObservedPollMs: number;
   private readonly watchers: ProjectRootWatchTarget[] = [];
   private unsubscribeRegistry: (() => void) | null = null;
   private rescanTimer: ReconciliationTimer | null = null;
@@ -178,6 +258,7 @@ export class WorkspaceReconciliationService {
   private started = false;
   private reconciling = false;
   private reconcileQueuedMode: "metadata" | "full" | null = null;
+  private observedWait: ObservedCheckoutWait | null = null;
 
   constructor(options: WorkspaceReconciliationServiceOptions) {
     this.serverId = options.serverId;
@@ -194,6 +275,8 @@ export class WorkspaceReconciliationService {
     this.clock = options.clock ?? systemClock;
     this.rescanIntervalMs = options.rescanIntervalMs ?? DEFAULT_RESCAN_INTERVAL_MS;
     this.debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
+    this.bootObservedWaitMs = options.bootObservedWaitMs ?? DEFAULT_BOOT_OBSERVED_WAIT_MS;
+    this.bootObservedPollMs = options.bootObservedPollMs ?? DEFAULT_BOOT_OBSERVED_POLL_MS;
   }
 
   async start(): Promise<void> {
@@ -225,6 +308,7 @@ export class WorkspaceReconciliationService {
 
   dispose(): void {
     this.disposed = true;
+    this.observedWait?.release();
     this.unsubscribeRegistry?.();
     this.unsubscribeRegistry = null;
     if (this.rescanTimer) this.clock.clearInterval(this.rescanTimer);
@@ -263,6 +347,13 @@ export class WorkspaceReconciliationService {
   }
 
   async runOnce(checkoutRead?: WorkspaceGitCheckoutOptions): Promise<ReconciliationResult> {
+    return this.runFullPass(checkoutRead, null);
+  }
+
+  private async runFullPass(
+    checkoutRead: WorkspaceGitCheckoutOptions | undefined,
+    observedWait: ObservedCheckoutWait | null,
+  ): Promise<ReconciliationResult> {
     const start = Date.now();
     const changes: ReconciliationChange[] = [];
 
@@ -332,6 +423,7 @@ export class WorkspaceReconciliationService {
       workspacesByProject,
       changes,
       checkoutRead,
+      observedWait,
     );
 
     if (changes.length > 0 && this.onChanges) {
@@ -358,12 +450,24 @@ export class WorkspaceReconciliationService {
     workspacesByProject: Map<string, PersistedWorkspaceRecord[]>,
     changes: ReconciliationChange[],
     checkoutRead?: WorkspaceGitCheckoutOptions,
+    observedWait?: ObservedCheckoutWait | null,
   ): Promise<void> {
+    // Only Git workspaces get a client's watch and refresh; any other directory is read at once.
+    const observable = [...workspacesByProject.values()]
+      .flat()
+      .filter((workspace) => workspace.kind !== "directory")
+      .map((workspace) => workspace.cwd);
     const checkoutReads: CachedCheckoutRead[] = [];
     const readCheckout = (cwd: string): Promise<ProjectCheckoutLitePayload> => {
       const existing = checkoutReads.find((read) => areEquivalentPaths(read.cwd, cwd));
       if (existing) return existing.checkout;
-      const checkout = this.readCheckout(cwd, checkoutRead);
+      // Under the workspace's own spelling: that is the directory a client registers and watches.
+      const observedAs = observable.find((candidate) => areEquivalentPaths(candidate, cwd));
+      const checkout = this.readCheckout(
+        cwd,
+        checkoutRead,
+        observedWait && observedAs !== undefined ? { wait: observedWait, cwd: observedAs } : null,
+      );
       checkoutReads.push({ cwd, checkout });
       return checkout;
     };
@@ -603,6 +707,7 @@ export class WorkspaceReconciliationService {
   ): Promise<void> {
     if (this.disposed) return;
     if (this.reconciling) {
+      this.interruptObservedWait(trigger);
       if (mode === "full" || this.reconcileQueuedMode === null) {
         this.reconcileQueuedMode = mode;
       }
@@ -613,12 +718,13 @@ export class WorkspaceReconciliationService {
       await this.syncProjectRootWatches();
       const filteredGitEvents = this.takeFilteredGitEvents();
       const checkoutRead: WorkspaceGitCheckoutOptions = {
-        allowObserved: trigger === "rescan",
+        allowObserved: trigger !== "watch",
         reason: `reconcile-${trigger}`,
       };
+      this.observedWait = this.createObservedWait(trigger);
       const result =
         mode === "full"
-          ? await this.runOnce(checkoutRead)
+          ? await this.runFullPass(checkoutRead, this.observedWait)
           : await this.reconcileGitMetadata(checkoutRead);
       this.reportFilteredGitEvents(trigger, filteredGitEvents, result.changesApplied);
       const workspaceIds = new Set<string>();
@@ -645,6 +751,7 @@ export class WorkspaceReconciliationService {
         this.logger.warn({ err: error }, "Workspace reconciliation failed");
       }
     } finally {
+      this.endObservedWait();
       this.reconciling = false;
       if (this.reconcileQueuedMode) {
         const queuedMode = this.reconcileQueuedMode;
@@ -654,10 +761,38 @@ export class WorkspaceReconciliationService {
     }
   }
 
+  private createObservedWait(trigger: ReconciliationTrigger): ObservedCheckoutWait | null {
+    const gitService = this.workspaceGitService;
+    if (trigger !== "boot" || !gitService?.peekObservedCheckout || this.bootObservedWaitMs <= 0) {
+      return null;
+    }
+    return new ObservedCheckoutWait(
+      (cwd) => gitService.peekObservedCheckout?.(cwd) ?? null,
+      this.clock,
+      this.bootObservedPollMs,
+      this.bootObservedWaitMs,
+    );
+  }
+
+  /** A root reported a change while the boot pass waits: what it still waits for is read now. */
+  private interruptObservedWait(trigger: ReconciliationTrigger): void {
+    if (trigger === "watch") this.observedWait?.release();
+  }
+
+  private endObservedWait(): void {
+    this.observedWait?.release();
+    this.observedWait = null;
+  }
+
   private async readCheckout(
     cwd: string,
     checkoutRead?: WorkspaceGitCheckoutOptions,
+    observable?: { wait: ObservedCheckoutWait; cwd: string } | null,
   ): Promise<ProjectCheckoutLitePayload> {
+    if (observable) {
+      const observed = await observable.wait.wait(observable.cwd);
+      if (observed) return { ...observed, cwd };
+    }
     if (!this.workspaceGitService) {
       return {
         cwd,
