@@ -282,6 +282,8 @@ function createVoiceAssistantWebSocketServer(params: {
   const agentManager = {
     setAgentAttentionCallback() {},
     subscribe: () => () => {},
+    observeClientFocus() {},
+    forgetClientFocus() {},
     getMetricsSnapshot: () => ({
       total: 0,
       byLifecycle: {},
