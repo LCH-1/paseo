@@ -666,7 +666,6 @@ function DesktopSidebar({
 function WorkspaceActions() {
   return (
     <View style={styles.workspaceActions} testID="sidebar-workspace-actions">
-      <SidebarCollapseAllHostsButton />
       <Tooltip delayDuration={300}>
         <TooltipTrigger asChild>
           <View>
@@ -683,7 +682,11 @@ function WorkspaceActions() {
 
 const workspaceActionsElement = <WorkspaceActions />;
 
-const workspacesSectionHeaderElement = <SidebarSectionHeader title="Workspaces" />;
+const workspacesSectionHeaderElement = (
+  <SidebarSectionHeader title="Workspaces" testID="sidebar-workspaces-heading">
+    <SidebarCollapseAllHostsButton />
+  </SidebarSectionHeader>
+);
 
 // Static styles for Animated.Views — must NOT use Unistyles dynamic theme to
 // avoid the "Unable to find node on an unmounted component" crash when Unistyles
