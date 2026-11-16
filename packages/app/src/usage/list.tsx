@@ -36,6 +36,6 @@ export function UsageList({
 
 const styles = StyleSheet.create((theme) => ({
   list: {
-    gap: theme.spacing[3],
+    gap: theme.spacing[2],
   },
 }));

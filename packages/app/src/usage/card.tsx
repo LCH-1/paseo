@@ -275,16 +275,16 @@ function iconHitboxOverhang(compact: boolean) {
 
 const styles = StyleSheet.create((theme) => ({
   container: {
-    gap: theme.spacing[3],
+    gap: theme.spacing[1.5],
   },
-  // The gap is one step under the card padding: window rows add their own vertical padding.
+  // Window rows add their own vertical padding; keep the surrounding metadata close.
   containerPadded: {
-    gap: theme.spacing[3],
-    paddingVertical: theme.spacing[4],
+    gap: theme.spacing[1.5],
+    paddingVertical: theme.spacing[3],
     paddingHorizontal: theme.spacing[4],
   },
   containerCompact: {
-    gap: theme.spacing[3],
+    gap: theme.spacing[1.5],
   },
   header: {
     flexDirection: "row",
@@ -322,7 +322,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Window rows carry their own vertical padding, which already separates them.
   bars: {
-    gap: theme.spacing[1],
+    gap: theme.spacing[0.5],
   },
   details: {
     gap: theme.spacing[1],

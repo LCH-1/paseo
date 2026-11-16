@@ -189,7 +189,7 @@ const styles = StyleSheet.create((theme) => ({
     // The highlight bleeds into the card padding so the label and bar stay on the card's rail.
     marginHorizontal: -theme.spacing[2],
     paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[1.5],
+    paddingVertical: theme.spacing[1],
     // Its own stacking context, so the highlight layer paints above the card and below the text.
     zIndex: 0,
   },

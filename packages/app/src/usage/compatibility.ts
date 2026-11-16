@@ -9,6 +9,8 @@ export function usageSourceIdentity(sourceId: string): string {
 export function uniqueUsageReports(reports: readonly UsageReportEntry[]): UsageReportEntry[] {
   const selected = new Map<string, UsageReportEntry>();
   for (const entry of reports) {
+    // Cursor is no longer used; older hosts may still return its cached reports.
+    if (entry.sourceId === "cursor") continue;
     const key = `${usageSourceIdentity(entry.sourceId)}:${entry.id.slice(entry.sourceId.length + 1)}`;
     const previous = selected.get(key);
     if (

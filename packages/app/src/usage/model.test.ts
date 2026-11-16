@@ -18,6 +18,15 @@ import {
 import type { UsageReportEntry, UsageWindow } from "./types";
 import { uniqueUsageReports } from "./compatibility";
 
+it("omits legacy Cursor reports while retaining the other providers and accounts", () => {
+  const claude = entry({ sourceId: "claude" });
+  const codex = { ...claude, sourceId: "codex", id: "codex:account-1" };
+  const cursor = { ...claude, sourceId: "cursor", id: "cursor:account-1" };
+  const rejectedCursor = { ...cursor, report: { status: "error" as const, error: "offline" } };
+  expect(uniqueUsageReports([cursor, claude, rejectedCursor, codex])).toEqual([claude, codex]);
+  expect(uniqueUsageReports([cursor, rejectedCursor])).toEqual([]);
+});
+
 it("shows two Claude accounts once while retaining original IDs for refresh and older hosts", () => {
   const first = entry({ sourceId: "claude" });
   const alias = { ...first, sourceId: "claude-windows", id: "claude-windows:account-1" };
