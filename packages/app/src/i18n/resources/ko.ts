@@ -1156,6 +1156,15 @@ export const ko: TranslationResources = {
     },
   },
   sidebar: {
+    workspaceGroups: {
+      title: "그룹",
+      create: "새 그룹 만들기",
+      defaultName: "그룹 {{number}}",
+      unassign: "그룹에서 빼기",
+      menu: "{{name}} 그룹 메뉴",
+      name: "그룹 이름",
+      remove: "그룹 해제",
+    },
     activity: {
       all: "전체",
       running: "작업 중",

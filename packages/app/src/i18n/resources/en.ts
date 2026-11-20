@@ -1157,6 +1157,15 @@ export const en = {
     },
   },
   sidebar: {
+    workspaceGroups: {
+      title: "Group",
+      create: "New group",
+      defaultName: "Group {{number}}",
+      unassign: "Remove from group",
+      menu: "Options for {{name}}",
+      name: "Group name",
+      remove: "Ungroup all",
+    },
     activity: {
       all: "All",
       running: "Working",

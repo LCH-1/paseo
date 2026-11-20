@@ -21,6 +21,11 @@ import {
 } from "@/utils/sidebar-shortcuts";
 import { statusWorkspaceGroups, type SidebarWorkspaceGroup } from "./sidebar-labels";
 import {
+  EMPTY_WORKSPACE_GROUPS,
+  splitWorkspaceGroups,
+  type SidebarWorkspaceGroups,
+} from "./sidebar-workspace-groups";
+import {
   buildSidebarHostProjectGroups,
   sidebarHostGroupKey,
   sidebarHostProjectKey,
@@ -48,6 +53,7 @@ export interface SidebarProjectionInput {
   serverIds: readonly string[];
   pinnedKeys: PinnedSidebarKeys;
   pinnedWorkspaceOrder: string[];
+  workspaceGroupsByProject?: SidebarWorkspaceGroups;
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projectNamesByViewKey: Map<string, string>;
   groupMode: SidebarGroupMode;
@@ -64,9 +70,25 @@ function projectsWithWorkspaces(projects: SidebarProjectEntry[]): SidebarProject
 
 export function buildSidebarProjection(input: SidebarProjectionInput): SidebarProjection {
   const projects = projectsWithWorkspaces(input.projects);
+  const groupsByProject = input.groupMode === "status" ? undefined : input.workspaceGroupsByProject;
+  const pinnedKeys =
+    groupsByProject && input.pinnedKeys.pinnedWorkspaceKeys.length > 0
+      ? {
+          ...input.pinnedKeys,
+          pinnedWorkspaceKeys: input.pinnedKeys.pinnedWorkspaceKeys.filter((key) => {
+            const workspace = input.workspaceEntriesByKey.get(key);
+            return (
+              !workspace ||
+              !groupsByProject[workspace.projectViewKey]?.some((group) =>
+                group.workspaceKeys.includes(key),
+              )
+            );
+          }),
+        }
+      : input.pinnedKeys;
   const pinnedGroups = splitPinnedSidebarGroups({
     projects,
-    keys: input.pinnedKeys,
+    keys: pinnedKeys,
     pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
   });
   const pinnedWorkspaceKeys = new Set(input.pinnedKeys.pinnedWorkspaceKeys);
@@ -82,45 +104,49 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
     projects: pinnedGroups.unpinnedProjects,
     serverIds: input.serverIds,
   })
-    .map((group) => ({
-      ...group,
+    .map(({ serverId, projects: hostProjects }) => ({
+      serverId,
       // A project holding only pinned workspaces still has work; those rows sit in the pinned section.
-      projects: group.projects.filter(
+      projects: hostProjects.filter(
         (project) =>
           project.workspaces.length > 0 ||
           pinnedGroups.pinnedChats.some(
-            (chat) => chat.serverId === group.serverId && chat.projectViewKey === project.viewKey,
+            (chat) => chat.serverId === serverId && chat.projectViewKey === project.viewKey,
           ),
       ),
     }))
     .filter((group) => group.projects.length > 0);
 
   const sections: SidebarShortcutSection[] = [];
+  const appendProjectSections = (project: SidebarProjectEntry, collapsed: boolean) => {
+    if (collapsed) return;
+    const groups = groupsByProject?.[project.viewKey] ?? EMPTY_WORKSPACE_GROUPS;
+    const { ungrouped, rowsByGroupId } = splitWorkspaceGroups(project.workspaces, groups);
+    for (const group of groups) {
+      const rows = rowsByGroupId.get(group.id);
+      if (rows && !group.collapsed) sections.push({ workspaces: rows });
+    }
+    sections.push({ workspaces: ungrouped });
+  };
   if (!input.pinnedCollapsed) {
     sections.push({ workspaces: pinnedGroups.pinnedChats });
   }
   if (input.groupMode === "project") {
-    sections.push(
-      ...pinnedGroups.unpinnedProjects.map((project) => ({
-        workspaces: project.workspaces,
-        collapsed: input.collapsedProjectKeys.has(project.viewKey),
-      })),
-    );
+    for (const project of pinnedGroups.unpinnedProjects) {
+      appendProjectSections(project, input.collapsedProjectKeys.has(project.viewKey));
+    }
   } else if (input.groupMode === "host") {
     for (const group of hostGroups) {
       const hostCollapsed = input.collapsedWorkspaceGroupKeys.has(
         sidebarHostGroupKey(group.serverId),
       );
-      sections.push(
-        ...group.projects.map((project) => {
-          const projectKey = sidebarHostProjectKey({
-            serverId: group.serverId,
-            projectViewKey: project.viewKey,
-          });
-          const collapsed = hostCollapsed || input.collapsedProjectKeys.has(projectKey);
-          return { workspaces: project.workspaces, collapsed };
-        }),
-      );
+      for (const project of group.projects) {
+        const projectKey = sidebarHostProjectKey({
+          serverId: group.serverId,
+          projectViewKey: project.viewKey,
+        });
+        appendProjectSections(project, hostCollapsed || input.collapsedProjectKeys.has(projectKey));
+      }
     }
   } else {
     sections.push(

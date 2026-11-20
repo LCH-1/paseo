@@ -1175,6 +1175,15 @@ export const ptBR: TranslationResources = {
     },
   },
   sidebar: {
+    workspaceGroups: {
+      title: "Grupo",
+      create: "Criar grupo",
+      defaultName: "Grupo {{number}}",
+      unassign: "Remover do grupo",
+      menu: "Opções de {{name}}",
+      name: "Nome do grupo",
+      remove: "Desagrupar",
+    },
     activity: en.sidebar.activity,
     terminal: {
       configureDirectory: "Configurar diretório do terminal do host",

@@ -1162,6 +1162,15 @@ export const ja: TranslationResources = {
     },
   },
   sidebar: {
+    workspaceGroups: {
+      title: "グループ",
+      create: "新しいグループを作成",
+      defaultName: "グループ {{number}}",
+      unassign: "グループから外す",
+      menu: "{{name}}のオプション",
+      name: "グループ名",
+      remove: "グループを解除",
+    },
     activity: en.sidebar.activity,
     terminal: {
       configureDirectory: "ホストのターミナルパスを設定",

@@ -1177,6 +1177,15 @@ export const fr: TranslationResources = {
     },
   },
   sidebar: {
+    workspaceGroups: {
+      title: "Groupe",
+      create: "Créer un groupe",
+      defaultName: "Groupe {{number}}",
+      unassign: "Retirer du groupe",
+      menu: "Options de {{name}}",
+      name: "Nom du groupe",
+      remove: "Dissocier",
+    },
     activity: en.sidebar.activity,
     terminal: {
       configureDirectory: "Configurer le dossier du terminal de l’hôte",

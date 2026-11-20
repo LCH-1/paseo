@@ -1141,6 +1141,15 @@ export const zhCN: TranslationResources = {
     },
   },
   sidebar: {
+    workspaceGroups: {
+      title: "分组",
+      create: "新建分组",
+      defaultName: "分组 {{number}}",
+      unassign: "移出分组",
+      menu: "{{name}}选项",
+      name: "分组名称",
+      remove: "取消分组",
+    },
     activity: en.sidebar.activity,
     terminal: {
       configureDirectory: "设置主机终端目录",

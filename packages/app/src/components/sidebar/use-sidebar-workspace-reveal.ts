@@ -7,6 +7,7 @@ import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import type { SidebarWorkspaceGroup } from "./sidebar-labels";
 import { sidebarHostGroupKey, sidebarHostProjectKey } from "./host-project-groups";
 import { followSidebarWorkspace } from "./sidebar-workspace-scroll";
+import { useSidebarWorkspaceGroups } from "./sidebar-workspace-groups";
 
 interface SidebarRevealInput {
   projects: readonly SidebarProjectEntry[];
@@ -42,6 +43,11 @@ export function useSidebarWorkspaceReveal(input: SidebarRevealInput): void {
             })
           : project.viewKey;
       collapsed.setProjectsCollapsed([key], false);
+      const { projects: groupsByProject, update } = useSidebarWorkspaceGroups.getState();
+      const projectGroup = groupsByProject[project.viewKey]?.find((item) =>
+        item.workspaceKeys.includes(workspaceKey),
+      );
+      if (projectGroup?.collapsed) update(project.viewKey, projectGroup.id, { collapsed: false });
     }
     const groupKeys = groupMode === "host" ? [sidebarHostGroupKey(request.serverId)] : [];
     if (group && groupMode === "status") groupKeys.push(group.key);

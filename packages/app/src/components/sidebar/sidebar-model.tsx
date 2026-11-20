@@ -17,6 +17,7 @@ import {
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import type { SidebarShortcutModel } from "@/utils/sidebar-shortcuts";
 import { buildSidebarProjection } from "./sidebar-projection";
+import { useSidebarWorkspaceGroups } from "./sidebar-workspace-groups";
 import { filterSidebarProjectHosts, type SidebarHostProjectGroup } from "./host-project-groups";
 import { useHosts } from "@/runtime/host-runtime";
 import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model";
@@ -162,12 +163,14 @@ export function SidebarModelProvider({
     visibleWorkspaceKeys,
   ]);
   const pinnedKeys = usePinnedSidebarKeys(filteredProjects);
+  const workspaceGroupsByProject = useSidebarWorkspaceGroups((state) => state.projects);
   const projectionInput = useMemo(
     () => ({
       projects: filteredProjects,
       serverIds,
       pinnedKeys,
       pinnedWorkspaceOrder,
+      workspaceGroupsByProject,
       workspaceEntriesByKey: filteredWorkspaceEntriesByKey,
       projectNamesByViewKey: list.projectNamesByViewKey,
       groupMode,
@@ -186,6 +189,7 @@ export function SidebarModelProvider({
       pinnedCollapsed,
       pinnedKeys,
       pinnedWorkspaceOrder,
+      workspaceGroupsByProject,
       filteredWorkspaceEntriesByKey,
       t,
     ],

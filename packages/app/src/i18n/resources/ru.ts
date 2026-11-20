@@ -1166,6 +1166,15 @@ export const ru: TranslationResources = {
     },
   },
   sidebar: {
+    workspaceGroups: {
+      title: "Группа",
+      create: "Создать группу",
+      defaultName: "Группа {{number}}",
+      unassign: "Убрать из группы",
+      menu: "Параметры группы {{name}}",
+      name: "Имя группы",
+      remove: "Разгруппировать",
+    },
     activity: en.sidebar.activity,
     terminal: {
       configureDirectory: "Настроить каталог терминала хоста",

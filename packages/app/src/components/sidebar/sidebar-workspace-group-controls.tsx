@@ -1,0 +1,175 @@
+import { useCallback, useMemo, type PropsWithChildren } from "react";
+import { useTranslation } from "react-i18next";
+import { View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
+import { MoreVertical } from "lucide-react-native";
+import { DensityIcon } from "@/components/ui/density-icon";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  type MenuPageDefinition,
+} from "@/components/ui/dropdown-menu";
+import { EditingTextInput } from "@/components/ui/text-input";
+import { SidebarSectionHeader } from "./sidebar-section-header";
+import {
+  EMPTY_WORKSPACE_GROUPS,
+  useSidebarWorkspaceGroups,
+  type SidebarWorkspaceGroup,
+} from "./sidebar-workspace-groups";
+
+export const WORKSPACE_GROUP_PAGE_ID = "sidebar-workspace-groups";
+
+function WorkspaceGroupPicker({
+  projectKey,
+  workspaceKey,
+}: {
+  projectKey: string;
+  workspaceKey: string;
+}) {
+  const { t } = useTranslation();
+  const groups = useSidebarWorkspaceGroups(
+    (state) => state.projects[projectKey] ?? EMPTY_WORKSPACE_GROUPS,
+  );
+  const currentGroup = groups.find((group) => group.workspaceKeys.includes(workspaceKey));
+  const create = useCallback(() => {
+    const { projects, create: createGroup } = useSidebarWorkspaceGroups.getState();
+    const names = new Set(projects[projectKey]?.map((group) => group.name));
+    let number = 1;
+    while (names.has(t("sidebar.workspaceGroups.defaultName", { number }))) number += 1;
+    createGroup(projectKey, workspaceKey, t("sidebar.workspaceGroups.defaultName", { number }));
+  }, [projectKey, t, workspaceKey]);
+  const unassign = useCallback(() => {
+    useSidebarWorkspaceGroups.getState().assign(projectKey, workspaceKey, null);
+  }, [projectKey, workspaceKey]);
+
+  return (
+    <>
+      <DropdownMenuItem testID="sidebar-workspace-group-create" onSelect={create}>
+        {t("sidebar.workspaceGroups.create")}
+      </DropdownMenuItem>
+      {groups.map((group) => (
+        <WorkspaceGroupOption
+          key={group.id}
+          projectKey={projectKey}
+          workspaceKey={workspaceKey}
+          group={group}
+          selected={group.id === currentGroup?.id}
+        />
+      ))}
+      {currentGroup ? (
+        <DropdownMenuItem testID="sidebar-workspace-group-unassign" onSelect={unassign}>
+          {t("sidebar.workspaceGroups.unassign")}
+        </DropdownMenuItem>
+      ) : null}
+    </>
+  );
+}
+
+function WorkspaceGroupOption({
+  projectKey,
+  workspaceKey,
+  group,
+  selected,
+}: {
+  projectKey: string;
+  workspaceKey: string;
+  group: SidebarWorkspaceGroup;
+  selected: boolean;
+}) {
+  const select = useCallback(() => {
+    useSidebarWorkspaceGroups.getState().assign(projectKey, workspaceKey, group.id);
+  }, [group.id, projectKey, workspaceKey]);
+  return (
+    <DropdownMenuItem
+      testID={`sidebar-workspace-group-assign-${group.id}`}
+      selected={selected}
+      onSelect={select}
+    >
+      {group.name}
+    </DropdownMenuItem>
+  );
+}
+
+export function useSidebarWorkspaceGroupPages(
+  projectKey: string,
+  workspaceKey: string,
+): readonly MenuPageDefinition[] {
+  const { t } = useTranslation();
+  return useMemo(
+    () => [
+      {
+        id: WORKSPACE_GROUP_PAGE_ID,
+        title: t("sidebar.workspaceGroups.title"),
+        content: <WorkspaceGroupPicker projectKey={projectKey} workspaceKey={workspaceKey} />,
+      },
+    ],
+    [projectKey, t, workspaceKey],
+  );
+}
+
+export function SidebarWorkspaceGroupSection({
+  projectKey,
+  group,
+  children,
+}: PropsWithChildren<{ projectKey: string; group: SidebarWorkspaceGroup }>) {
+  const { t } = useTranslation();
+  const update = useSidebarWorkspaceGroups((state) => state.update);
+  const remove = useSidebarWorkspaceGroups((state) => state.remove);
+  const toggle = useCallback(() => {
+    update(projectKey, group.id, { collapsed: !group.collapsed });
+  }, [group.collapsed, group.id, projectKey, update]);
+  const rename = useCallback(
+    (value: string) => {
+      const name = value.trim();
+      if (name && name !== group.name) update(projectKey, group.id, { name });
+    },
+    [group.id, group.name, projectKey, update],
+  );
+  const ungroup = useCallback(() => remove(projectKey, group.id), [group.id, projectKey, remove]);
+
+  return (
+    <View role="group" accessibilityLabel={group.name} style={styles.section}>
+      <SidebarSectionHeader
+        title={group.name}
+        collapsed={group.collapsed}
+        onToggle={toggle}
+        fullRowToggle
+        testID={`sidebar-workspace-group-${group.id}`}
+      >
+        <DropdownMenu compactMode="sheet">
+          <DropdownMenuTrigger
+            accessibilityLabel={t("sidebar.workspaceGroups.menu", { name: group.name })}
+            testID={`sidebar-workspace-group-menu-${group.id}`}
+            style={styles.menuTrigger}
+          >
+            <DensityIcon icon={MoreVertical} size="sm" color="foregroundMuted" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" width={220}>
+            <EditingTextInput
+              accessibilityLabel={t("sidebar.workspaceGroups.name")}
+              initialValue={group.name}
+              onChangeText={rename}
+              style={styles.nameInput}
+            />
+            <DropdownMenuItem
+              testID={`sidebar-workspace-group-remove-${group.id}`}
+              onSelect={ungroup}
+            >
+              {t("sidebar.workspaceGroups.remove")}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </SidebarSectionHeader>
+      {group.collapsed ? null : <View style={styles.rows}>{children}</View>}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  section: { marginLeft: theme.spacing[3] },
+  rows: { paddingLeft: theme.spacing[2] },
+  menuTrigger: { padding: theme.spacing[1] },
+  nameInput: { margin: theme.spacing[2] },
+}));

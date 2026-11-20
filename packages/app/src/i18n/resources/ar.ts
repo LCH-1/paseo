@@ -1149,6 +1149,15 @@ export const ar: TranslationResources = {
     },
   },
   sidebar: {
+    workspaceGroups: {
+      title: "مجموعة",
+      create: "إنشاء مجموعة",
+      defaultName: "المجموعة {{number}}",
+      unassign: "إزالة من المجموعة",
+      menu: "خيارات {{name}}",
+      name: "اسم المجموعة",
+      remove: "إلغاء التجميع",
+    },
     activity: en.sidebar.activity,
     terminal: {
       configureDirectory: "إعداد مجلد طرفية المضيف",

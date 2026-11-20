@@ -416,3 +416,35 @@ describe("buildSidebarProjection", () => {
     ]);
   });
 });
+
+describe("project workspace groups", () => {
+  it("walks grouped rows first, suppresses duplicate pins, and honors group collapse", () => {
+    const input = projectionInput();
+    const group = {
+      id: "review",
+      name: "Review",
+      workspaceKeys: ["srv:unpinned", "srv:pinned"],
+      collapsed: false,
+    };
+    const extra = makeWorkspace("other");
+    input.projects[0].workspaces.unshift(extra.placement);
+    input.workspaceEntriesByKey.set(extra.entry.workspaceKey, extra.entry);
+    const grouped = { ...input, workspaceGroupsByProject: { project: [group] } };
+    const expanded = buildSidebarProjection(grouped);
+    expect(expanded.pinnedGroups.pinnedChats).toEqual([]);
+    expect(expanded.shortcutModel.shortcutTargets.map((row) => row.workspaceId)).toEqual([
+      "pinned",
+      "unpinned",
+      "other",
+    ]);
+    expect(
+      buildSidebarProjection({
+        ...grouped,
+        workspaceGroupsByProject: { project: [{ ...group, collapsed: true }] },
+      }).shortcutModel.shortcutTargets.map((row) => row.workspaceId),
+    ).toEqual(["other"]);
+    expect(
+      buildSidebarProjection({ ...grouped, groupMode: "status" }).pinnedGroups.pinnedChats,
+    ).toHaveLength(1);
+  });
+});
