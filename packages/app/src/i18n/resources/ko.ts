@@ -1344,7 +1344,7 @@ export const ko: TranslationResources = {
         createWorkspaceFor: "{{projectName}}을(를) 위한 새 워크스페이스 생성",
         copyPath: "경로 복사",
         copyBranchName: "브랜치 이름 복사",
-        rename: "워크스페이스",
+        rename: "이름 변경",
         pin: "상단에 고정",
         unpin: "고정 해제",
         archive: "보관",
@@ -1361,7 +1361,7 @@ export const ko: TranslationResources = {
         cancel: "취소",
       },
       rename: {
-        title: "워크스페이스 이름 변경",
+        title: "이름 변경",
         submit: "이름 변경",
         invalidBranchName: "잘못된 브랜치 이름",
       },
