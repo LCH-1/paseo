@@ -1,11 +1,13 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import type { TabGroupColor } from "@/workspace-tabs/tab-groups";
 
 export interface SidebarWorkspaceGroup {
   id: string;
   name: string;
   collapsed: boolean;
+  color?: TabGroupColor;
   workspaceKeys: string[];
 }
 
@@ -47,7 +49,7 @@ interface SidebarWorkspaceGroupStore {
   update: (
     projectKey: string,
     groupId: string,
-    patch: Partial<Pick<SidebarWorkspaceGroup, "name" | "collapsed">>,
+    patch: Partial<Pick<SidebarWorkspaceGroup, "name" | "collapsed" | "color">>,
   ) => void;
   remove: (projectKey: string, groupId: string) => void;
 }

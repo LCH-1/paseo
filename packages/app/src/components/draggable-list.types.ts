@@ -55,6 +55,8 @@ export interface DraggableListProps<T> {
   waitFor?: MutableRefObject<GestureType | undefined> | MutableRefObject<GestureType | undefined>[];
   /** Called when a drag gesture begins (before items are reordered) */
   onDragBegin?: () => void;
+  /** Web-only destinations outside this sortable list. */
+  pointerDrop?: DraggableListPointerDrop;
   /** Called immediately before invoking row `drag()` to lock outer owners. */
   onDragIntent?: () => void;
   /** Called when drag interaction ends (finger released). */
@@ -64,6 +66,18 @@ export interface DraggableListProps<T> {
    * lists coordinated by a shared NestableScrollContainer.
    */
   nestable?: boolean;
+}
+
+export type DraggableListDropTarget =
+  | { kind: "sort" }
+  | { kind: "outside" }
+  | { kind: "transfer"; targetId: string | null };
+
+export interface DraggableListPointerDrop {
+  resolve: (activeKey: string, point: { x: number; y: number }) => DraggableListDropTarget;
+  onStart: (activeKey: string) => void;
+  onPreview: (target: DraggableListDropTarget | null) => void;
+  onTransfer: (activeKey: string, targetId: string | null) => void;
 }
 
 export interface InlineListDrop {

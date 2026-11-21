@@ -6,6 +6,9 @@ import {
   KeyboardSensor,
   MouseSensor,
   TouchSensor,
+  type CollisionDetection,
+  type DragEndEvent,
+  type DragStartEvent,
   type Modifier,
   useSensor,
   useSensors,
@@ -17,7 +20,11 @@ import {
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import type { DraggableListProps, DraggableRenderItemInfo } from "./draggable-list.types";
+import type {
+  DraggableListDropTarget,
+  DraggableListProps,
+  DraggableRenderItemInfo,
+} from "./draggable-list.types";
 import { getDragActivationConstraints, useDragReorderState } from "./drag-reorder";
 
 export type { DraggableListProps, DraggableRenderItemInfo };
@@ -202,6 +209,7 @@ export function DraggableList<T>({
   useDragHandle = false,
   // simultaneousGestureRef is native-only, ignored on web
   onDragBegin,
+  pointerDrop,
   nestable: _nestable = false,
 }: DraggableListProps<T>) {
   const { activeId, items, handlers } = useDragReorderState({
@@ -211,6 +219,44 @@ export function DraggableList<T>({
     onDragBegin,
   });
   const activationConstraints = getDragActivationConstraints(useDragHandle, DRAG_ACTIVATION_CONFIG);
+  const dropTarget = useRef<DraggableListDropTarget | null>(null);
+  const detectDrop = useCallback<CollisionDetection>(
+    (args) => {
+      dropTarget.current =
+        pointerDrop && args.pointerCoordinates
+          ? pointerDrop.resolve(String(args.active.id), args.pointerCoordinates)
+          : null;
+      return dropTarget.current && dropTarget.current.kind !== "sort" ? [] : closestCenter(args);
+    },
+    [pointerDrop],
+  );
+  const handleStart = useCallback(
+    (event: DragStartEvent) => {
+      handlers.onDragStart(event);
+      pointerDrop?.onStart(String(event.active.id));
+    },
+    [handlers, pointerDrop],
+  );
+  const handleMove = useCallback(() => pointerDrop?.onPreview(dropTarget.current), [pointerDrop]);
+  const handleCancel = useCallback(() => {
+    dropTarget.current = null;
+    pointerDrop?.onPreview(null);
+    handlers.onDragCancel();
+  }, [handlers, pointerDrop]);
+  const handleEnd = useCallback(
+    (event: DragEndEvent) => {
+      const target = dropTarget.current;
+      dropTarget.current = null;
+      pointerDrop?.onPreview(null);
+      if (!target || target.kind === "sort") handlers.onDragEnd(event);
+      else {
+        handlers.onDragCancel();
+        if (target.kind === "transfer")
+          pointerDrop?.onTransfer(String(event.active.id), target.targetId);
+      }
+    },
+    [handlers, pointerDrop],
+  );
 
   const sensors = useSensors(
     useSensor(MouseSensor, {
@@ -250,11 +296,12 @@ export function DraggableList<T>({
           {items.length === 0 && ListEmptyComponent}
           <DndContext
             sensors={sensors}
-            collisionDetection={closestCenter}
+            collisionDetection={pointerDrop ? detectDrop : closestCenter}
             modifiers={DND_MODIFIERS}
-            onDragStart={handlers.onDragStart}
-            onDragCancel={handlers.onDragCancel}
-            onDragEnd={handlers.onDragEnd}
+            onDragStart={pointerDrop ? handleStart : handlers.onDragStart}
+            onDragMove={pointerDrop ? handleMove : undefined}
+            onDragCancel={pointerDrop ? handleCancel : handlers.onDragCancel}
+            onDragEnd={pointerDrop ? handleEnd : handlers.onDragEnd}
           >
             <SortableContext items={ids} strategy={verticalListSortingStrategy}>
               {items.map((item, index) => {
@@ -281,11 +328,12 @@ export function DraggableList<T>({
           {items.length === 0 && ListEmptyComponent}
           <DndContext
             sensors={sensors}
-            collisionDetection={closestCenter}
+            collisionDetection={pointerDrop ? detectDrop : closestCenter}
             modifiers={DND_MODIFIERS}
-            onDragStart={handlers.onDragStart}
-            onDragCancel={handlers.onDragCancel}
-            onDragEnd={handlers.onDragEnd}
+            onDragStart={pointerDrop ? handleStart : handlers.onDragStart}
+            onDragMove={pointerDrop ? handleMove : undefined}
+            onDragCancel={pointerDrop ? handleCancel : handlers.onDragCancel}
+            onDragEnd={pointerDrop ? handleEnd : handlers.onDragEnd}
           >
             <SortableContext items={ids} strategy={verticalListSortingStrategy}>
               {items.map((item, index) => {

@@ -40,7 +40,10 @@ import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-ac
 import { ExternalLink, Settings, MoreVertical, Plus, Trash2 } from "lucide-react-native";
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
 import { DraggableList, type DraggableRenderItemInfo } from "./draggable-list";
-import type { DraggableListDragHandleProps } from "./draggable-list.types";
+import type {
+  DraggableListDragHandleProps,
+  DraggableListPointerDrop,
+} from "./draggable-list.types";
 import {
   getHostRuntimeStore,
   useHosts,
@@ -1517,6 +1520,7 @@ function ProjectWorkspaceRows({
   nestable,
   parentGestureRef,
   gestureHostPresented,
+  pointerDrop,
 }: {
   rows: SidebarWorkspacePlacement[];
   listKey: string;
@@ -1526,6 +1530,7 @@ function ProjectWorkspaceRows({
   nestable: boolean;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   gestureHostPresented?: boolean;
+  pointerDrop?: DraggableListPointerDrop;
 }) {
   const { visibleItems, expanded, canToggle, toggleExpanded } = useLimitedSidebarGroup(rows);
   return (
@@ -1536,6 +1541,7 @@ function ProjectWorkspaceRows({
         keyExtractor={workspaceKeyExtractor}
         renderItem={renderItem}
         onDragEnd={onDragEnd}
+        pointerDrop={pointerDrop}
         extraData={activeSelectionKey}
         scrollEnabled={false}
         useDragHandle
@@ -1553,6 +1559,50 @@ function ProjectWorkspaceRows({
       ) : null}
     </>
   );
+}
+
+function containsDropPoint(element: HTMLElement, point: { x: number; y: number }): boolean {
+  const bounds = element.getBoundingClientRect();
+  return (
+    point.x >= bounds.left &&
+    point.x < bounds.right &&
+    point.y >= bounds.top &&
+    point.y < bounds.bottom
+  );
+}
+
+function useProjectWorkspaceDrop(
+  projectKey: string,
+  groups: ReturnType<typeof useSidebarWorkspaceGroups.getState>["projects"][string],
+) {
+  const projectRef = useRef<View>(null);
+  const [draggingGroupedRow, setDraggingGroupedRow] = useState(false);
+  const [previewId, setPreviewId] = useState<string | null | undefined>();
+  const pointerDrop = useMemo<DraggableListPointerDrop | undefined>(() => {
+    if (!platformIsWeb || groups.length === 0) return undefined;
+    const groupOf = (key: string) =>
+      groups.find((group) => group.workspaceKeys.includes(key))?.id ?? null;
+    return {
+      resolve: (activeKey, point) => {
+        const project = projectRef.current as unknown as HTMLElement | null;
+        if (!project || !containsDropPoint(project, point)) return { kind: "outside" };
+        const targets = project.querySelectorAll<HTMLElement>(
+          "[data-sidebar-workspace-drop-group]",
+        );
+        const destination = Array.from(targets).find((target) => containsDropPoint(target, point));
+        const targetId = destination?.dataset.sidebarWorkspaceDropGroup ?? null;
+        return targetId === groupOf(activeKey) ? { kind: "sort" } : { kind: "transfer", targetId };
+      },
+      onStart: (key) => setDraggingGroupedRow(groupOf(key) !== null),
+      onPreview: (target) => {
+        if (!target) setDraggingGroupedRow(false);
+        setPreviewId(target?.kind === "transfer" ? target.targetId : undefined);
+      },
+      onTransfer: (key, target) =>
+        useSidebarWorkspaceGroups.getState().assign(projectKey, key, target),
+    };
+  }, [groups, projectKey]);
+  return { projectRef, pointerDrop, draggingGroupedRow, previewId };
 }
 
 function ProjectBlock({
@@ -1606,6 +1656,10 @@ function ProjectBlock({
 }) {
   const groups = useSidebarWorkspaceGroups(
     (state) => state.projects[project.viewKey] ?? EMPTY_WORKSPACE_GROUPS,
+  );
+  const { projectRef, pointerDrop, draggingGroupedRow, previewId } = useProjectWorkspaceDrop(
+    project.viewKey,
+    groups,
   );
   const { ungrouped, rowsByGroupId } = useMemo(
     () => splitWorkspaceGroups(project.workspaces, groups),
@@ -1767,6 +1821,7 @@ function ProjectBlock({
       listKey={listKey}
       renderItem={renderWorkspace}
       onDragEnd={handleWorkspaceDragEnd}
+      pointerDrop={pointerDrop}
       activeSelectionKey={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
       nestable={useNestable}
       parentGestureRef={parentGestureRef}
@@ -1787,12 +1842,21 @@ function ProjectBlock({
                 key={group.id}
                 projectKey={project.viewKey}
                 group={group}
+                dropHighlighted={previewId === group.id}
               >
                 {renderWorkspaceList(rows, `${project.viewKey}-${group.id}`)}
               </SidebarWorkspaceGroupSection>
             );
           })}
           {ungrouped.length > 0 ? renderWorkspaceList(ungrouped, project.viewKey) : null}
+          {draggingGroupedRow ? (
+            <View
+              style={[styles.ungroupDrop, previewId === null && styles.ungroupDropActive]}
+              testID={`sidebar-workspace-ungroup-drop-${project.viewKey}`}
+            >
+              <Text style={styles.ungroupDropLabel}>{t("sidebar.workspaceGroups.unassign")}</Text>
+            </View>
+          ) : null}
         </>
       );
     } else if (rowModel.trailingAction.kind === "new_workspace") {
@@ -1809,6 +1873,7 @@ function ProjectBlock({
 
   return (
     <View
+      ref={projectRef}
       role="group"
       accessibilityLabel={displayName}
       style={projectChildren ? styles.projectBlockExpanded : undefined}
@@ -2670,6 +2735,18 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.spacing[3],
   },
   workspaceListContainer: {},
+  ungroupDrop: {
+    minHeight: density.rowHeight,
+    justifyContent: "center",
+    alignItems: "center",
+    marginVertical: theme.spacing[1],
+    borderWidth: 1,
+    borderStyle: "dashed",
+    borderRadius: theme.borderRadius.sm,
+    borderColor: theme.colors.border,
+  },
+  ungroupDropActive: { backgroundColor: theme.colors.interactionHighlight },
+  ungroupDropLabel: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   // Kept in step with `workspaceRow` above. It stands in a project's list where a workspace row
   // would be, so it takes that row's geometry and both of its fills.
   //

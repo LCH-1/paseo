@@ -2,7 +2,8 @@ import { useCallback, useMemo, type PropsWithChildren } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { MoreVertical } from "lucide-react-native";
+import { Check, MoreVertical } from "lucide-react-native";
+import { TAB_GROUP_COLORS, type TabGroupColor } from "@/workspace-tabs/tab-groups";
 import { DensityIcon } from "@/components/ui/density-icon";
 import {
   DropdownMenu,
@@ -12,6 +13,8 @@ import {
   type MenuPageDefinition,
 } from "@/components/ui/dropdown-menu";
 import { EditingTextInput } from "@/components/ui/text-input";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { SidebarSectionHeader } from "./sidebar-section-header";
 import {
   EMPTY_WORKSPACE_GROUPS,
@@ -20,6 +23,7 @@ import {
 } from "./sidebar-workspace-groups";
 
 export const WORKSPACE_GROUP_PAGE_ID = "sidebar-workspace-groups";
+const groupColors = Object.keys(TAB_GROUP_COLORS) as TabGroupColor[];
 
 function WorkspaceGroupPicker({
   projectKey,
@@ -113,63 +117,165 @@ export function SidebarWorkspaceGroupSection({
   projectKey,
   group,
   children,
-}: PropsWithChildren<{ projectKey: string; group: SidebarWorkspaceGroup }>) {
+  dropHighlighted,
+}: PropsWithChildren<{
+  projectKey: string;
+  group: SidebarWorkspaceGroup;
+  dropHighlighted?: boolean;
+}>) {
   const { t } = useTranslation();
   const update = useSidebarWorkspaceGroups((state) => state.update);
-  const remove = useSidebarWorkspaceGroups((state) => state.remove);
   const toggle = useCallback(() => {
     update(projectKey, group.id, { collapsed: !group.collapsed });
   }, [group.collapsed, group.id, projectKey, update]);
-  const rename = useCallback(
-    (value: string) => {
-      const name = value.trim();
-      if (name && name !== group.name) update(projectKey, group.id, { name });
-    },
-    [group.id, group.name, projectKey, update],
+  const color = TAB_GROUP_COLORS[group.color ?? "grey"];
+  const groupStyle = useMemo(
+    () => [
+      styles.section,
+      { borderLeftColor: color },
+      dropHighlighted ? { backgroundColor: color + "30" } : undefined,
+    ],
+    [color, dropHighlighted],
   );
-  const ungroup = useCallback(() => remove(projectKey, group.id), [group.id, projectKey, remove]);
+  const dropData = useMemo(() => ({ sidebarWorkspaceDropGroup: group.id }), [group.id]);
+  const menuTestId = `sidebar-workspace-group-options-${group.id}`;
 
   return (
-    <View role="group" accessibilityLabel={group.name} style={styles.section}>
-      <SidebarSectionHeader
-        title={group.name}
-        collapsed={group.collapsed}
-        onToggle={toggle}
-        fullRowToggle
-        testID={`sidebar-workspace-group-${group.id}`}
-      >
-        <DropdownMenu compactMode="sheet">
-          <DropdownMenuTrigger
-            accessibilityLabel={t("sidebar.workspaceGroups.menu", { name: group.name })}
-            testID={`sidebar-workspace-group-menu-${group.id}`}
-            style={styles.menuTrigger}
+    <View role="group" accessibilityLabel={group.name} style={groupStyle} dataSet={dropData}>
+      <ContextMenu>
+        <ContextMenuTrigger contextOnly>
+          <SidebarSectionHeader
+            title={group.name}
+            collapsed={group.collapsed}
+            onToggle={toggle}
+            fullRowToggle
+            testID={`sidebar-workspace-group-${group.id}`}
           >
-            <DensityIcon icon={MoreVertical} size="sm" color="foregroundMuted" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" width={220}>
-            <EditingTextInput
-              accessibilityLabel={t("sidebar.workspaceGroups.name")}
-              initialValue={group.name}
-              onChangeText={rename}
-              style={styles.nameInput}
-            />
-            <DropdownMenuItem
-              testID={`sidebar-workspace-group-remove-${group.id}`}
-              onSelect={ungroup}
-            >
-              {t("sidebar.workspaceGroups.remove")}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </SidebarSectionHeader>
+            <DropdownMenu compactMode="sheet">
+              <DropdownMenuTrigger
+                accessibilityLabel={t("sidebar.workspaceGroups.menu", { name: group.name })}
+                testID={`sidebar-workspace-group-menu-${group.id}`}
+                style={styles.menuTrigger}
+              >
+                <DensityIcon icon={MoreVertical} size="sm" color="foregroundMuted" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" width={248} testID={menuTestId}>
+                <WorkspaceGroupMenu projectKey={projectKey} group={group} />
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </SidebarSectionHeader>
+        </ContextMenuTrigger>
+        <ContextMenuContent width={248} testID={menuTestId}>
+          <WorkspaceGroupMenu projectKey={projectKey} group={group} />
+        </ContextMenuContent>
+      </ContextMenu>
       {group.collapsed ? null : <View style={styles.rows}>{children}</View>}
     </View>
   );
 }
 
+function WorkspaceGroupMenu({
+  projectKey,
+  group,
+}: {
+  projectKey: string;
+  group: SidebarWorkspaceGroup;
+}) {
+  const { t } = useTranslation();
+  const rename = useCallback(
+    (value: string) => {
+      const name = value.trim();
+      if (name && name !== group.name)
+        useSidebarWorkspaceGroups.getState().update(projectKey, group.id, { name });
+    },
+    [group.id, group.name, projectKey],
+  );
+  const ungroup = useCallback(
+    () => useSidebarWorkspaceGroups.getState().remove(projectKey, group.id),
+    [group.id, projectKey],
+  );
+  return (
+    <>
+      <EditingTextInput
+        accessibilityLabel={t("sidebar.workspaceGroups.name")}
+        testID={`sidebar-workspace-group-name-${group.id}`}
+        initialValue={group.name}
+        onChangeText={rename}
+        style={styles.nameInput}
+      />
+      <View style={styles.palette}>
+        {groupColors.map((color) => (
+          <WorkspaceGroupColor key={color} group={group} projectKey={projectKey} color={color} />
+        ))}
+      </View>
+      <DropdownMenuItem testID={`sidebar-workspace-group-remove-${group.id}`} onSelect={ungroup}>
+        {t("sidebar.workspaceGroups.remove")}
+      </DropdownMenuItem>
+    </>
+  );
+}
+
+function WorkspaceGroupColor({
+  group,
+  projectKey,
+  color,
+}: {
+  group: SidebarWorkspaceGroup;
+  projectKey: string;
+  color: TabGroupColor;
+}) {
+  const { t } = useTranslation();
+  const selected = (group.color ?? "grey") === color;
+  const accessibilityState = useMemo(() => ({ selected }), [selected]);
+  const style = useMemo(
+    () => [styles.swatch, { backgroundColor: TAB_GROUP_COLORS[color] }],
+    [color],
+  );
+  const choose = useCallback(
+    () => useSidebarWorkspaceGroups.getState().update(projectKey, group.id, { color }),
+    [color, group.id, projectKey],
+  );
+  return (
+    <PressHighlight
+      style={style}
+      accessibilityRole="button"
+      accessibilityState={accessibilityState}
+      accessibilityLabel={`${t("sidebar.workspaceGroups.title")} · ${color}`}
+      testID={`sidebar-workspace-group-color-${color}`}
+      onPress={choose}
+    >
+      {selected ? <Check size={13} color="#202124" /> : null}
+    </PressHighlight>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
-  section: { marginLeft: theme.spacing[3] },
+  section: {
+    marginLeft: theme.spacing[3],
+    borderLeftWidth: 2,
+    borderRadius: theme.borderRadius.sm,
+  },
   rows: { paddingLeft: theme.spacing[2] },
   menuTrigger: { padding: theme.spacing[1] },
-  nameInput: { margin: theme.spacing[2] },
+  nameInput: {
+    margin: theme.spacing[2],
+    padding: theme.spacing[2],
+    color: theme.colors.foreground,
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.sm,
+  },
+  palette: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: theme.spacing[1],
+    paddingHorizontal: theme.spacing[2],
+    paddingBottom: theme.spacing[2],
+  },
+  swatch: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
+  },
 }));
