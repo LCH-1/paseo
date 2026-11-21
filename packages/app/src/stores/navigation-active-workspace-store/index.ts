@@ -17,6 +17,8 @@ import {
 } from "./navigation";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { buildDraftStoreKey } from "@/stores/draft-keys";
+import { useDraftStore } from "@/stores/draft-store";
 import { stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit } from "@/utils/host-route-browser";
 import { navigateToHostWorkspaceRoute } from "@/navigation/workspace-route-navigation";
 import { useSidebarRevealStore } from "@/stores/sidebar-reveal-store";
@@ -42,6 +44,15 @@ function navigateDeps(): NavigateToWorkspaceDeps {
     getSessionAgents: (serverId) =>
       useSessionStore.getState().sessions[serverId]?.agents.values() ?? [],
     isWorkspaceLayoutHydrated: () => useWorkspaceLayoutStore.persist.hasHydrated(),
+    getWorkspaceLayout: (workspaceKey) =>
+      useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey],
+    hasWorkspaceDraftInput: (serverId, draftId) => {
+      const key = buildDraftStoreKey({ serverId, draftId, agentId: "" });
+      return (
+        !useDraftStore.persist.hasHydrated() ||
+        useDraftStore.getState().drafts[key]?.lifecycle === "active"
+      );
+    },
     openTab: (input) => useWorkspaceLayoutStore.getState().openTab(input),
     rememberLastWorkspace: (selection) => lastWorkspaceSelectionStore.remember(selection),
     navigateToRoute: (route) => {

@@ -13,7 +13,13 @@ import {
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { prepareWorkspaceTab, type PrepareWorkspaceTabDeps } from "@/utils/prepare-workspace-tab";
-import type { WorkspaceTabPlacement } from "@/stores/workspace-layout-actions";
+import {
+  collectAllPanes,
+  collectAllTabs,
+  findPaneById,
+  type WorkspaceLayout,
+  type WorkspaceTabPlacement,
+} from "@/stores/workspace-layout-actions";
 
 export interface RouteSelectionInput {
   pathname: string;
@@ -29,12 +35,15 @@ export interface NavigateToWorkspaceInput {
   target?: WorkspaceTabTarget;
   pin?: boolean;
   placement?: WorkspaceTabPlacement;
+  preferOpenConversation?: boolean;
 }
 
 export interface NavigateToWorkspaceDeps extends PrepareWorkspaceTabDeps {
   getSessionWorkspaces: (serverId: string) => Map<string, WorkspaceDescriptor> | null | undefined;
   getSessionAgents: (serverId: string) => Iterable<Agent>;
   isWorkspaceLayoutHydrated: () => boolean;
+  getWorkspaceLayout: (workspaceKey: string) => WorkspaceLayout | undefined;
+  hasWorkspaceDraftInput: (serverId: string, draftId: string) => boolean;
   rememberLastWorkspace: (selection: ActiveWorkspaceSelection) => void;
   navigateToRoute: (route: string) => void;
 }
@@ -82,6 +91,46 @@ export function parseActiveWorkspaceSelection(
   return parseWorkspaceSelectionFromRouteParams(input.params);
 }
 
+function pickOpenWorkspaceConversation(
+  layout: WorkspaceLayout | undefined,
+  agents: Agent[],
+  hasDraftInput: (draftId: string) => boolean,
+): string | null {
+  if (!layout) return null;
+
+  const tabs = collectAllTabs(layout.root);
+  const pane = findPaneById(layout.root, layout.focusedPaneId);
+  const focused = pane?.hidden
+    ? undefined
+    : tabs.find((tab) => tab.tabId === pane?.focusedTabId)?.target;
+  const activeAgents = new Map(
+    agents
+      .filter((agent) => !agent.archivedAt && !agent.parentAgentId)
+      .map((agent) => [agent.id, agent]),
+  );
+
+  if (focused?.kind === "agent" && activeAgents.has(focused.agentId)) {
+    return focused.agentId;
+  }
+  if (focused?.kind === "draft" && hasDraftInput(focused.draftId)) {
+    return null;
+  }
+  if (focused && focused.kind !== "draft" && focused.kind !== "new_tab") {
+    return null;
+  }
+
+  const visibleTabIds = new Set(collectAllPanes(layout.root).flatMap((pane) => pane.tabIds));
+  let latest: Agent | undefined;
+  for (const tab of tabs) {
+    if (tab.target.kind !== "agent" || !visibleTabIds.has(tab.tabId)) continue;
+    const agent = activeAgents.get(tab.target.agentId);
+    if (agent && (!latest || agent.lastActivityAt > latest.lastActivityAt)) {
+      latest = agent;
+    }
+  }
+  return latest?.id ?? null;
+}
+
 export function navigateToWorkspace(
   input: NavigateToWorkspaceInput,
   deps: NavigateToWorkspaceDeps,
@@ -98,17 +147,27 @@ export function navigateToWorkspace(
     if (!shouldDeferAgentOpen) {
       prepareWorkspaceTab({ ...input, target: input.target }, deps);
     }
-  } else {
-    const workspaceAgents = resolvedWorkspaceId
-      ? Array.from(deps.getSessionAgents(input.serverId)).filter(
-          (agent) => normalizeWorkspaceOpaqueId(agent.workspaceId) === resolvedWorkspaceId,
-        )
-      : [];
-    const attentionAgentId = pickAttentionAgent(workspaceAgents);
-    if (attentionAgentId && resolvedWorkspaceId) {
+  } else if (resolvedWorkspaceId) {
+    const workspaceKey = `${input.serverId}:${resolvedWorkspaceId}`;
+    const workspaceAgents = Array.from(deps.getSessionAgents(input.serverId)).filter(
+      (agent) => normalizeWorkspaceOpaqueId(agent.workspaceId) === resolvedWorkspaceId,
+    );
+    let agentId = pickAttentionAgent(workspaceAgents);
+    if (
+      !agentId &&
+      input.preferOpenConversation &&
+      deps.isWorkspaceLayoutHydrated()
+    ) {
+      agentId = pickOpenWorkspaceConversation(
+        deps.getWorkspaceLayout(workspaceKey),
+        workspaceAgents,
+        (draftId) => deps.hasWorkspaceDraftInput(input.serverId, draftId),
+      );
+    }
+    if (agentId) {
       deps.openTab({
-        workspaceKey: `${input.serverId}:${resolvedWorkspaceId}`,
-        target: { kind: "agent", agentId: attentionAgentId },
+        workspaceKey,
+        target: { kind: "agent", agentId },
         intent: "reveal",
       });
     }
