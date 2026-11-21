@@ -15,6 +15,7 @@ interface DesktopWindowOwnerPort<TAgentTarget> {
   create(input: {
     initialRoute: string | null;
     restoreWindowState: boolean;
+    sourceWindowId?: number;
     onCreated(webContentsId: number): void;
     onClosed(webContentsId: number): void;
   }): Promise<OwnedDesktopWindow<TAgentTarget>>;
@@ -29,7 +30,10 @@ export interface DesktopWindowOwner<TAgentTarget> {
     initialRoute?: string | null;
     pendingProjectPath?: string | null;
   }): Promise<void>;
-  openAdditional(input?: { pendingProjectPath?: string | null }): Promise<void>;
+  openAdditional(input?: {
+    pendingProjectPath?: string | null;
+    sourceWindowId?: number;
+  }): Promise<void>;
   openOrFocusAgent(target: TAgentTarget): Promise<void>;
   restoreWhenActivated(): Promise<void>;
   takePendingProject(webContentsId: number): string | null;
@@ -45,10 +49,12 @@ export function createDesktopWindowOwner<TAgentTarget>(
     initialRoute: string | null;
     pendingProjectPath: string | null;
     restoreWindowState: boolean;
+    sourceWindowId?: number;
   }): Promise<void> => {
     await port.create({
       initialRoute: input.initialRoute,
       restoreWindowState: input.restoreWindowState,
+      sourceWindowId: input.sourceWindowId,
       onCreated: (webContentsId) => pendingProjects.set(webContentsId, input.pendingProjectPath),
       onClosed: (webContentsId) => pendingProjects.delete(webContentsId),
     });
@@ -66,6 +72,7 @@ export function createDesktopWindowOwner<TAgentTarget>(
         initialRoute: null,
         pendingProjectPath: input.pendingProjectPath ?? null,
         restoreWindowState: false,
+        sourceWindowId: input.sourceWindowId,
       }),
     async openOrFocusAgent(target) {
       const windows = port.windows();

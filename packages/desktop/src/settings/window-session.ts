@@ -3,6 +3,10 @@ import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parseProjectWindowTarget, type ProjectWindowScope } from "../window/project-window.js";
+import {
+  readWindowsWindowPlacement,
+  type WindowsWindowPlacement,
+} from "../window/windows-window-placement.js";
 import { coerceWindowState, type WindowState } from "./window-state.js";
 
 export interface SavedDesktopWindow {
@@ -10,6 +14,7 @@ export interface SavedDesktopWindow {
   projectWindow: ProjectWindowScope | null;
   route: string;
   state: WindowState;
+  placement?: WindowsWindowPlacement;
 }
 
 export interface DesktopWindowSession {
@@ -58,7 +63,14 @@ function readWindow(value: unknown): SavedDesktopWindow | null {
       throw error;
     }
   }
-  return { id: value.id, projectWindow, route: value.route, state };
+  const placement = readWindowsWindowPlacement(value.placement);
+  return {
+    id: value.id,
+    projectWindow,
+    route: value.route,
+    state,
+    ...(placement && { placement }),
+  };
 }
 
 export function createWindowSessionStore(userDataPath: string): WindowSessionStore {

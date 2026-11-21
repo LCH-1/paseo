@@ -48,9 +48,15 @@ class SessionTestWindow extends EventEmitter {
   isFullScreen = vi.fn(() => false);
   isMaximized = vi.fn(() => false);
   getNormalBounds = () => this.bounds;
+  getNativeWindowHandle = () => Buffer.alloc(0);
 }
 
-function sessionHarness() {
+function sessionHarness(
+  placement: Pick<
+    Parameters<typeof createWindowSessionManager>[0],
+    "getMonitor" | "getVirtualDesktop"
+  > = {},
+) {
   let saved: DesktopWindowSession = { version: 1, restoreAtLogin: true, windows: [] };
   const saveSync = vi.fn((value: DesktopWindowSession) => {
     saved = structuredClone(value);
@@ -60,6 +66,7 @@ function sessionHarness() {
     store: { load: async () => structuredClone(saved), saveSync },
     appUrl: "paseo://app",
     onError,
+    ...placement,
   });
   const entry = (id: string): SavedDesktopWindow => ({
     id,
@@ -87,6 +94,22 @@ function sessionHarness() {
 
 describe("multi-window session persistence", () => {
   afterEach(() => vi.useRealTimers());
+
+  it("saves a Task View move without a size or route event and keeps the last known desktop", () => {
+    vi.useFakeTimers();
+    let desktopId: string | undefined = "{AA9D8A53-4707-4E11-9801-C574CDB6FE31}";
+    const next = "{6D7660C8-10CC-4137-B5BD-DFBBB3181E58}";
+    const monitor = { id: 2, workArea: { x: 0, y: 0, width: 1920, height: 1040 } };
+    const h = sessionHarness({ getMonitor: () => monitor, getVirtualDesktop: () => desktopId });
+    h.manager.track(new SessionTestWindow(), h.entry("one"));
+    vi.advanceTimersByTime(3000);
+    desktopId = next;
+    vi.advanceTimersByTime(3000);
+    expect(h.saved().windows[0].placement).toEqual({ desktopId: next, monitor });
+    desktopId = undefined;
+    h.manager.beginQuit();
+    expect(h.saved().windows[0].placement?.desktopId).toBe(next);
+  });
 
   it("restores project identities and independent window geometry without partial startup writes", async () => {
     vi.useFakeTimers();

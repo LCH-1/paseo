@@ -4,6 +4,7 @@ import type {
   WindowSessionStore,
 } from "../settings/window-session.js";
 import { isWindowSessionRoute } from "../settings/window-session.js";
+import type { WindowMonitor } from "./windows-window-placement.js";
 
 interface WindowSessionContents {
   isDestroyed(): boolean;
@@ -19,6 +20,7 @@ export interface SessionWindow {
   isFullScreen(): boolean;
   isMaximized(): boolean;
   getNormalBounds(): { x: number; y: number; width: number; height: number };
+  getNativeWindowHandle(): Buffer;
   on(event: string, listener: () => void): unknown;
 }
 
@@ -26,6 +28,8 @@ export function createWindowSessionManager(input: {
   store: WindowSessionStore;
   appUrl: string;
   onError(error: unknown): void;
+  getMonitor?(bounds: ReturnType<SessionWindow["getNormalBounds"]>): WindowMonitor;
+  getVirtualDesktop?(window: SessionWindow): string | undefined;
 }) {
   const origin = new URL(input.appUrl);
   const active = new Map<string, { window: SessionWindow; entry: SavedDesktopWindow }>();
@@ -34,6 +38,7 @@ export function createWindowSessionManager(input: {
   let restoring = false;
   let quitting = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let placementTimer: ReturnType<typeof setInterval> | null = null;
 
   function clearTimer() {
     if (timer !== null) clearTimeout(timer);
@@ -45,8 +50,14 @@ export function createWindowSessionManager(input: {
       const win = item.window;
       if (win.isDestroyed()) continue;
       if (!win.isMinimized() && !win.isFullScreen()) {
-        item.entry.state = { ...win.getNormalBounds(), isMaximized: win.isMaximized() };
+        const bounds = win.getNormalBounds();
+        item.entry.state = { ...bounds, isMaximized: win.isMaximized() };
+        if (input.getMonitor) {
+          item.entry.placement = { ...item.entry.placement, monitor: input.getMonitor(bounds) };
+        }
       }
+      const desktopId = input.getVirtualDesktop?.(win);
+      if (desktopId) item.entry.placement = { ...item.entry.placement, desktopId };
       if (win.webContents.isDestroyed()) continue;
       const url = win.webContents.getURL();
       if (!url) continue;
@@ -87,6 +98,23 @@ export function createWindowSessionManager(input: {
     timer = setTimeout(persist, 400);
   }
 
+  function observeVirtualDesktopChanges() {
+    if (placementTimer || !input.getVirtualDesktop) return;
+    // Task View can move a window without a resize or move event from Electron.
+    placementTimer = setInterval(() => {
+      if (restoring || quitting) return;
+      for (const { window, entry } of active.values()) {
+        if (window.isDestroyed()) continue;
+        const id = input.getVirtualDesktop?.(window);
+        if (id && id !== entry.placement?.desktopId) {
+          persist();
+          break;
+        }
+      }
+    }, 3000);
+    placementTimer.unref();
+  }
+
   return {
     hasOpenWindows() {
       return [...active.values()].some((item) => !item.window.isDestroyed());
@@ -117,12 +145,17 @@ export function createWindowSessionManager(input: {
       const contents = window.webContents;
       pendingRestores.delete(entry.id);
       active.set(entry.id, { window, entry: structuredClone(entry) });
+      observeVirtualDesktopChanges();
       for (const event of ["move", "resize", "maximize", "unmaximize", "restore"])
         window.on(event, schedule);
       for (const event of ["did-navigate", "did-navigate-in-page"]) contents.on(event, schedule);
       window.on("close", persist);
       window.on("closed", () => {
         active.delete(entry.id);
+        if (active.size === 0 && placementTimer) {
+          clearInterval(placementTimer);
+          placementTimer = null;
+        }
         for (const event of ["did-navigate", "did-navigate-in-page"])
           contents.removeListener(event, schedule);
         if (!quitting) persist();
@@ -133,6 +166,7 @@ export function createWindowSessionManager(input: {
       if (quitting) return;
       persist();
       quitting = true;
+      if (placementTimer) clearInterval(placementTimer);
     },
   };
 }
