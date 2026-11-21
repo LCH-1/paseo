@@ -27,12 +27,21 @@ interface UsageSummary {
   sources: readonly PinnedUsageSource[];
 }
 
+function sourceOrder(key: string): number {
+  if (key === "codex") return 0;
+  if (key === "claude") return 1;
+  return 2;
+}
+
 /** The usage host's reports, the usage preferences, and the summary they make. */
 function useUsageSummary(): UsageSummary {
   const { preferences } = useUsagePreferences();
   const reports = useUsageHostReports(useUsageHostId());
   const sources = useMemo(
-    () => resolveProviderPinnedUsage(reports, { ...preferences, displayAs: "used" }),
+    () =>
+      resolveProviderPinnedUsage(reports, { ...preferences, displayAs: "used" }).sort(
+        (left, right) => sourceOrder(left.key) - sourceOrder(right.key),
+      ),
     [preferences, reports],
   );
   return { reports, preferences, sources };

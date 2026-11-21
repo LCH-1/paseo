@@ -31,11 +31,25 @@ const { theme, tooltip, reportQueries, reports, preferences } = vi.hoisted(() =>
         windows: [{ id: "weekly", label: "Weekly", usedPct: 60 }],
       },
     },
+    {
+      id: "codex:one",
+      account: {},
+      fetchedAt: "2026-11-11T00:00:00.000Z",
+      sourceId: "codex",
+      sourceLabel: "Codex",
+      report: {
+        status: "available",
+        windows: [{ id: "weekly", label: "Weekly", usedPct: 25 }],
+      },
+    },
   ];
   const usagePreferences: UsagePreferences = {
     displayAs: "used",
     serverId: null,
-    pins: [{ sourceId: "claude", windowId: "weekly" }],
+    pins: [
+      { sourceId: "claude", windowId: "weekly" },
+      { sourceId: "codex", windowId: "weekly" },
+    ],
   };
   return {
     theme: {
@@ -142,6 +156,11 @@ it("opens the hover card on the reports the item holds, without a reports query 
     );
   });
   const queriesWhileClosed = reportQueries.mounted;
+  expect(
+    Array.from(container!.querySelectorAll('[data-testid="sidebar-usage-source"]'), (source) =>
+      source.getAttribute("aria-label"),
+    ),
+  ).toEqual(["codex", "claude"]);
   expect(container!.querySelector('[data-testid="sidebar-usage-detail-row"]')).toBeNull();
 
   act(() => tooltip.setOpen(true));
