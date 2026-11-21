@@ -21,12 +21,14 @@ export function useDragReorderState<T>({
   keyExtractor,
   onDragEnd,
   onDragBegin,
+  getMovingKeys,
   disabled = false,
 }: {
   data: T[];
   keyExtractor: (item: T, index: number) => string;
   onDragEnd?: (items: T[], drop: InlineListDrop) => void;
   onDragBegin?: () => void;
+  getMovingKeys?: (activeKey: string) => string[];
   disabled?: boolean;
 }): DragReorderState<T> {
   const [state, dispatch] = useReducer(dragStateReducer<T>, undefined, dragStateInitial<T>);
@@ -54,13 +56,14 @@ export function useDragReorderState<T>({
       const reordered = reorderItemsOnDragEnd({
         items,
         activeId: String(active.id),
+        activeIds: getMovingKeys?.(String(active.id)),
         overId: over ? String(over.id) : null,
         keyExtractor,
       });
       if (reordered && over)
         onDragEnd?.(reordered, { activeKey: String(active.id), overKey: String(over.id) });
     },
-    [data, disabled, keyExtractor, onDragEnd, state.dragItems],
+    [data, disabled, getMovingKeys, keyExtractor, onDragEnd, state.dragItems],
   );
 
   return {

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type PropsWithChildren } from "react";
+import { useCallback, useContext, useMemo, type PropsWithChildren } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -21,6 +21,10 @@ import {
   useSidebarWorkspaceGroups,
   type SidebarWorkspaceGroup,
 } from "./sidebar-workspace-groups";
+import {
+  SidebarWorkspaceSelectionContext,
+  sidebarWorkspaceSelectionTargets,
+} from "./sidebar-workspace-selection";
 
 export const WORKSPACE_GROUP_PAGE_ID = "sidebar-workspace-groups";
 const groupColors = Object.keys(TAB_GROUP_COLORS) as TabGroupColor[];
@@ -33,20 +37,33 @@ function WorkspaceGroupPicker({
   workspaceKey: string;
 }) {
   const { t } = useTranslation();
+  const scope = useContext(SidebarWorkspaceSelectionContext);
   const groups = useSidebarWorkspaceGroups(
     (state) => state.projects[projectKey] ?? EMPTY_WORKSPACE_GROUPS,
   );
-  const currentGroup = groups.find((group) => group.workspaceKeys.includes(workspaceKey));
+  const targets = sidebarWorkspaceSelectionTargets(scope, workspaceKey);
+  const currentGroup = groups.find((group) =>
+    targets.every((key) => group.workspaceKeys.includes(key)),
+  );
+  const hasGroupedTarget = groups.some((group) =>
+    targets.some((key) => group.workspaceKeys.includes(key)),
+  );
   const create = useCallback(() => {
-    const { projects, create: createGroup } = useSidebarWorkspaceGroups.getState();
+    const { projects, createMany } = useSidebarWorkspaceGroups.getState();
     const names = new Set(projects[projectKey]?.map((group) => group.name));
     let number = 1;
     while (names.has(t("sidebar.workspaceGroups.defaultName", { number }))) number += 1;
-    createGroup(projectKey, workspaceKey, t("sidebar.workspaceGroups.defaultName", { number }));
-  }, [projectKey, t, workspaceKey]);
+    createMany(
+      projectKey,
+      sidebarWorkspaceSelectionTargets(scope, workspaceKey),
+      t("sidebar.workspaceGroups.defaultName", { number }),
+    );
+  }, [projectKey, scope, t, workspaceKey]);
   const unassign = useCallback(() => {
-    useSidebarWorkspaceGroups.getState().assign(projectKey, workspaceKey, null);
-  }, [projectKey, workspaceKey]);
+    useSidebarWorkspaceGroups
+      .getState()
+      .assignMany(projectKey, sidebarWorkspaceSelectionTargets(scope, workspaceKey), null);
+  }, [projectKey, scope, workspaceKey]);
 
   return (
     <>
@@ -62,7 +79,7 @@ function WorkspaceGroupPicker({
           selected={group.id === currentGroup?.id}
         />
       ))}
-      {currentGroup ? (
+      {hasGroupedTarget ? (
         <DropdownMenuItem testID="sidebar-workspace-group-unassign" onSelect={unassign}>
           {t("sidebar.workspaceGroups.unassign")}
         </DropdownMenuItem>
@@ -82,9 +99,12 @@ function WorkspaceGroupOption({
   group: SidebarWorkspaceGroup;
   selected: boolean;
 }) {
+  const scope = useContext(SidebarWorkspaceSelectionContext);
   const select = useCallback(() => {
-    useSidebarWorkspaceGroups.getState().assign(projectKey, workspaceKey, group.id);
-  }, [group.id, projectKey, workspaceKey]);
+    useSidebarWorkspaceGroups
+      .getState()
+      .assignMany(projectKey, sidebarWorkspaceSelectionTargets(scope, workspaceKey), group.id);
+  }, [group.id, projectKey, scope, workspaceKey]);
   return (
     <DropdownMenuItem
       testID={`sidebar-workspace-group-assign-${group.id}`}

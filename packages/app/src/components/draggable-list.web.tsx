@@ -217,6 +217,7 @@ export function DraggableList<T>({
     keyExtractor,
     onDragEnd,
     onDragBegin,
+    getMovingKeys: pointerDrop?.getMovingKeys,
   });
   const activationConstraints = getDragActivationConstraints(useDragHandle, DRAG_ACTIVATION_CONFIG);
   const dropTarget = useRef<DraggableListDropTarget | null>(null);

@@ -5,6 +5,29 @@ const items = ["alpha", "beta", "gamma"];
 const byValue = (item: string): string => item;
 
 describe("reorderItemsOnDragEnd", () => {
+  it("moves a selection together in its original order in either direction", () => {
+    const common = {
+      items: ["alpha", "beta", "gamma", "delta", "epsilon"],
+      activeIds: ["delta", "beta"],
+      keyExtractor: byValue,
+    };
+    expect(reorderItemsOnDragEnd({ ...common, activeId: "beta", overId: "epsilon" })).toEqual([
+      "alpha",
+      "gamma",
+      "epsilon",
+      "beta",
+      "delta",
+    ]);
+    expect(reorderItemsOnDragEnd({ ...common, activeId: "delta", overId: "alpha" })).toEqual([
+      "beta",
+      "delta",
+      "alpha",
+      "gamma",
+      "epsilon",
+    ]);
+    expect(reorderItemsOnDragEnd({ ...common, activeId: "delta", overId: "beta" })).toBeNull();
+  });
+
   it("moves the active item to the over position", () => {
     expect(
       reorderItemsOnDragEnd({

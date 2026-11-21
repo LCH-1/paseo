@@ -74,6 +74,7 @@ export type DraggableListDropTarget =
   | { kind: "transfer"; targetId: string | null };
 
 export interface DraggableListPointerDrop {
+  getMovingKeys: (activeKey: string) => string[];
   resolve: (activeKey: string, point: { x: number; y: number }) => DraggableListDropTarget;
   onStart: (activeKey: string) => void;
   onPreview: (target: DraggableListDropTarget | null) => void;

@@ -12,6 +12,7 @@ import {
 import {
   memo,
   useCallback,
+  useContext,
   useMemo,
   useState,
   useEffect,
@@ -103,6 +104,13 @@ import {
   splitWorkspaceGroups,
   useSidebarWorkspaceGroups,
 } from "@/components/sidebar/sidebar-workspace-groups";
+import {
+  selectSidebarWorkspace,
+  SidebarWorkspaceSelectionContext,
+  sidebarWorkspaceSelectionTargets,
+  useSidebarWorkspaceSelection,
+  type WorkspaceSelectionModifiers,
+} from "@/components/sidebar/sidebar-workspace-selection";
 import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
 import { useLimitedSidebarGroup } from "@/components/sidebar/use-limited-sidebar-group";
 import { useSidebarWorkspaceReveal } from "@/components/sidebar/use-sidebar-workspace-reveal";
@@ -1095,6 +1103,12 @@ function WorkspaceRowInner({
   archiveShortcutKeys,
   reserveIdleStatusIndicatorSpace = true,
 }: WorkspaceRowInnerProps) {
+  const selectionScope = useContext(SidebarWorkspaceSelectionContext);
+  const sidebarSelected = useSidebarWorkspaceSelection((state) =>
+    platformIsWeb && selectionScope && state.scope === selectionScope.key
+      ? state.keys.includes(workspace.workspaceKey)
+      : selected,
+  );
   const isCompact = useIsCompactFormFactor();
   const [isPressed, setIsPressed] = useState(false);
   const isTouchPlatform = platformIsNative || isCompact;
@@ -1109,13 +1123,31 @@ function WorkspaceRowInner({
     ...dragAttributes
   } = dragHandleProps?.attributes ?? {};
 
-  const handlePress = useCallback(() => {
-    if (interaction.didLongPressRef.current) {
-      interaction.didLongPressRef.current = false;
-      return;
-    }
-    onPress();
-  }, [interaction.didLongPressRef, onPress]);
+  const handlePress = useCallback(
+    (event: GestureResponderEvent) => {
+      if (interaction.didLongPressRef.current) {
+        interaction.didLongPressRef.current = false;
+        return;
+      }
+      if (platformIsWeb && selectionScope) {
+        const modifiers = event.nativeEvent as WorkspaceSelectionModifiers;
+        useSidebarWorkspaceSelection.setState((state) =>
+          selectSidebarWorkspace(
+            state,
+            selectionScope.key,
+            modifiers.shiftKey || modifiers.ctrlKey || modifiers.metaKey
+              ? selectionScope.visibleKeys()
+              : [],
+            workspace.workspaceKey,
+            modifiers,
+          ),
+        );
+        if (modifiers.shiftKey || modifiers.ctrlKey || modifiers.metaKey) return;
+      }
+      onPress();
+    },
+    [interaction.didLongPressRef, onPress, selectionScope, workspace.workspaceKey],
+  );
   const handleWorkspacePressIn = useCallback(
     (event: GestureResponderEvent) => {
       setIsPressed(true);
@@ -1128,7 +1160,7 @@ function WorkspaceRowInner({
     interaction.handlePressOut();
   }, [interaction]);
 
-  const accessibilityState = useMemo(() => ({ selected }), [selected]);
+  const accessibilityState = useMemo(() => ({ selected: sidebarSelected }), [sidebarSelected]);
 
   return (
     <SidebarWorkspaceRowFrame workspace={workspace} isDragging={isDragging}>
@@ -1138,10 +1170,15 @@ function WorkspaceRowInner({
         const workspaceRowStyle = getProjectWorkspaceRowStyle({
           isDragging,
           isPressed,
-          selected,
+          selected: sidebarSelected,
           isHovered,
         });
-        const backdrop = getSidebarRowBackdrop({ isDragging, isPressed, selected, isHovered });
+        const backdrop = getSidebarRowBackdrop({
+          isDragging,
+          isPressed,
+          selected: sidebarSelected,
+          isHovered,
+        });
         return (
           <View
             {...dragAttributes}
@@ -1166,7 +1203,7 @@ function WorkspaceRowInner({
               archivePendingLabel={archivePendingLabel}
               archiveShortcutKeys={archiveShortcutKeys}
               disabled={isArchiving}
-              aria-selected={selected}
+              aria-selected={sidebarSelected}
               accessibilityRole="button"
               accessibilityState={accessibilityState}
               style={workspaceRowStyle}
@@ -1573,16 +1610,35 @@ function containsDropPoint(element: HTMLElement, point: { x: number; y: number }
 
 function useProjectWorkspaceDrop(
   projectKey: string,
+  scopeKey: string,
   groups: ReturnType<typeof useSidebarWorkspaceGroups.getState>["projects"][string],
 ) {
   const projectRef = useRef<View>(null);
+  const moving = useRef<{ activeKey: string; keys: string[] } | null>(null);
+  const selectionScope = useMemo(
+    () => ({
+      key: scopeKey,
+      visibleKeys: () => {
+        const project = projectRef.current as unknown as HTMLElement | null;
+        const testIdPrefix = "sidebar-workspace-row-";
+        return Array.from(
+          project?.querySelectorAll<HTMLElement>(`[data-testid^="${testIdPrefix}"]`) ?? [],
+          (row) => (row.dataset.testid ?? "").slice(testIdPrefix.length),
+        );
+      },
+    }),
+    [scopeKey],
+  );
   const [draggingGroupedRow, setDraggingGroupedRow] = useState(false);
   const [previewId, setPreviewId] = useState<string | null | undefined>();
   const pointerDrop = useMemo<DraggableListPointerDrop | undefined>(() => {
-    if (!platformIsWeb || groups.length === 0) return undefined;
+    if (!platformIsWeb) return undefined;
     const groupOf = (key: string) =>
       groups.find((group) => group.workspaceKeys.includes(key))?.id ?? null;
+    const getMovingKeys = (key: string) =>
+      moving.current?.activeKey === key ? moving.current.keys : [key];
     return {
+      getMovingKeys,
       resolve: (activeKey, point) => {
         const project = projectRef.current as unknown as HTMLElement | null;
         if (!project || !containsDropPoint(project, point)) return { kind: "outside" };
@@ -1591,18 +1647,24 @@ function useProjectWorkspaceDrop(
         );
         const destination = Array.from(targets).find((target) => containsDropPoint(target, point));
         const targetId = destination?.dataset.sidebarWorkspaceDropGroup ?? null;
-        return targetId === groupOf(activeKey) ? { kind: "sort" } : { kind: "transfer", targetId };
+        return getMovingKeys(activeKey).every((key) => groupOf(key) === targetId)
+          ? { kind: "sort" }
+          : { kind: "transfer", targetId };
       },
-      onStart: (key) => setDraggingGroupedRow(groupOf(key) !== null),
+      onStart: (key) => {
+        const keys = sidebarWorkspaceSelectionTargets(selectionScope, key);
+        moving.current = { activeKey: key, keys };
+        setDraggingGroupedRow(keys.some((target) => groupOf(target) !== null));
+      },
       onPreview: (target) => {
         if (!target) setDraggingGroupedRow(false);
         setPreviewId(target?.kind === "transfer" ? target.targetId : undefined);
       },
       onTransfer: (key, target) =>
-        useSidebarWorkspaceGroups.getState().assign(projectKey, key, target),
+        useSidebarWorkspaceGroups.getState().assignMany(projectKey, getMovingKeys(key), target),
     };
-  }, [groups, projectKey]);
-  return { projectRef, pointerDrop, draggingGroupedRow, previewId };
+  }, [groups, projectKey, selectionScope]);
+  return { projectRef, pointerDrop, draggingGroupedRow, previewId, selectionScope };
 }
 
 function ProjectBlock({
@@ -1657,10 +1719,8 @@ function ProjectBlock({
   const groups = useSidebarWorkspaceGroups(
     (state) => state.projects[project.viewKey] ?? EMPTY_WORKSPACE_GROUPS,
   );
-  const { projectRef, pointerDrop, draggingGroupedRow, previewId } = useProjectWorkspaceDrop(
-    project.viewKey,
-    groups,
-  );
+  const { projectRef, pointerDrop, draggingGroupedRow, previewId, selectionScope } =
+    useProjectWorkspaceDrop(project.viewKey, collapseKey, groups);
   const { ungrouped, rowsByGroupId } = useMemo(
     () => splitWorkspaceGroups(project.workspaces, groups),
     [project.workspaces, groups],
@@ -1872,37 +1932,39 @@ function ProjectBlock({
   }
 
   return (
-    <View
-      ref={projectRef}
-      role="group"
-      accessibilityLabel={displayName}
-      style={projectChildren ? styles.projectBlockExpanded : undefined}
-    >
-      <ProjectHeaderRow
-        project={project}
-        displayName={displayName}
-        iconDataUri={iconDataUri}
-        statusBucket={aggregateStatusBucket}
-        selected={false}
-        chevron={rowModel.chevron}
-        onPress={handleToggleCollapsed}
-        worktreeTarget={
-          rowModel.trailingAction.kind === "new_workspace" ? rowModel.trailingAction.target : null
-        }
-        isProjectActive={active}
-        onWorkspacePress={onWorkspacePress}
-        onWorktreeCreated={onWorktreeCreated}
-        drag={drag}
-        isDragging={isDragging}
-        isArchiving={isRemovingProject}
-        menuController={null}
-        onRemoveProject={handleRemoveProject}
-        removeProjectStatus={isRemovingProject ? "pending" : "idle"}
-        dragHandleProps={dragHandleProps}
-      />
+    <SidebarWorkspaceSelectionContext.Provider value={platformIsWeb ? selectionScope : null}>
+      <View
+        ref={projectRef}
+        role="group"
+        accessibilityLabel={displayName}
+        style={projectChildren ? styles.projectBlockExpanded : undefined}
+      >
+        <ProjectHeaderRow
+          project={project}
+          displayName={displayName}
+          iconDataUri={iconDataUri}
+          statusBucket={aggregateStatusBucket}
+          selected={false}
+          chevron={rowModel.chevron}
+          onPress={handleToggleCollapsed}
+          worktreeTarget={
+            rowModel.trailingAction.kind === "new_workspace" ? rowModel.trailingAction.target : null
+          }
+          isProjectActive={active}
+          onWorkspacePress={onWorkspacePress}
+          onWorktreeCreated={onWorktreeCreated}
+          drag={drag}
+          isDragging={isDragging}
+          isArchiving={isRemovingProject}
+          menuController={null}
+          onRemoveProject={handleRemoveProject}
+          removeProjectStatus={isRemovingProject ? "pending" : "idle"}
+          dragHandleProps={dragHandleProps}
+        />
 
-      {projectChildren}
-    </View>
+        {projectChildren}
+      </View>
+    </SidebarWorkspaceSelectionContext.Provider>
   );
 }
 

@@ -45,7 +45,9 @@ export function splitWorkspaceGroups<T extends { workspaceKey: string }>(
 interface SidebarWorkspaceGroupStore {
   projects: SidebarWorkspaceGroups;
   assign: (projectKey: string, workspaceKey: string, groupId: string | null) => void;
+  assignMany: (projectKey: string, workspaceKeys: string[], groupId: string | null) => void;
   create: (projectKey: string, workspaceKey: string, name: string) => void;
+  createMany: (projectKey: string, workspaceKeys: string[], name: string) => void;
   update: (
     projectKey: string,
     groupId: string,
@@ -54,24 +56,30 @@ interface SidebarWorkspaceGroupStore {
   remove: (projectKey: string, groupId: string) => void;
 }
 
-function assignWorkspace(
+function assignWorkspaces(
   groups: SidebarWorkspaceGroup[],
-  workspaceKey: string,
+  workspaceKeys: string[],
   groupId: string | null,
 ): SidebarWorkspaceGroup[] {
   if (groupId && !groups.some((group) => group.id === groupId)) return groups;
   if (
-    (groups.find((group) => group.workspaceKeys.includes(workspaceKey))?.id ?? null) === groupId
+    workspaceKeys.every(
+      (key) => (groups.find((group) => group.workspaceKeys.includes(key))?.id ?? null) === groupId,
+    )
   ) {
     return groups;
   }
+  const moving = new Set(workspaceKeys);
   return groups
     .map((group) => {
       if (group.id === groupId) {
-        return { ...group, workspaceKeys: [...group.workspaceKeys, workspaceKey] };
+        return {
+          ...group,
+          workspaceKeys: [...new Set([...group.workspaceKeys, ...workspaceKeys])],
+        };
       }
-      return group.workspaceKeys.includes(workspaceKey)
-        ? { ...group, workspaceKeys: group.workspaceKeys.filter((key) => key !== workspaceKey) }
+      return group.workspaceKeys.some((key) => moving.has(key))
+        ? { ...group, workspaceKeys: group.workspaceKeys.filter((key) => !moving.has(key)) }
         : group;
     })
     .filter((group) => group.workspaceKeys.length > 0);
@@ -95,22 +103,29 @@ export const useSidebarWorkspaceGroups = create<SidebarWorkspaceGroupStore>()(
         set({ projects: nextProjects });
       }
 
+      const assignMany: SidebarWorkspaceGroupStore["assignMany"] = (projectKey, keys, groupId) =>
+        changeProject(projectKey, (groups) => assignWorkspaces(groups, keys, groupId));
+      const createMany: SidebarWorkspaceGroupStore["createMany"] = (projectKey, keys, name) => {
+        if (keys.length === 0) return;
+        changeProject(projectKey, (groups) => [
+          ...assignWorkspaces(groups, keys, null),
+          {
+            id:
+              globalThis.crypto?.randomUUID?.() ??
+              `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+            name,
+            collapsed: false,
+            workspaceKeys: [...new Set(keys)],
+          },
+        ]);
+      };
+
       return {
         projects: {},
-        assign: (projectKey, workspaceKey, groupId) =>
-          changeProject(projectKey, (groups) => assignWorkspace(groups, workspaceKey, groupId)),
-        create: (projectKey, workspaceKey, name) =>
-          changeProject(projectKey, (groups) => [
-            ...assignWorkspace(groups, workspaceKey, null),
-            {
-              id:
-                globalThis.crypto?.randomUUID?.() ??
-                `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-              name,
-              collapsed: false,
-              workspaceKeys: [workspaceKey],
-            },
-          ]),
+        assign: (projectKey, key, groupId) => assignMany(projectKey, [key], groupId),
+        assignMany,
+        create: (projectKey, key, name) => createMany(projectKey, [key], name),
+        createMany,
         update: (projectKey, groupId, patch) =>
           changeProject(projectKey, (groups) =>
             groups.map((group) => (group.id === groupId ? { ...group, ...patch } : group)),
