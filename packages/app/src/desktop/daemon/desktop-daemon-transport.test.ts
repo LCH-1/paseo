@@ -108,4 +108,34 @@ describe("desktop-daemon-transport", () => {
 
     expect(() => transportFactory!({ url })).toThrow("Invalid SSH transport target");
   });
+
+  it.each(["bytes", undefined] as const)(
+    "uses the negotiated binary mode %s",
+    async (binaryMode) => {
+      const rpc = createFakeLocalDaemonTransportRpc();
+      const transport = createDesktopDaemonTransportFactory(rpc)!({ url: LOCAL_URL });
+      const onMessage = vi.fn();
+      transport.onMessage(onMessage);
+      rpc.resolveListen(vi.fn());
+      await Promise.resolve();
+      const { sessionId } = rpc.openCalls[0]!;
+      expect(rpc.openCalls[0]?.binaryMode).toBe("bytes");
+      rpc.emitEvent({ sessionId, kind: "open", binaryMode });
+
+      const binary = Uint8Array.of(0, 255, 128);
+      const payload = binaryMode ? { binary } : { binaryBase64: "AP+A" };
+      transport.send(binary);
+      expect(rpc.recordedSends).toEqual([{ sessionId, ...payload }]);
+      rpc.emitEvent({ sessionId, kind: "message", ...payload });
+      rpc.emitEvent({ sessionId, kind: "message", text: "" });
+      expect(onMessage.mock.calls).toEqual([
+        [binary, true],
+        ["", false],
+      ]);
+
+      transport.close();
+      transport.send(binary);
+      expect(rpc.recordedSends).toHaveLength(1);
+    },
+  );
 });

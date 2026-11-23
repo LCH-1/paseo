@@ -8,6 +8,7 @@ export interface RecordedSend {
   sessionId: string;
   text?: string;
   binaryBase64?: string;
+  binary?: Uint8Array;
 }
 
 export interface FakeLocalDaemonTransportRpc extends LocalDaemonTransportRpc {

@@ -93,6 +93,7 @@ export function createDesktopDaemonTransportFactory(
     let unlisten: (() => void) | null = null;
     let disposed = false;
     let didEmitOpen = false;
+    let binaryMode: "bytes" | undefined;
 
     const openHandlers = new Set<() => void>();
     const closeHandlers = new Set<(event?: unknown) => void>();
@@ -132,15 +133,18 @@ export function createDesktopDaemonTransportFactory(
         return;
       }
       if (payload.kind === "open") {
+        binaryMode = payload.binaryMode;
         emitOpen();
         return;
       }
       if (payload.kind === "message") {
-        if (payload.text) {
+        if (typeof payload.text === "string") {
           emitMessage(payload.text, false);
           return;
         }
-        if (payload.binaryBase64) {
+        if (payload.binary) {
+          emitMessage(payload.binary, true);
+        } else if (typeof payload.binaryBase64 === "string") {
           emitMessage(decodeBase64ToBytes(payload.binaryBase64), true);
         }
         return;
@@ -161,7 +165,7 @@ export function createDesktopDaemonTransportFactory(
         }
         unlisten = cleanup;
 
-        await rpc.openSession({ sessionId, target });
+        await rpc.openSession({ sessionId, target, binaryMode: "bytes" });
       } catch (error) {
         emitError(error);
       }
@@ -169,17 +173,19 @@ export function createDesktopDaemonTransportFactory(
 
     const transport: DaemonTransport = {
       send: (data) => {
-        if (!didEmitOpen) {
+        if (!didEmitOpen || disposed) {
           return;
         }
         if (typeof data === "string") {
           void rpc.sendMessage({ sessionId, text: data }).catch((error) => emitError(error));
           return;
         }
-        const binaryBase64 = encodeBinaryToBase64(
-          data instanceof ArrayBuffer ? data : new Uint8Array(data),
-        );
-        void rpc.sendMessage({ sessionId, binaryBase64 }).catch((error) => emitError(error));
+        const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+        const payload =
+          binaryMode === "bytes"
+            ? { binary: bytes }
+            : { binaryBase64: encodeBinaryToBase64(bytes) };
+        void rpc.sendMessage({ sessionId, ...payload }).catch((error) => emitError(error));
       },
       close: () => {
         if (disposed) {

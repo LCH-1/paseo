@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { app, ipcMain, powerMonitor } from "electron";
+import { app, ipcMain, powerMonitor, type WebContents } from "electron";
 import log from "electron-log/main";
 import {
   resolvePaseoHome,
@@ -35,13 +35,11 @@ import {
   openLocalTransportSession,
   sendLocalTransportMessage,
   closeLocalTransportSession,
+  type TransportMessageInput,
 } from "./local-transport.js";
 import { createNodeEntrypointInvocation, resolveDaemonRunnerEntrypoint } from "./runtime-paths.js";
 import { runExternalCliJsonCommand, runExternalCliTextCommand } from "./cli/external.js";
-import {
-  createDesktopSettingsCommandHandlers,
-  type DesktopCommandHandler,
-} from "../settings/desktop-settings-commands.js";
+import { createDesktopSettingsCommandHandlers } from "../settings/desktop-settings-commands.js";
 import type { DesktopSettings } from "../settings/desktop-settings.js";
 import { getDesktopSettingsStore } from "../settings/desktop-settings-electron.js";
 import { isRunningUnderARM64Translation } from "../system/arm64-translation.js";
@@ -434,7 +432,9 @@ async function resolveRequestedReleaseChannel(
 // IPC registration
 // ---------------------------------------------------------------------------
 
-export function createDaemonCommandHandlers(): Record<string, DesktopCommandHandler> {
+type DaemonCommandHandler = (args?: Record<string, unknown>, owner?: WebContents) => unknown;
+
+export function createDaemonCommandHandlers(): Record<string, DaemonCommandHandler> {
   return {
     ...createDesktopSettingsCommandHandlers({ settingsStore: getDesktopSettingsStore() }),
     desktop_get_runtime_info: () => ({
@@ -474,19 +474,16 @@ export function createDaemonCommandHandlers(): Record<string, DesktopCommandHand
     read_file_base64: (args) => readManagedFileBase64(args ?? {}),
     delete_attachment_file: (args) => deleteManagedAttachmentFile(args ?? {}),
     garbage_collect_attachment_files: (args) => garbageCollectManagedAttachmentFiles(args ?? {}),
-    open_local_daemon_transport: async (args) => await openLocalTransportSession(args),
+    open_local_daemon_transport: (args, owner) => openLocalTransportSession(args, owner),
     download_ssh_file: (args) => downloadSshFile(app.getPath("desktop"), args),
-    send_local_daemon_transport_message: async (args) => {
-      await sendLocalTransportMessage(
-        args as { sessionId: string; text?: string; binaryBase64?: string },
-      );
-    },
-    close_local_daemon_transport: (args) => {
+    send_local_daemon_transport_message: (args, owner) =>
+      sendLocalTransportMessage(args as unknown as TransportMessageInput, owner),
+    close_local_daemon_transport: (args, owner) => {
       const sessionId =
         typeof args === "object" && args !== null && "sessionId" in args
           ? (args as { sessionId: string }).sessionId
           : "";
-      if (sessionId) closeLocalTransportSession(sessionId);
+      if (sessionId) closeLocalTransportSession(sessionId, owner);
     },
     check_app_update: async (args) => {
       const currentVersion = resolveDesktopAppVersion();
@@ -516,14 +513,11 @@ export function createDaemonCommandHandlers(): Record<string, DesktopCommandHand
 export function registerDaemonManager(): void {
   const handlers = createDaemonCommandHandlers();
 
-  ipcMain.handle(
-    "paseo:invoke",
-    async (_event, command: string, args?: Record<string, unknown>) => {
-      const handler = handlers[command];
-      if (!handler) {
-        throw new Error(`Unknown desktop command: ${command}`);
-      }
-      return await handler(args);
-    },
-  );
+  ipcMain.handle("paseo:invoke", async (event, command: string, args?: Record<string, unknown>) => {
+    const handler = handlers[command];
+    if (!handler) {
+      throw new Error(`Unknown desktop command: ${command}`);
+    }
+    return await handler(args, event.sender);
+  });
 }

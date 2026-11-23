@@ -51,6 +51,7 @@ function createManagerHarness(
   sockets: TransportWebSocket[],
 ) {
   const events: TransportEventPayload[] = [];
+  const eventOwners: Array<WebContents | undefined> = [];
   const scheduledTimeouts: ScheduledTimeout[] = [];
   const createWebSocket = vi.fn(() => {
     const socket = sockets.shift();
@@ -69,9 +70,26 @@ function createManagerHarness(
         scheduled.cancelled = true;
       };
     },
-    emitEvent: (event) => events.push(event),
+    emitEvent: (event, owner) => {
+      events.push(event);
+      eventOwners.push(owner);
+    },
   });
-  return { createWebSocket, events, manager, scheduledTimeouts };
+  return { createWebSocket, events, eventOwners, manager, scheduledTimeouts };
+}
+
+function createOpenSocket() {
+  return Object.assign(new EventEmitter(), {
+    readyState: 1,
+    close: vi.fn(),
+    terminate: vi.fn(),
+    send: vi.fn((_payload: unknown, callback: () => void) => callback()),
+  });
+}
+
+function createOwner() {
+  const owner = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  return owner as unknown as EventEmitter & WebContents;
 }
 
 describe("Remote SSH desktop transport", () => {
@@ -89,6 +107,10 @@ describe("Remote SSH desktop transport", () => {
       "BatchMode=yes",
       "-o",
       "ConnectTimeout=10",
+      "-o",
+      "ServerAliveInterval=15",
+      "-o",
+      "ServerAliveCountMax=3",
       "-o",
       "ClearAllForwardings=yes",
       "-o",
@@ -122,6 +144,63 @@ describe("Remote SSH desktop transport", () => {
 });
 
 describe("local transport session lifecycle", () => {
+  it("delivers traffic only to the connection owner and cleans up on full navigation", async () => {
+    const owner = createOwner();
+    const otherOwner = createOwner();
+    const socket = createOpenSocket();
+    const endpoint = createEndpoint();
+    const { events, eventOwners, manager } = createManagerHarness(async () => endpoint, [socket]);
+    const { sessionId } = SESSION_INPUT;
+    manager.open({ ...SESSION_INPUT, binaryMode: "bytes" }, owner);
+    await Promise.resolve();
+    socket.emit("open");
+    socket.emit("message", Buffer.from('{"type":"pong"}'), false);
+    const binary = Buffer.of(0, 255, 128);
+    socket.emit("message", [binary.subarray(0, 1), binary.subarray(1)], true);
+    expect(events).toEqual([
+      { sessionId, kind: "open", binaryMode: "bytes" },
+      { sessionId, kind: "message", text: '{"type":"pong"}' },
+      { sessionId, kind: "message", binary },
+    ]);
+    expect(eventOwners).toEqual([owner, owner, owner]);
+
+    await expect(manager.send({ sessionId, text: "foreign" }, otherOwner)).rejects.toThrow(
+      "not found",
+    );
+    manager.close(sessionId, otherOwner);
+    owner.emit("did-start-navigation", {}, "paseo://app/#section", true, true);
+    owner.emit("did-start-navigation", {}, "paseo://app/frame", false, false);
+    expect(endpoint.close).not.toHaveBeenCalled();
+    await manager.send({ sessionId, binary: Uint8Array.of(0, 255, 128, 42).subarray(0, 3) }, owner);
+    expect(socket.send.mock.calls[0]?.[0]).toEqual(binary);
+    owner.emit("did-start-navigation", {}, "paseo://app/reloaded", false, true);
+    expect(endpoint.close).toHaveBeenCalledOnce();
+  });
+
+  it("closes all sessions owned by a renderer that exits and preserves legacy binary frames", async () => {
+    const owner = createOwner();
+    const first = createOpenSocket();
+    const second = createOpenSocket();
+    const endpoints = [createEndpoint(), createEndpoint()];
+    let index = 0;
+    const { events, manager } = createManagerHarness(
+      async () => endpoints[index++]!,
+      [first, second],
+    );
+    manager.open(SESSION_INPUT, owner);
+    manager.open({ ...SESSION_INPUT, sessionId: "another-session" }, owner);
+    await Promise.resolve();
+    first.emit("open");
+    first.emit("message", Buffer.of(0, 255, 128), true);
+    expect(events[1]).toEqual({
+      sessionId: SESSION_INPUT.sessionId,
+      kind: "message",
+      binaryBase64: "AP+A",
+    });
+    expect(owner.listenerCount("render-process-gone")).toBe(1);
+    owner.emit("render-process-gone");
+    for (const endpoint of endpoints) expect(endpoint.close).toHaveBeenCalledOnce();
+  });
   it("releases an opening transport when its setup deadline expires", async () => {
     const firstEndpoint = createEndpoint();
     const secondEndpoint = createEndpoint();
@@ -202,3 +281,5 @@ describe("local transport session lifecycle", () => {
     expect(events).toEqual([]);
   });
 });
+import { EventEmitter } from "node:events";
+import type { WebContents } from "electron";

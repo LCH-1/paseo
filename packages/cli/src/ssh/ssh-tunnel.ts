@@ -60,8 +60,12 @@ export function createSshTunnel(target: SshTransportTarget): Promise<SshTunnel> 
       });
       child.on("exit", (code, signal) => {
         if (code !== 0 || signal) failure = formatSshFailure(stderr, code, signal);
-        acceptedSocket.destroy(failure ? new Error(failure) : undefined);
       });
+      // An exiting SSH process can still have unread bytes on stdout.
+      child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+        if (error.code !== "EPIPE") acceptedSocket.destroy(error);
+      });
+      child.stdout.on("error", (error) => acceptedSocket.destroy(error));
       acceptedSocket.on("error", () => undefined);
       acceptedSocket.on("close", () => {
         if (child && !child.killed) child.kill();
