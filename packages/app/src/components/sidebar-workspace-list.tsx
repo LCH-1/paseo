@@ -157,7 +157,6 @@ import {
 } from "@/projects/project-remove";
 import { isWeb as platformIsWeb, isNative as platformIsNative } from "@/constants/platform";
 import { getDesktopHost } from "@/desktop/host";
-import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { useHostBadges } from "@/hosts/use-host-badges";
@@ -611,26 +610,14 @@ function ProjectMenuItems({
         </ProjectMenuItem>
       ) : null}
       {settingsTarget ? (
-        <>
-          <SidebarTerminalMenuItem
-            surface={surface}
-            serverId={settingsTarget.serverId}
-            directory={settingsTarget.iconWorkingDir}
-            projectId={settingsTarget.projectId}
-            testID={`sidebar-project-menu-terminal-${projectViewKey}`}
-          />
-          <HostTerminalDirectoryMenuItem
-            surface={surface}
-            serverId={settingsTarget.serverId}
-            testID={`sidebar-project-menu-terminal-directory-${projectViewKey}`}
-          />
-        </>
+        <SidebarTerminalMenuItem
+          surface={surface}
+          serverId={settingsTarget.serverId}
+          directory={settingsTarget.iconWorkingDir}
+          projectId={settingsTarget.projectId}
+          testID={`sidebar-project-menu-terminal-${projectViewKey}`}
+        />
       ) : null}
-      <OpenInFileManagerMenuItem
-        surface={surface}
-        path={projectPath}
-        testID={`sidebar-project-menu-open-folder-${projectViewKey}`}
-      />
       <ProjectMenuItem
         surface={surface}
         testID={`sidebar-project-menu-remove-${projectViewKey}`}

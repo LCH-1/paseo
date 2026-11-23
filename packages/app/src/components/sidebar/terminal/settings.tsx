@@ -5,11 +5,35 @@ import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { ContextMenuItem } from "@/components/ui/context-menu";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DensityIcon } from "@/components/ui/density-icon";
+import { SettingsAction, SettingsCard } from "@/components/settings";
 import { useHostMutations, useHosts } from "@/runtime/host-runtime";
 import type { HostProfile } from "@/types/host-connection";
 
 const OpenDirectoryEditorContext = createContext<((serverId: string) => void) | null>(null);
 const directoryIcon = <DensityIcon icon={FolderCog} size="sm" color="foregroundMuted" />;
+
+export function HostTerminalDirectorySetting({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
+  const hosts = useHosts();
+  const host = hosts.find((entry) => entry.serverId === serverId);
+  const [editing, setEditing] = useState(false);
+  const openEditor = useCallback(() => setEditing(true), []);
+  const closeEditor = useCallback(() => setEditing(false), []);
+  if (!host) return null;
+
+  return (
+    <SettingsCard>
+      <SettingsAction
+        testID="project-terminal-directory-setting"
+        label={t("sidebar.terminal.directory")}
+        hint={host.terminalDirectory?.trim() || "~"}
+        actionLabel={t("sidebar.terminal.configureDirectory")}
+        onPress={openEditor}
+      />
+      {editing ? <HostTerminalDirectoryModal host={host} onClose={closeEditor} /> : null}
+    </SettingsCard>
+  );
+}
 
 export function HostTerminalDirectoryProvider({ children }: PropsWithChildren) {
   const [serverId, setServerId] = useState<string | null>(null);
@@ -38,6 +62,7 @@ function HostTerminalDirectoryModal({ host, onClose }: { host: HostProfile; onCl
       title={t("sidebar.terminal.directory")}
       initialValue={directory}
       placeholder="~"
+      submitLabel={t("common.actions.save")}
       onClose={onClose}
       onSubmit={saveDirectory}
       testID="host-terminal-directory-modal"
