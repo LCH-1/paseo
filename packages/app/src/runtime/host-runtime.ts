@@ -57,7 +57,6 @@ import {
   buildDesktopDaemonTransportUrl,
   createDesktopDaemonTransportFactory,
 } from "@/desktop/daemon/desktop-daemon-transport";
-import { getDesktopHost } from "@/desktop/host";
 import { filterProjectWindowHosts, getProjectWindowScope } from "@/project-window/state";
 import { readDesktopManagedLocalCredential } from "@/desktop/daemon/local-credential";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
@@ -2411,6 +2410,7 @@ export class HostRuntimeStore {
     listenAddress: string;
     serverId: string;
     hostname: string | null;
+    replaceConnectionId?: string;
   }): Promise<HostProfile> {
     const normalizedListenAddress = input.listenAddress.trim();
     const serverId = input.serverId.trim();
@@ -2425,6 +2425,7 @@ export class HostRuntimeStore {
       serverId,
       label: input.hostname ?? undefined,
       connection,
+      replaceConnectionId: input.replaceConnectionId,
     });
   }
 
@@ -2545,6 +2546,7 @@ export class HostRuntimeStore {
     label?: string;
     password?: string;
     connection: HostConnection;
+    replaceConnectionId?: string;
     existingClient?: DaemonClient;
   }): Promise<HostProfile> {
     const now = new Date().toISOString();
@@ -2554,6 +2556,7 @@ export class HostRuntimeStore {
       label: input.label,
       connection: input.connection,
       password: input.password,
+      replaceConnectionId: input.replaceConnectionId,
       now,
     });
     this.setHostsAndSync(next, {

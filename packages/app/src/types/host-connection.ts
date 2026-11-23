@@ -315,6 +315,7 @@ export function upsertHostConnectionInProfiles(input: {
   serverId: string;
   label?: string;
   connection: HostConnection;
+  replaceConnectionId?: string;
   password?: string;
   now?: string;
 }): HostProfile[] {
@@ -361,7 +362,11 @@ export function upsertHostConnectionInProfiles(input: {
   const matchedProfiles = matchingIndexes.map((index) => existing[index]);
   const prev = matchedProfiles.find((daemon) => daemon.serverId === serverId) ?? matchedProfiles[0];
   const nextConnections = upsertHostConnectionById(
-    matchedProfiles.flatMap((daemon) => daemon.connections),
+    matchedProfiles.flatMap((daemon) =>
+      daemon.serverId === serverId
+        ? daemon.connections.filter((connection) => connection.id !== input.replaceConnectionId)
+        : daemon.connections,
+    ),
     normalizedConnection,
   );
   const nextLifecycle = prev.lifecycle;

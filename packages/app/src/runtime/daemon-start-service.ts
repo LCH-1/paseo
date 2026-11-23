@@ -29,14 +29,26 @@ export async function upsertDesktopDaemonConnection(
   if (!serverId) {
     return { ok: false, error: "Desktop daemon did not return a server id." };
   }
-  if (store.getHosts().some((host) => host.serverId === serverId)) {
+  const existing = store.getHosts().find((host) => host.serverId === serverId);
+  const listenAddress = daemon.listen?.trim() ?? "";
+  const connection = connectionFromListen(listenAddress);
+  const prior = existing?.connections.find((entry) => entry.id === existing.preferredConnectionId);
+  const replaceConnectionId =
+    daemon.desktopManaged &&
+    prior?.type === "directTcp" &&
+    prior.endpoint.startsWith("localhost:") &&
+    connection?.type === "directTcp" &&
+    connection.endpoint.startsWith("localhost:") &&
+    prior.id !== connection.id
+      ? prior.id
+      : undefined;
+  if (existing && !replaceConnectionId) {
     return { ok: true };
   }
-  const listenAddress = daemon.listen?.trim() ?? "";
   if (!listenAddress) {
     return { ok: false, error: "Desktop daemon did not return a listen address." };
   }
-  if (!connectionFromListen(listenAddress)) {
+  if (!connection) {
     return {
       ok: false,
       error: `Desktop daemon returned an unsupported listen address: ${listenAddress}`,
@@ -46,6 +58,7 @@ export async function upsertDesktopDaemonConnection(
     listenAddress,
     serverId,
     hostname: daemon.hostname,
+    ...(replaceConnectionId && { replaceConnectionId }),
   });
   return { ok: true };
 }

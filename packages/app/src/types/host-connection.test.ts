@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import {
+  connectionFromListen,
   createRemoteSshHostConnection,
   normalizeStoredHostProfile,
   orderHostsLocalFirst,
@@ -377,6 +378,27 @@ describe("upsertHostConnectionInProfiles", () => {
     });
 
     expect(profile.appearance).toEqual({ color: "none", badgeDisplay: null });
+  });
+
+  it("replaces only the managed listener and retains the host's other connections", () => {
+    const oldListener = connectionFromListen("127.0.0.1:17676")!;
+    const newListener = connectionFromListen("127.0.0.1:17677")!;
+    const remote = connectionFromListen("host.example:6767")!;
+    const existing = { ...makeHost("srv_local"), connections: [remote] };
+    const host = {
+      ...existing,
+      connections: [...existing.connections, oldListener],
+      preferredConnectionId: oldListener.id,
+    };
+    const [updated] = upsertHostConnectionInProfiles({
+      profiles: [host],
+      serverId: host.serverId,
+      connection: newListener,
+      replaceConnectionId: oldListener.id,
+    });
+
+    expect(updated.connections).toEqual([...existing.connections, newListener]);
+    expect(updated.preferredConnectionId).toBe(newListener.id);
   });
 
   it("keeps the appearance the user chose when the host reconnects", () => {

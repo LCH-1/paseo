@@ -9,6 +9,7 @@ interface RecordedUpsert {
   listenAddress: string;
   serverId: string;
   hostname: string | null;
+  replaceConnectionId?: string;
 }
 
 function createFakeStore(hosts: HostProfile[] = []): {
@@ -415,6 +416,29 @@ describe("upsertDesktopDaemonConnection", () => {
     const result = await upsertDesktopDaemonConnection(fake.store, makeStatus());
 
     expect(result).toEqual({ ok: true });
+    expect(fake.upserts).toEqual([]);
+  });
+
+  it("replaces the preferred local endpoint when the managed daemon changes ports", async () => {
+    const host = makeRelayOnlyHost("srv_desktop");
+    const previousId = "direct:localhost:16767";
+    host.connections.push({ type: "directTcp", id: previousId, endpoint: "localhost:16767" });
+    host.preferredConnectionId = previousId;
+    const fake = createFakeStore([host]);
+
+    expect(await upsertDesktopDaemonConnection(fake.store, makeStatus())).toEqual({ ok: true });
+    expect(fake.upserts).toEqual([
+      {
+        listenAddress: "127.0.0.1:6767",
+        serverId: host.serverId,
+        hostname: "desktop",
+        replaceConnectionId: previousId,
+      },
+    ]);
+
+    host.preferredConnectionId = host.connections[0]!.id;
+    fake.upserts.length = 0;
+    expect(await upsertDesktopDaemonConnection(fake.store, makeStatus())).toEqual({ ok: true });
     expect(fake.upserts).toEqual([]);
   });
 
