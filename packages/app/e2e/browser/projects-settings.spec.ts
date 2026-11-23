@@ -223,6 +223,34 @@ test.describe("Projects settings", () => {
     }
   });
 
+  test("edits the host terminal directory from project settings", async ({
+    page,
+    editableProject,
+  }) => {
+    await gotoAppShell(page);
+    const projectRow = page
+      .locator('[data-testid^="sidebar-project-row-"]')
+      .filter({ hasText: editableProject.name })
+      .first();
+    await expect(projectRow).toBeVisible();
+    const projectKey = (await projectRow.getAttribute("data-testid"))!.slice(
+      "sidebar-project-row-".length,
+    );
+    await projectRow.click({ button: "right" });
+    await expect(page.getByTestId(`sidebar-project-menu-terminal-${projectKey}`)).toBeVisible();
+    await expect(
+      page.getByTestId(`sidebar-project-menu-terminal-directory-${projectKey}`),
+    ).toHaveCount(0);
+    await expect(page.getByTestId(`sidebar-project-menu-open-folder-${projectKey}`)).toHaveCount(0);
+    await page.getByTestId(`sidebar-project-menu-open-settings-${projectKey}`).click();
+
+    const terminalSettings = page.getByTestId("project-terminal-directory-setting");
+    await terminalSettings.getByRole("button").click();
+    await page.getByTestId("host-terminal-directory-modal-input").fill("~/projects");
+    await page.getByTestId("host-terminal-directory-modal-submit").click();
+    await expect(terminalSettings).toContainText("~/projects");
+  });
+
   test("edits worktree setup, navigates within the host, and removes a script", async ({
     page,
     editableProject,
