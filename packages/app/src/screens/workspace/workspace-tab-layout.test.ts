@@ -1,5 +1,10 @@
+import { buildDesktopFrameStyle } from "@/components/ui/combobox-frame-style";
 import { describe, expect, it } from "vitest";
+import { resolveWorkspaceTabChipBackdrop } from "@/screens/workspace/workspace-tab-chip-backdrop";
+import { darkPureBlackTheme, darkTheme, lightTheme } from "@/styles/theme";
 import {
+  workspaceTabSwitcherPopoverLayout,
+  selectWorkspaceChrome,
   computeWorkspaceTabLayout,
   retainWorkspaceTabMeasuredWidth,
 } from "@/screens/workspace/workspace-tab-layout";
@@ -23,6 +28,7 @@ describe("computeWorkspaceTabLayout", () => {
       viewportWidth: 1200,
       tabLabelWidths: [56, 70, 49],
       metrics,
+      compact: false,
     });
 
     expect(result.closeButtonPolicy).toBe("all");
@@ -37,6 +43,7 @@ describe("computeWorkspaceTabLayout", () => {
       viewportWidth: 300,
       tabLabelWidths: [29, 52],
       metrics: { ...metrics, actionsReservedWidth: 36 },
+      compact: false,
     });
     expect(result.items).toEqual([
       { width: 64, showLabel: true },
@@ -50,6 +57,7 @@ describe("computeWorkspaceTabLayout", () => {
       viewportWidth: 1200,
       tabLabelWidths: [105],
       metrics,
+      compact: false,
     });
 
     expect(result.requiresHorizontalScrollFallback).toBe(false);
@@ -61,6 +69,7 @@ describe("computeWorkspaceTabLayout", () => {
       viewportWidth: 460,
       tabLabelWidths: [168, 84, 56],
       metrics,
+      compact: false,
     });
 
     expect(result.closeButtonPolicy).toBe("all");
@@ -79,6 +88,7 @@ describe("computeWorkspaceTabLayout", () => {
         rowPaddingHorizontal: 0,
         tabGap: 0,
       },
+      compact: false,
     });
 
     expect(result.closeButtonPolicy).toBe("all");
@@ -91,6 +101,7 @@ describe("computeWorkspaceTabLayout", () => {
       viewportWidth: 404,
       tabLabelWidths: [98, 98, 98, 98],
       metrics,
+      compact: false,
     });
 
     expect(result.closeButtonPolicy).toBe("all");
@@ -99,16 +110,43 @@ describe("computeWorkspaceTabLayout", () => {
     expect(result.items.every((item) => item.showLabel)).toBe(true);
   });
 
-  it("uses horizontal scroll rather than shrinking below the clickable minimum", () => {
+  it("scrolls at natural widths rather than shrinking below the clickable minimum", () => {
     const result = computeWorkspaceTabLayout({
       viewportWidth: 403,
       tabLabelWidths: [98, 98, 98, 98],
       metrics,
+      compact: false,
     });
 
     expect(result.closeButtonPolicy).toBe("all");
     expect(result.requiresHorizontalScrollFallback).toBe(true);
-    expect(result.items.map((item) => item.width)).toEqual([64, 64, 64, 64]);
+    expect(result.items.map((item) => item.width)).toEqual([132, 132, 132, 132]);
+    expect(result.items.every((item) => item.showLabel)).toBe(true);
+  });
+
+  it("keeps natural widths and no inline close on compact layouts while the tabs fit", () => {
+    const result = computeWorkspaceTabLayout({
+      viewportWidth: 600,
+      tabLabelWidths: [56, 70, 49],
+      metrics,
+      compact: true,
+    });
+
+    expect(result.closeButtonPolicy).toBe("none");
+    expect(result.requiresHorizontalScrollFallback).toBe(false);
+    expect(result.items.map((item) => item.width)).toEqual([90, 104, 83]);
+  });
+
+  it("scrolls compact layouts as soon as natural widths overflow instead of squeezing labels", () => {
+    const result = computeWorkspaceTabLayout({
+      viewportWidth: 460,
+      tabLabelWidths: [168, 84, 56],
+      metrics,
+      compact: true,
+    });
+
+    expect(result.requiresHorizontalScrollFallback).toBe(true);
+    expect(result.items.map((item) => item.width)).toEqual([160, 118, 90]);
     expect(result.items.every((item) => item.showLabel)).toBe(true);
   });
 
@@ -117,6 +155,7 @@ describe("computeWorkspaceTabLayout", () => {
       viewportWidth: 1200,
       tabLabelWidths: [],
       metrics,
+      compact: false,
     });
 
     expect(result.closeButtonPolicy).toBe("all");
@@ -129,6 +168,7 @@ describe("computeWorkspaceTabLayout", () => {
       viewportWidth: 1200,
       tabLabelWidths: [68, 104],
       metrics,
+      compact: false,
     });
 
     expect(result.items.map((item) => item.width)).toEqual([102, 138]);
@@ -149,6 +189,7 @@ it("keeps group headers at their label width without tab icon and close-button s
   for (const viewportWidth of [1200, 300, 200]) {
     const result = computeWorkspaceTabLayout({
       viewportWidth,
+      compact: false,
       tabLabelWidths: [36, 100, 100],
       fixedTabWidths: [60, null, null],
       metrics,
@@ -159,6 +200,7 @@ it("keeps group headers at their label width without tab icon and close-button s
 });
 it("counts fixed group widths at the exact horizontal scrolling boundary", () => {
   const input = {
+    compact: false,
     tabLabelWidths: [20, 100],
     fixedTabWidths: [44, null],
     metrics: { ...metrics, actionsReservedWidth: 0, rowPaddingHorizontal: 0, tabGap: 0 },

@@ -152,6 +152,8 @@ const workspace: WorkspaceDescriptor = {
   title: "  결제 기능 개선 🧩  ",
   status: "done",
   statusEnteredAt: null,
+  createdAt: null,
+  lastUserMessageAt: null,
   archivingAt: null,
   diffStat: null,
   scripts: [],

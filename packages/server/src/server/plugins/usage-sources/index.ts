@@ -17,6 +17,8 @@ export interface UsageSource {
   cacheGroup?: string;
   label: string;
   icon?: string;
+  /** Provider IDs associated with this source, used as a hint for default visibility. */
+  providers?: readonly string[];
   discover(scope: UsageScope): Promise<unknown>;
   fetch(input: unknown): Promise<unknown>;
 }
@@ -24,6 +26,7 @@ export interface UsageSource {
 interface Login {
   input: unknown;
   harness: string;
+  provider?: string;
 }
 
 interface KnownReport {
@@ -35,6 +38,11 @@ interface KnownReport {
 export interface AgentUsageLookup {
   hasAgent(id: string): boolean;
   usageSession(id: string): AgentUsageSession | null;
+  resolveLaunch?(
+    provider: string,
+  ): Promise<import("@getpaseo/plugin/server/provider").ProviderLaunch | undefined>;
+  /** Whether the provider (or a custom provider derived from it) is installed and enabled. */
+  isProviderActive?(provider: string, options?: { forceRefresh?: boolean }): Promise<boolean>;
 }
 
 export interface ListUsageReportsOptions {
@@ -233,8 +241,11 @@ export class UsageSourceRegistry {
     // A report its host group renews is fetched only by that renewal, right after its discovery.
     let renewedByGroup = new Set<string>();
     if (options.agentId !== undefined) {
-      ids = await this.discoverAgent(options.agentId);
-      reports = this.byAgent.get(options.agentId)?.reports ?? new Map();
+      if (!this.agents.hasAgent(options.agentId))
+        throw new Error(`Unknown agent: ${options.agentId}`);
+      reports = await this.discoverAgent(options.agentId);
+      this.mergeKnown();
+      ids = [...reports.keys()];
     } else if (options.reportIds !== undefined) {
       ids = options.reportIds;
     } else {
@@ -247,18 +258,61 @@ export class UsageSourceRegistry {
       return renewedByGroup.has(id) ? "renewed" : "forced";
     };
     const renewAhead = (id: string) => options.reportIds === undefined && !renewedByGroup.has(id);
+    const checkProvider = this.createProviderActivityChecker(options.forceRefresh);
     return Promise.all(
       [...new Set(ids)].flatMap((id) => {
         const known = reports.get(id);
         if (!known) return [];
+        // Resolve each report's provider hint alongside its fetch so a slow provider probe
+        // never blocks unrelated reports from fetching or streaming.
         return [
-          this.fetchId(id, known, mode(id), renewAhead(id), askedAfter).then((entry) => {
-            options.onReport?.(entry);
-            return entry;
+          Promise.all([
+            this.fetchId(id, known, mode(id), renewAhead(id), askedAfter),
+            this.resolveDefaultEnabled(known, checkProvider),
+          ]).then(([entry, defaultEnabled]) => {
+            const report = defaultEnabled === false ? { ...entry, defaultEnabled: false } : entry;
+            options.onReport?.(report);
+            return report;
           }),
         ];
       }),
     );
+  }
+
+  private hintedProviders(known: KnownReport): string[] {
+    const fromLogins = [
+      ...new Set(known.logins.flatMap((login) => (login.provider ? [login.provider] : []))),
+    ];
+    if (fromLogins.length > 0) return fromLogins;
+    return known.source.providers ? [...new Set(known.source.providers)] : [];
+  }
+
+  private createProviderActivityChecker(
+    forceRefresh?: boolean,
+  ): ((provider: string) => Promise<boolean>) | undefined {
+    const isProviderActive = this.agents.isProviderActive;
+    if (!isProviderActive) return undefined;
+    const checks = new Map<string, Promise<boolean>>();
+    return (provider: string) => {
+      const existing = checks.get(provider);
+      if (existing) return existing;
+      const check = isProviderActive(provider, { forceRefresh }).catch((error) => {
+        this.logger.warn({ provider, err: error }, "Usage provider availability hint failed");
+        return true;
+      });
+      checks.set(provider, check);
+      return check;
+    };
+  }
+
+  private async resolveDefaultEnabled(
+    known: KnownReport,
+    checkProvider: ((provider: string) => Promise<boolean>) | undefined,
+  ): Promise<boolean | undefined> {
+    if (!checkProvider) return undefined;
+    const hinted = this.hintedProviders(known);
+    if (hinted.length === 0) return undefined;
+    return (await anyTrue(hinted.map(checkProvider))) ? undefined : false;
   }
 
   private pruneAgents(): void {
@@ -268,36 +322,37 @@ export class UsageSourceRegistry {
     this.mergeKnown();
   }
 
-  private async discoverAgent(agentId: string): Promise<string[]> {
-    if (!this.agents.hasAgent(agentId)) throw new Error(`Unknown agent: ${agentId}`);
+  private async discoverAgent(agentId: string): Promise<Map<string, KnownReport>> {
     const session = this.agents.usageSession(agentId);
     if (!session) {
       this.byAgent.delete(agentId);
-      this.mergeKnown();
-      return [];
+      return new Map();
     }
     const previous = this.byAgent.get(agentId);
-    const sameScope =
-      previous?.sessionKey === session.sessionKey &&
-      previous.provider === session.provider &&
-      previous.model === session.model;
-    if (sameScope) return [...previous.reports.keys()];
     const reports = await this.discover({
       kind: "session",
       provider: session.provider,
       model: session.model,
       env: session.env,
+      launch: session.launch,
     });
-    // A query that finishes after a resume must not publish the previous launch's mapping.
-    if (this.agents.usageSession(agentId)?.sessionKey !== session.sessionKey) return [];
+    const current = this.agents.usageSession(agentId);
+    if (
+      current?.sessionKey !== session.sessionKey ||
+      current.provider !== session.provider ||
+      current.model !== session.model
+    ) {
+      if (this.byAgent.get(agentId) === previous) this.byAgent.delete(agentId);
+      return new Map();
+    }
+
     this.byAgent.set(agentId, {
-      sessionKey: session.sessionKey,
+      reports,
       provider: session.provider,
       model: session.model,
-      reports,
+      sessionKey: session.sessionKey,
     });
-    this.mergeKnown();
-    return [...reports.keys()];
+    return reports;
   }
 
   /**
@@ -984,4 +1039,29 @@ function cacheIdentity(id: string, known: KnownReport): string {
   return `${identity}:${createHash("sha256")
     .update(JSON.stringify([known.label, known.logins.map(loginKey)]))
     .digest("hex")}`;
+}
+
+/** Resolves true as soon as any check resolves true, or false once every check resolves false. */
+function anyTrue(checks: readonly Promise<boolean>[]): Promise<boolean> {
+  if (checks.length === 0) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let remaining = checks.length;
+    let settled = false;
+    for (const check of checks) {
+      void (async () => {
+        const value = await check;
+        if (settled) return;
+        if (value) {
+          settled = true;
+          resolve(true);
+          return;
+        }
+        remaining -= 1;
+        if (remaining === 0) {
+          settled = true;
+          resolve(false);
+        }
+      })();
+    }
+  });
 }

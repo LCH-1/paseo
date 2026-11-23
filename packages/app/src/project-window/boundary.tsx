@@ -4,10 +4,16 @@ import { useSessionStore } from "@/stores/session-store";
 import { buildNewWorkspaceRoute, parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
 import { getProjectWindowScope, isProjectWindowWorkspace } from "./state";
 
-export function ProjectWindowBoundary({ children }: { children: ReactNode }) {
+export function ProjectWindowBoundary({
+  children,
+  checkWorkspace = true,
+}: {
+  children: ReactNode;
+  checkWorkspace?: boolean;
+}) {
   const scope = getProjectWindowScope();
   const pathname = usePathname();
-  const selection = parseHostWorkspaceRouteFromPathname(pathname);
+  const selection = checkWorkspace ? parseHostWorkspaceRouteFromPathname(pathname) : null;
   const workspace = useSessionStore((state) =>
     selection
       ? state.sessions[selection.serverId]?.workspaces.get(selection.workspaceId)

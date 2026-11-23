@@ -1,9 +1,12 @@
+import { AsyncLocalStorage, createHook } from "node:async_hooks";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -14,6 +17,7 @@ import { projectTimelineRows } from "../timeline-projection.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
+  MAX_PROVIDER_IMAGE_BYTES,
   isProviderImageMarkdown,
   materializeProviderImage,
   providerImageDirectory,
@@ -26,8 +30,8 @@ import {
 
 const HASH = "a".repeat(64);
 
-function renderImageMarkdown(imagePath: string): string {
-  const item = renderProviderImageOutputAsAssistantMarkdown({ path: imagePath });
+async function renderImageMarkdown(imagePath: string): Promise<string> {
+  const item = await renderProviderImageOutputAsAssistantMarkdown({ path: imagePath });
   if (!item || item.type !== "assistant_message") {
     throw new Error("Expected provider image output to render as assistant markdown.");
   }
@@ -54,8 +58,8 @@ describe("isProviderImageMarkdown", () => {
     ).toBe(true);
   });
 
-  test("emits Windows file paths as file URIs", () => {
-    const markdown = renderImageMarkdown(
+  test("emits Windows file paths as file URIs", async () => {
+    const markdown = await renderImageMarkdown(
       `C:\\Users\\me\\AppData\\Local\\Temp\\paseo-attachments\\${HASH}.png`,
     );
 
@@ -65,22 +69,24 @@ describe("isProviderImageMarkdown", () => {
     expect(isProviderImageMarkdown(markdown)).toBe(true);
   });
 
-  test("emits POSIX file paths with spaces as valid file URI markdown", () => {
-    const markdown = renderImageMarkdown("/home/user/Projects/Project With Spaces/screenshot.png");
+  test("emits POSIX file paths with spaces as valid file URI markdown", async () => {
+    const markdown = await renderImageMarkdown(
+      "/home/user/Projects/Project With Spaces/screenshot.png",
+    );
 
     expect(markdown).toBe(
       "\n\n![Image](file:///home/user/Projects/Project%20With%20Spaces/screenshot.png)\n\n",
     );
   });
 
-  test("encodes URI-significant characters in POSIX file paths", () => {
-    const markdown = renderImageMarkdown("/tmp/screenshot#1?draft.png");
+  test("encodes URI-significant characters in POSIX file paths", async () => {
+    const markdown = await renderImageMarkdown("/tmp/screenshot#1?draft.png");
 
     expect(markdown).toBe("\n\n![Image](file:///tmp/screenshot%231%3Fdraft.png)\n\n");
   });
 
-  test("preserves double-leading slashes in POSIX file paths", () => {
-    const markdown = renderImageMarkdown("//tmp/screenshot#1.png");
+  test("preserves double-leading slashes in POSIX file paths", async () => {
+    const markdown = await renderImageMarkdown("//tmp/screenshot#1.png");
 
     expect(markdown).toBe("\n\n![Image](file:////tmp/screenshot%231.png)\n\n");
   });
@@ -92,22 +98,22 @@ describe("isProviderImageMarkdown", () => {
       "\\\\?\\UNC\\server\\share\\shot?draft.png",
       "file://server/share/shot%3Fdraft.png",
     ],
-  ])("encodes %s image paths as file URIs", (_label, imagePath, expectedSource) => {
-    expect(renderImageMarkdown(imagePath)).toBe(`\n\n![Image](${expectedSource})\n\n`);
+  ])("encodes %s image paths as file URIs", async (_label, imagePath, expectedSource) => {
+    expect(await renderImageMarkdown(imagePath)).toBe(`\n\n![Image](${expectedSource})\n\n`);
   });
 
   test.each([
     ["Windows", `D:\\Paseo Data (main)\\.paseo\\runtime\\provider-images\\${HASH}.png`],
     ["POSIX", `/home/me/Paseo (main)/.paseo/runtime/provider-images/${HASH}.png`],
-  ])("matches an image under a %s Paseo home with parentheses", (_label, imagePath) => {
-    const markdown = renderImageMarkdown(imagePath);
+  ])("matches an image under a %s Paseo home with parentheses", async (_label, imagePath) => {
+    const markdown = await renderImageMarkdown(imagePath);
 
     expect(markdown).toContain("(main\\)");
     expect(isProviderImageMarkdown(markdown)).toBe(true);
   });
 
-  test("matches an image whose alt text carries an escaped bracket", () => {
-    const item = renderProviderImageOutputAsAssistantMarkdown({
+  test("matches an image whose alt text carries an escaped bracket", async () => {
+    const item = await renderProviderImageOutputAsAssistantMarkdown({
       path: `/tmp/paseo-attachments/${HASH}.png`,
       altText: "chart [v2]",
     });
@@ -120,14 +126,14 @@ describe("isProviderImageMarkdown", () => {
     expect(isProviderImageMarkdown(`![a\\\\\\](/tmp/paseo-attachments/${HASH}.png)`)).toBe(true);
   });
 
-  test("answers at once for text whose alt text holds a long run of backslashes", () => {
+  test("answers at once for text whose alt text holds a long run of backslashes", async () => {
     // Replay checks every text block of a tool result row, and a regular expression cannot be
     // sliced: a match that took seconds held every agent, terminal and request on the daemon.
     const rejected = [
       `![${"\\a".repeat(56)}](https://example.com/a.png)`,
       `![${"C:\\Users\\me\\proj".repeat(12)}](./shot.png)`,
     ];
-    const accepted = renderProviderImageOutputAsAssistantMarkdown({
+    const accepted = await renderProviderImageOutputAsAssistantMarkdown({
       path: `/tmp/paseo-attachments/${HASH}.png`,
       altText: "C:\\Users\\me\\proj ".repeat(40),
     });
@@ -140,11 +146,11 @@ describe("isProviderImageMarkdown", () => {
     expect(performance.now() - startedAt).toBeLessThan(100);
   });
 
-  test("answers at once for text that closes and reopens its alt text many times", () => {
+  test("answers at once for text that closes and reopens its alt text many times", async () => {
     // Every "\](" was a place the alt text could end, and each one rescanned the rest of the
     // text for a source: 30KB of them held the daemon for a quarter of a second.
     const rejected = [`![${"\\](".repeat(10_000)}x`, `![${"a\\](b".repeat(10_000)}`];
-    const accepted = renderProviderImageOutputAsAssistantMarkdown({
+    const accepted = await renderProviderImageOutputAsAssistantMarkdown({
       path: `/tmp/paseo-attachments/${HASH}.png`,
       altText: "](".repeat(10_000),
     });
@@ -167,8 +173,8 @@ describe("isProviderImageMarkdown", () => {
 });
 
 describe("materializeProviderImage", () => {
-  test("recreates the private temp directory if the cached directory is removed", () => {
-    const first = materializeProviderImage({
+  test("recreates the private temp directory if the cached directory is removed", async () => {
+    const first = await materializeProviderImage({
       data: "YWJjMTIz",
       mimeType: "image/png",
     });
@@ -177,7 +183,7 @@ describe("materializeProviderImage", () => {
 
     rmSync(firstDir, { recursive: true, force: true });
 
-    const second = materializeProviderImage({
+    const second = await materializeProviderImage({
       data: "ZGVmNDU2",
       mimeType: "image/png",
     });
@@ -210,14 +216,14 @@ describe("daemon provider image directory", () => {
   test("keeps images in one folder under the Paseo home across daemon restarts", async () => {
     const directory = providerImageDirectory(paseoHome);
     release = configureProviderImageDirectory(directory);
-    const first = materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" });
+    const first = await materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" });
 
     // A restarted daemon is a fresh module instance with no memory of the previous folder.
     vi.resetModules();
     const restarted = await import("./provider-image-output.js");
     const releaseRestarted = restarted.configureProviderImageDirectory(directory);
     try {
-      const second = restarted.materializeProviderImage({
+      const second = await restarted.materializeProviderImage({
         data: "YWJjMTIz",
         mimeType: "image/png",
       });
@@ -230,9 +236,9 @@ describe("daemon provider image directory", () => {
     }
   });
 
-  test("renders images from the daemon folder as provider image markdown", () => {
+  test("renders images from the daemon folder as provider image markdown", async () => {
     release = configureProviderImageDirectory(providerImageDirectory(paseoHome));
-    const item = renderProviderImageOutputAsAssistantMarkdown(
+    const item = await renderProviderImageOutputAsAssistantMarkdown(
       { data: "YWJjMTIz", mimeType: "image/png" },
       { materialize: materializeProviderImage },
     );
@@ -250,33 +256,33 @@ describe("daemon provider image directory", () => {
     ).toBe(true);
   });
 
-  test("stops writing to a home it was released from", () => {
+  test("stops writing to a home it was released from", async () => {
     const directory = providerImageDirectory(paseoHome);
     configureProviderImageDirectory(directory)();
 
-    const materialized = materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" });
+    const materialized = await materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" });
 
     expect(path.dirname(materialized.path)).not.toBe(directory);
     expect(existsSync(directory)).toBe(false);
   });
 
-  test("gives a running daemon its folder back when a daemon started after it stops", () => {
+  test("gives a running daemon its folder back when a daemon started after it stops", async () => {
     const first = providerImageDirectory(path.join(paseoHome, "first"));
     const second = providerImageDirectory(path.join(paseoHome, "second"));
     release = configureProviderImageDirectory(first);
     const releaseSecond = configureProviderImageDirectory(second);
-    const written = () =>
-      path.dirname(materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" }).path);
+    const written = async () =>
+      path.dirname((await materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" })).path);
 
     try {
-      expect(written()).toBe(second);
+      expect(await written()).toBe(second);
     } finally {
       releaseSecond();
     }
-    expect(written()).toBe(first);
+    expect(await written()).toBe(first);
   });
 
-  test("keeps the second daemon's folder when the first one stops", () => {
+  test("keeps the second daemon's folder when the first one stops", async () => {
     const first = providerImageDirectory(path.join(paseoHome, "first"));
     const second = providerImageDirectory(path.join(paseoHome, "second"));
     const releaseFirst = configureProviderImageDirectory(first);
@@ -285,12 +291,12 @@ describe("daemon provider image directory", () => {
     releaseFirst();
 
     expect(
-      path.dirname(materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" }).path),
+      path.dirname((await materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" })).path),
     ).toBe(second);
   });
 
-  test("removes a process's own temp folder when the process exits", () => {
-    const materialized = materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" });
+  test("removes a process's own temp folder when the process exits", async () => {
+    const materialized = await materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" });
     const tempDirectory = path.dirname(materialized.path);
     expect(path.basename(tempDirectory)).toMatch(new RegExp(`^paseo-attachments-${process.pid}-`));
     expect(process.listeners("exit")).toContain(removeProcessProviderImageDirectories);
@@ -360,8 +366,8 @@ describe("daemon provider image directory", () => {
 });
 
 describe("provider image paragraph boundaries", () => {
-  test.each(["", "\n"])("keeps image outputs separate from prose ending in %j", (ending) => {
-    const image = renderProviderImageOutputAsAssistantMarkdown({
+  test.each(["", "\n"])("keeps image outputs separate from prose ending in %j", async (ending) => {
+    const image = await renderProviderImageOutputAsAssistantMarkdown({
       url: "https://example.com/chart.png",
     });
     if (!image) throw new Error("Expected image output");
@@ -395,10 +401,10 @@ describe("provider image paragraph boundaries", () => {
   });
 });
 
-test("materialized image output retains paragraph boundaries and attachment recognition", () => {
-  const item = renderProviderImageOutputAsAssistantMarkdown(
+test("materialized image output retains paragraph boundaries and attachment recognition", async () => {
+  const item = await renderProviderImageOutputAsAssistantMarkdown(
     { data: "YWJjMTIz", mimeType: "image/png" },
-    { materialize: () => ({ path: `/tmp/paseo-attachments/${HASH}.png` }) },
+    { materialize: async () => ({ path: `/tmp/paseo-attachments/${HASH}.png` }) },
   );
   expect(item).toEqual({
     type: "assistant_message",
@@ -406,4 +412,195 @@ test("materialized image output retains paragraph boundaries and attachment reco
   });
   if (!item || item.type !== "assistant_message") throw new Error("Expected image output");
   expect(isProviderImageMarkdown(item.text)).toBe(true);
+});
+
+test("repeated content is reused without rewriting the attachment", async () => {
+  const image = {
+    data: Buffer.from("dedupe regression").toString("base64"),
+    mimeType: "image/png",
+  };
+  const first = await materializeProviderImage(image);
+  const before = statSync(first.path, { bigint: true });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const second = await materializeProviderImage(image);
+  expect(second.path).toBe(first.path);
+  expect(statSync(second.path, { bigint: true }).mtimeNs).toBe(before.mtimeNs);
+});
+
+test("64 MiB materialization leaves the event loop responsive and preserves bytes", async () => {
+  const bytes = Buffer.alloc(64 * 1024 * 1024, 37);
+  const data = bytes.toString("base64");
+  // Main-thread CPU time between ticks bounds the decode and hash work done on the loop;
+  // wall-clock gaps on shared CI runners also count preemption and timer granularity.
+  // File writes stay on fs/promises, so they never block the loop.
+  const threadCpuMs = () => {
+    const { user, system } = process.threadCpuUsage();
+    return (user + system) / 1000;
+  };
+  let previous = threadCpuMs();
+  let longest = 0;
+  const probe = setInterval(() => {
+    const now = threadCpuMs();
+    longest = Math.max(longest, now - previous);
+    previous = now;
+  }, 1);
+  try {
+    const result = await materializeProviderImage({ data, mimeType: "image/png" });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    console.log(`64 MiB attachment longest blocking stretch: ${longest.toFixed(2)} ms CPU`);
+    expect(longest).toBeLessThan(50);
+    expect(readFileSync(result.path).equals(bytes)).toBe(true);
+    rmSync(result.path, { force: true });
+  } finally {
+    clearInterval(probe);
+  }
+});
+
+test("preserves base64 decoding across whitespace and chunk boundaries", async () => {
+  const bytes = Buffer.alloc(1024 * 1024, 123);
+  const base64 = bytes.toString("base64");
+  const data = base64.match(/.{1,77}/g)!.join("\n");
+  const result = await materializeProviderImage({ data, mimeType: "image/png" });
+  expect(readFileSync(result.path).equals(bytes)).toBe(true);
+});
+
+test("rejects oversized materialization before work and leaves the queue usable", async () => {
+  const data = "A".repeat(Math.ceil(MAX_PROVIDER_IMAGE_BYTES / 3) * 4 + 260);
+  await expect(materializeProviderImage({ data, mimeType: "image/png" })).rejects.toThrow(
+    "exceeds",
+  );
+  const omitted = await renderProviderImageOutputAsAssistantMarkdown(
+    { data, mimeType: "image/png" },
+    { materialize: materializeProviderImage },
+  );
+  expect(omitted).toEqual({
+    type: "assistant_message",
+    text: "Image output was omitted because it was not available as a file path or URL.",
+  });
+  const image = await materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" });
+  expect(readFileSync(image.path).toString()).toBe("abc123");
+});
+
+test("simultaneous requests for the same content share the published file", async () => {
+  const image = {
+    data: Buffer.from("concurrent dedupe fixture").toString("base64"),
+    mimeType: "image/png",
+  };
+  const results = await Promise.all([
+    materializeProviderImage(image),
+    materializeProviderImage(image),
+  ]);
+  expect(results[0]).toEqual(results[1]);
+  expect(readFileSync(results[0].path).toString()).toBe("concurrent dedupe fixture");
+});
+
+test("a small image finishes before an earlier distinct 64 MiB image", async () => {
+  const largeData = Buffer.alloc(64 * 1024 * 1024, 42).toString("base64");
+  const smallData = Buffer.from("live image during large replay").toString("base64");
+  const completionOrder: string[] = [];
+  const large = materializeProviderImage({ data: largeData, mimeType: "image/png" }).then(
+    (image) => {
+      completionOrder.push("large");
+      return image;
+    },
+  );
+  const small = materializeProviderImage({ data: smallData, mimeType: "image/png" }).then(
+    (image) => {
+      completionOrder.push("small");
+      return image;
+    },
+  );
+  const images = await Promise.all([large, small]);
+  for (const image of images) rmSync(image.path, { force: true });
+  expect(completionOrder).toEqual(["small", "large"]);
+});
+
+test("publishing small distinct images stays within eight event-loop turns per image", async () => {
+  const count = 20;
+  const materializing = new AsyncLocalStorage<boolean>();
+  let turn = 0;
+  let lastActiveTurn = -1;
+  let activeTurns = 0;
+  const hook = createHook({
+    before() {
+      // A spinning immediate can tick many times while a filesystem worker is
+      // still running. Count only turns that advance the materializations.
+      if (materializing.getStore() && turn !== lastActiveTurn) {
+        lastActiveTurn = turn;
+        activeTurns++;
+      }
+    },
+  });
+  let probe = setImmediate(function tick() {
+    turn++;
+    probe = setImmediate(tick);
+  });
+  const images: string[] = [];
+  hook.enable();
+  try {
+    await materializing.run(true, async () => {
+      for (let index = 0; index < count; index++) {
+        const data = Buffer.from(`small attachment ${index}`).toString("base64");
+        const image = await materializeProviderImage({ data, mimeType: "image/png" });
+        images.push(image.path);
+      }
+    });
+  } finally {
+    hook.disable();
+    clearImmediate(probe);
+    for (const image of images) rmSync(image, { force: true });
+  }
+  expect(activeTurns).toBeLessThanOrEqual(8 * count);
+});
+
+test("six concurrent 8 MiB images share the main-thread CPU budget", async () => {
+  const inputs = Array.from({ length: 6 }, (_, index) => ({
+    data: Buffer.alloc(8 * 1024 * 1024, index + 1).toString("base64"),
+    mimeType: "image/png",
+  }));
+  const threadCpuMs = () => {
+    const { user, system } = process.threadCpuUsage();
+    return (user + system) / 1000;
+  };
+  let previous = threadCpuMs();
+  let longest = 0;
+  const probe = setInterval(() => {
+    const now = threadCpuMs();
+    longest = Math.max(longest, now - previous);
+    previous = now;
+  }, 1);
+  try {
+    const images = await Promise.all(inputs.map(materializeProviderImage));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    for (const image of images) rmSync(image.path, { force: true });
+    expect(longest).toBeLessThan(50);
+  } finally {
+    clearInterval(probe);
+  }
+});
+
+test("a busy event loop does not spend the image decode budget", async () => {
+  const count = 8;
+  let turns = 0;
+  let probe = setImmediate(function tick() {
+    turns++;
+    // Simulate unrelated work that exceeds a 10 ms decode slice.
+    const end = performance.now() + 20;
+    while (performance.now() < end) {
+      // Keep this event-loop turn busy.
+    }
+    probe = setImmediate(tick);
+  });
+  const paths: string[] = [];
+  try {
+    for (let index = 0; index < count; index++) {
+      const data = Buffer.from(`attachment on a busy loop ${index}`).toString("base64");
+      const image = await materializeProviderImage({ data, mimeType: "image/png" });
+      paths.push(image.path);
+    }
+  } finally {
+    clearImmediate(probe);
+    for (const image of paths) rmSync(image, { force: true });
+  }
+  expect(turns).toBeLessThanOrEqual(7 * count);
 });

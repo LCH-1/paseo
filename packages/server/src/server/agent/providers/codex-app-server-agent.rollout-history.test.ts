@@ -170,15 +170,22 @@ async function openThreadElsewhere(
   threadId: string,
   server: ThreadReadServer,
 ): Promise<OpenThread> {
-  const provider = new CodexAppServerAgentClient(createTestLogger());
+  const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
+    appServerProcess: {
+      resolvePrefix: async () => ({ command: "codex", args: [] }),
+      spawn: () => {
+        throw new Error("Unexpected direct Codex spawn");
+      },
+    },
+  });
   const internals = asInternals<{
     goalsEnabledPromise: Promise<boolean> | null;
     autoReviewEnabledPromise: Promise<boolean> | null;
-    spawnAppServer: ThreadReadServer["spawn"];
+    prepareAppServerSpawn: () => Promise<ThreadReadServer["spawn"]>;
   }>(provider);
   internals.goalsEnabledPromise = Promise.resolve(false);
   internals.autoReviewEnabledPromise = Promise.resolve(false);
-  internals.spawnAppServer = server.spawn;
+  internals.prepareAppServerSpawn = async () => server.spawn;
   const launch = { env: { CODEX_HOME: codexHome } };
   const handle = { sessionId: threadId, metadata: { cwd: FIXTURE_CWD, model: "gpt-5.4" } };
   const open = await provider.resumeSession(handle, undefined, launch);
@@ -623,14 +630,13 @@ describe("Codex closed-thread history handed over timeline first", () => {
       }
     })();
     await starting;
-    // Closed after the child's read chose to start an app-server, before that one is up: close
-    // has nothing to stop yet, and the grandchild's read then gives up.
+    // Closing before spawn resolves cancels startup and disposes the late process.
     await session.close();
     letStart();
 
     await expect(rest).rejects.toThrow("Codex app-server session is closed");
-    expect(server.threadReads).toEqual([threads.child]);
-    expect(server.exits).toEqual([true]);
+    expect(server.threadReads).toEqual([]);
+    await vi.waitFor(() => expect(server.exits).toEqual([true]));
   });
 
   test("a sub-agent whose rollout is gone starts no app-server once the session closes", async () => {

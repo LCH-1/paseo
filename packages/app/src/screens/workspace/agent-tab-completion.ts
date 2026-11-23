@@ -156,7 +156,7 @@ export function selectAgentTabCompletedAt(
     head: session.agentStreamHead.get(agentId) ?? EMPTY_ITEMS,
   });
   let completedAt: number | null = null;
-  for (const timing of timings.byAssistantId.values()) {
+  for (const timing of timings.byItemId.values()) {
     const time = timing.completedAt.getTime();
     if (completedAt === null || time > completedAt) completedAt = time;
   }

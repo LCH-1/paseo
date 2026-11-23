@@ -5,7 +5,7 @@ import { normalizeProviderReplayTimestamp } from "../../../provider-history-time
 import type { ProviderSubagentStatus } from "../../../provider-subagents/store.js";
 import type { SubagentObservation } from "./observation.js";
 import { buildClaudeSubagentSubtitle } from "./presentation.js";
-import { runReplaySteps, type ClaudeReplayEntry, type ClaudeReplaySteps } from "./replay-source.js";
+import type { ClaudeReplayEntry } from "./replay-source.js";
 import { formatClaudeWorkflowResult } from "./workflow-output.js";
 
 const ClaudeWorkflowRunSchema = z.object({
@@ -47,35 +47,42 @@ export function parseClaudeWorkflowRun(contents: string): ClaudeWorkflowRun | nu
  */
 interface ClaudeReplayWorkflowsInput {
   workflows: readonly ClaudeWorkflowRun[];
-  parentEntries: readonly ClaudeWorkflowParentEntry[];
-  entriesByRunId?: ReadonlyMap<string, readonly ClaudeReplayEntry[]>;
-  convertEntry?: (entry: ClaudeReplayEntry) => AgentTimelineItem[];
+  parentEntries: Iterable<ClaudeWorkflowParentEntry> | AsyncIterable<ClaudeWorkflowParentEntry>;
+  entriesByRunId?: ReadonlyMap<string, Iterable<ClaudeReplayEntry> | AsyncIterable<ClaudeReplayEntry>>;
+  convertEntry?: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>;
 }
 
-export function observeReplayWorkflows(input: ClaudeReplayWorkflowsInput): SubagentObservation[] {
-  return runReplaySteps(observeReplayWorkflowsSteps(input));
+export async function observeReplayWorkflows(input: ClaudeReplayWorkflowsInput): Promise<SubagentObservation[]> {
+  const steps = observeReplayWorkflowsSteps(input);
+  for (;;) {
+    const step = await steps.next();
+    if (step.done) return step.value;
+  }
 }
 
 /**
  * Each workflow replay declares, with the Workflow tool-use id it is declared under, in the
  * order `observeReplayWorkflowsSteps` observes them. Cheap: run summaries and parent links only.
  */
-export function linkReplayWorkflows(
+export async function linkReplayWorkflows(
   input: Pick<ClaudeReplayWorkflowsInput, "workflows" | "parentEntries">,
-): Array<{ workflow: ClaudeWorkflowRun; id: string }> {
-  const toolCallIdByRunId = readWorkflowLinks(input.parentEntries);
+): Promise<Array<{ workflow: ClaudeWorkflowRun; id: string }>> {
+  if (input.workflows.length === 0) return [];
+  const runIds = new Set(input.workflows.map((workflow) => workflow.runId));
+  const toolCallIdByRunId = await readWorkflowLinks(input.parentEntries, runIds);
   return input.workflows.flatMap((workflow) => {
     const id = toolCallIdByRunId.get(workflow.runId);
     return id ? [{ workflow, id }] : [];
   });
 }
 
-export function* observeReplayWorkflowsSteps(
+export async function* observeReplayWorkflowsSteps(
   input: ClaudeReplayWorkflowsInput,
-): ClaudeReplaySteps<SubagentObservation[]> {
+  links?: Awaited<ReturnType<typeof linkReplayWorkflows>>,
+): AsyncGenerator<void, SubagentObservation[], void> {
   const observations: SubagentObservation[] = [];
 
-  for (const { workflow, id } of linkReplayWorkflows(input)) {
+  for (const { workflow, id } of links ?? (await linkReplayWorkflows(input))) {
     const description = readString(workflow.summary) ?? readString(workflow.workflowName);
     const startedAt = normalizeEpochTimestamp(workflow.startTime);
     const finishedAt = normalizeIsoTimestamp(workflow.timestamp);
@@ -132,21 +139,26 @@ export function* observeReplayWorkflowsSteps(
   return observations;
 }
 
-function* observeWorkflowTimelineSteps(input: {
+async function* observeWorkflowTimelineSteps(input: {
   id: string;
   result: unknown;
-  entries: readonly ClaudeReplayEntry[];
-  convertEntry?: (entry: ClaudeReplayEntry) => AgentTimelineItem[];
+  entries: Iterable<ClaudeReplayEntry> | AsyncIterable<ClaudeReplayEntry>;
+  convertEntry?: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>;
   finishedAt?: string;
-}): ClaudeReplaySteps<SubagentObservation[]> {
+}): AsyncGenerator<void, SubagentObservation[], void> {
   const observations: SubagentObservation[] = [];
   const replayedAssistantText = new Set<string>();
-  const order = yield* orderByReplayTimeSteps(input.entries);
-
-  for (const index of order) {
-    const entry = input.entries[index];
+  let entries = input.entries;
+  if (Array.isArray(entries)) {
+    const rows: readonly ClaudeReplayEntry[] = entries;
+    const order = yield* orderByReplayTimeSteps(rows);
+    entries = (function* () {
+      for (const index of order) yield rows[index];
+    })();
+  }
+  for await (const entry of entries) {
     const timestamp = normalizeProviderReplayTimestamp(entry.timestamp);
-    const items = input.convertEntry?.(entry) ?? [];
+    const items = (await input.convertEntry?.(entry)) ?? [];
     for (const item of items) {
       if (item.type === "assistant_message") replayedAssistantText.add(item.text.trim());
       observations.push({
@@ -182,7 +194,7 @@ const ORDER_STEP_ENTRIES = 1024;
  */
 function* orderByReplayTimeSteps(
   entries: readonly ClaudeReplayEntry[],
-): ClaudeReplaySteps<Uint32Array> {
+): Generator<void, Uint32Array, void> {
   const count = entries.length;
   const times = new Float64Array(count);
   let order = new Uint32Array(count);
@@ -233,34 +245,35 @@ function readReplayTime(value: unknown): number {
   return timestamp ? Date.parse(timestamp) : Number.POSITIVE_INFINITY;
 }
 
-function readWorkflowLinks(entries: readonly ClaudeWorkflowParentEntry[]): Map<string, string> {
+async function readWorkflowLinks(
+  entries: Iterable<ClaudeWorkflowParentEntry> | AsyncIterable<ClaudeWorkflowParentEntry>,
+  runIds: ReadonlySet<string>,
+): Promise<Map<string, string>> {
   const workflowToolCallIds = new Set<string>();
-  const toolCallIdByRunId = new Map<string, string>();
+  const results: { runId: string; toolCallId: string }[] = [];
 
-  for (const entry of entries) {
+  for await (const entry of entries) {
     const content = entry.message?.content;
     if (!Array.isArray(content)) continue;
     for (const value of content) {
       const block = toRecord(value);
-      if (block?.type !== "tool_use" || block.name !== "Workflow") continue;
-      const id = readString(block.id);
-      if (id) workflowToolCallIds.add(id);
-    }
-  }
-
-  for (const entry of entries) {
-    const content = entry.message?.content;
-    if (!Array.isArray(content)) continue;
-    for (const value of content) {
-      const block = toRecord(value);
+      if (block?.type === "tool_use" && block.name === "Workflow") {
+        const id = readString(block.id);
+        if (id) workflowToolCallIds.add(id);
+      }
       if (block?.type !== "tool_result") continue;
       const toolCallId = readString(block.tool_use_id);
-      if (!toolCallId || !workflowToolCallIds.has(toolCallId)) continue;
+      if (!toolCallId) continue;
       const runId = readRunId(block.content);
-      if (runId) toolCallIdByRunId.set(runId, toolCallId);
+      if (runId && runIds.has(runId)) results.push({ runId, toolCallId });
     }
   }
 
+  // Resolve IDs in result order after all calls are known, even if a result precedes its call.
+  const toolCallIdByRunId = new Map<string, string>();
+  for (const { runId, toolCallId } of results) {
+    if (workflowToolCallIds.has(toolCallId)) toolCallIdByRunId.set(runId, toolCallId);
+  }
   return toolCallIdByRunId;
 }
 

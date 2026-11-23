@@ -33,14 +33,19 @@ export class ClaudeHistorySlicer {
 
   async pause(): Promise<void> {
     await waitForImmediate();
-    if (!this.isCurrent()) throw new ClaudeHistoryLoadAbandonedError();
+    this.assertCurrent();
     this.sliceStartedAt = performance.now();
   }
 
+  assertCurrent(): void {
+    if (!this.isCurrent()) throw new ClaudeHistoryLoadAbandonedError();
+  }
+
   /** Runs replay steps to completion, pausing whenever a slice is used up. */
-  async drain<T>(steps: Generator<void, T, void>): Promise<T> {
+  async drain<T>(steps: Generator<void, T, void> | AsyncGenerator<void, T, void>): Promise<T> {
     for (;;) {
-      const step = steps.next();
+      const next = steps.next();
+      const step = next instanceof Promise ? await next : next;
       if (step.done) return step.value;
       if (this.due) await this.pause();
     }

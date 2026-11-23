@@ -33,6 +33,9 @@ const FORMAT = "paseo-plugin-build-cache/2";
 export const PLUGIN_BOUNDARY_RULES_VERSION = 1;
 const COMPILER_MODULES = [
   "compiler",
+  "compiler-build",
+  "compiler-esbuild",
+  "compiler-worker",
   "compiler-imports",
   "compiler-imports-pool",
   "compiler-imports-worker",

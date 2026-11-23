@@ -53,7 +53,7 @@ function useStreamTailPresentation(input: { tail: StreamItem[] }) {
   const tail = useRetainedValue(input.tail, live);
   const presentation = React.useMemo(() => {
     presentations.current += 1;
-    return present({ tail, head: [], transform: undefined, level: "detailed", isTurnActive: true });
+    return present({ tail, head: [], transform: undefined, display: "full", expandedTurnHostIds: new Set(), isTurnActive: true });
   }, [present, tail]);
   return { live, presentation, presentations: presentations.current };
 }

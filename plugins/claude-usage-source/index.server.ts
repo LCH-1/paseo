@@ -76,6 +76,7 @@ export default function contribute(
     cacheGroup: "claude",
     label: "Claude",
     icon: "icon.svg",
+    providers: ["claude", "pi", "omp"],
     input: inputSchema,
     discover: sharedDiscover,
     fetch: (input: UsageInput) => fetchUsage(input, fetchApi, sourceLookup),

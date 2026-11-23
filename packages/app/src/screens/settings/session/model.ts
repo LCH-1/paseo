@@ -128,7 +128,7 @@ export function saveSessionDefaults(input: {
       ...(selection.thinking && thinkingModelId
         ? { thinkingByModel: { [thinkingModelId]: selection.thinking } }
         : {}),
-      ...(selection.speed && speed ? { featureValues: { [speed.id]: speed.value } } : {}),
+      ...(selection.speed && speed ? { options: { [speed.id]: speed.value } } : {}),
     },
   });
 }

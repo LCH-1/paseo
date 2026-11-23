@@ -31,8 +31,8 @@ vi.mock("expo-router", () => ({
   router: { push: vi.fn(), navigate: vi.fn(), replace: vi.fn() },
   usePathname: () => route.pathname,
   useLocalSearchParams: () => ({ serverId: "host-a" }),
+  useIsFocused: () => route.focused,
 }));
-vi.mock("@react-navigation/native", () => ({ useIsFocused: () => route.focused }));
 vi.mock("@/stores/navigation-active-workspace-store", () => ({
   getLastWorkspaceSelection: () => null,
 }));

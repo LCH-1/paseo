@@ -36,3 +36,7 @@ it("preserves a valid project conversation", () => {
   state.workspaces.set("missing", { projectId: "project" });
   expect(ProjectWindowBoundary({ children: "content" })).toBe("content");
 });
+
+it("keeps the host navigator mounted during workspace directory hydration", () => {
+  expect(ProjectWindowBoundary({ children: "navigator", checkWorkspace: false })).toBe("navigator");
+});

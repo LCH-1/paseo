@@ -52,6 +52,7 @@ const props: Omit<Parameters<typeof ExplorerSidebarDock>[0], "active"> = {
   normalizedServerId: "host",
   normalizedWorkspaceId: "workspace",
   isWorkspaceFocused: true,
+  paneFocusSuspended: false,
   closingTabIds: new Set(),
   activeDragTabId: null,
   tabDropPreview: null,

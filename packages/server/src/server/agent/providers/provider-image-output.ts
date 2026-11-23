@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fsSync from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 
 import {
   ensurePrivateDirectory as ensurePrivatePaseoHomeDirectory,
@@ -202,33 +203,134 @@ function getImageExtension(mimeType: string): string {
   }
 }
 
-function normalizeImageData(mimeType: string, data: string): { mimeType: string; data: string } {
-  if (data.startsWith("data:")) {
-    const match = data.match(/^data:([^;]+);base64,(.*)$/);
-    if (match) {
-      return { mimeType: match[1], data: match[2] };
-    }
-  }
-  return { mimeType, data };
+// 128 MiB admits the measured 64 MiB fixture with headroom while bounding disk
+// and decoding per image. This is materialization admission, not a wire schema limit.
+export const MAX_PROVIDER_IMAGE_BYTES = 128 * 1024 * 1024;
+const BASE64_CHUNK_CHARACTERS = 1024 * 1024; // Multiple of four; decode units stay aligned.
+const DECODE_SLICE_MS = 10;
+let decodeBudgetMs = DECODE_SLICE_MS;
+let pendingDecodeYield: Promise<void> | undefined;
+
+async function refillDecodeBudget(): Promise<void> {
+  await setImmediate();
+  decodeBudgetMs = DECODE_SLICE_MS;
+  pendingDecodeYield = undefined;
 }
 
 // Filenames are a content hash of the bytes so re-materializing the same image, within a process
 // or after a daemon restart, reuses the existing file instead of leaking a fresh one for repeated
 // image blocks or history replay. Rewriting it also refreshes the age pruneProviderImages reads.
-export function materializeProviderImage(image: {
+export async function materializeProviderImage(image: {
   data: string;
   mimeType: string | null;
-}): MaterializedProviderImage {
-  const attachmentsDir = getMaterializedImageAttachmentDir();
-  const normalized = normalizeImageData(image.mimeType ?? "image/png", image.data);
-  const bytes = Buffer.from(normalized.data, "base64");
-  const extension = getImageExtension(normalized.mimeType);
-  const hash = createHash("sha256").update(bytes).digest("hex");
-  const filePath = path.join(attachmentsDir.path, `${hash}.${extension}`);
-  fsSync.writeFileSync(filePath, bytes, { mode: MATERIALIZED_IMAGE_FILE_MODE });
-  if (attachmentsDir.inPaseoHome) ensurePrivatePaseoHomeFile(filePath);
-  else fsSync.chmodSync(filePath, MATERIALIZED_IMAGE_FILE_MODE);
-  return { path: filePath };
+}): Promise<MaterializedProviderImage> {
+  const maxEncodedCharacters = Math.ceil(MAX_PROVIDER_IMAGE_BYTES / 3) * 4;
+  // Check length before inspecting/copying the payload, including a bounded data URI header.
+  if (image.data.length > maxEncodedCharacters + 256) {
+    throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
+  }
+  let data = image.data;
+  let mimeType = image.mimeType ?? "image/png";
+  if (data.startsWith("data:")) {
+    const separator = data.indexOf(";base64,");
+    if (separator >= 0 && separator < 256) {
+      mimeType = data.slice(5, separator);
+      data = data.slice(separator + 8);
+    }
+  }
+  if (data.length > maxEncodedCharacters) {
+    throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
+  }
+  const hash = createHash("sha256");
+  for await (const bytes of decodeImage(data)) hash.update(bytes);
+  const filename = `${hash.digest("hex")}.${getImageExtension(mimeType)}`;
+  const directory = getMaterializedImageAttachmentDir();
+  try {
+    return await materializeInDirectory(directory, filename, data);
+  } catch (error) {
+    if (!isMissingPath(error)) throw error;
+    return materializeInDirectory(getMaterializedImageAttachmentDir(), filename, data);
+  }
+}
+
+const pendingWrites = new Map<string, Promise<MaterializedProviderImage>>();
+
+function materializeInDirectory(directory: ImageAttachmentDirectory, filename: string, data: string) {
+  const filePath = path.join(directory.path, filename);
+  const pending = pendingWrites.get(filePath);
+  if (pending) return pending;
+  const write = publishImage(directory, filePath, data).finally(() => pendingWrites.delete(filePath));
+  pendingWrites.set(filePath, write);
+  return write;
+}
+
+async function publishImage(
+  directory: ImageAttachmentDirectory,
+  filePath: string,
+  data: string,
+): Promise<MaterializedProviderImage> {
+  try {
+    const existing = await fsPromises.lstat(filePath);
+    if (!existing.isFile()) throw new Error("Provider image destination is not a regular file");
+    if (directory.inPaseoHome) {
+      const now = new Date();
+      await fsPromises.utimes(filePath, now, now);
+    }
+    return { path: filePath };
+  } catch (error) {
+    if (!isMissingPath(error)) throw error;
+  }
+  const stagingPath = path.join(directory.path, `.pending-${randomUUID()}`);
+  const file = await fsPromises.open(stagingPath, "wx", MATERIALIZED_IMAGE_FILE_MODE);
+  try {
+    try {
+      if (directory.inPaseoHome) ensurePrivatePaseoHomeFile(stagingPath);
+      else await file.chmod(MATERIALIZED_IMAGE_FILE_MODE);
+      for await (const bytes of decodeImage(data)) await file.writeFile(bytes);
+    } finally {
+      await file.close();
+    }
+    await fsPromises.rename(stagingPath, filePath);
+    return { path: filePath };
+  } catch (error) {
+    await fsPromises.rm(stagingPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+function isMissingPath(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+async function* decodeImage(data: string): AsyncGenerator<Buffer> {
+  let carry = "";
+  let decodedBytes = 0;
+  for (let offset = 0; offset < data.length; offset += BASE64_CHUNK_CHARACTERS) {
+    let pause = pendingDecodeYield;
+    while (pause) {
+      await pause;
+      pause = pendingDecodeYield;
+    }
+    // Charge synchronous work across decoders. File I/O and idle time leave the budget intact.
+    const startedAt = performance.now();
+    // Buffer.from ignores non-base64 characters. Carry incomplete quartets so
+    // line-wrapped payloads decode identically across chunk boundaries.
+    const chunk =
+      carry +
+      data.slice(offset, offset + BASE64_CHUNK_CHARACTERS).replace(/[^A-Za-z0-9+/_=-]/g, "");
+    const finalChunk = offset + BASE64_CHUNK_CHARACTERS >= data.length || chunk.includes("=");
+    const end = finalChunk ? chunk.length : chunk.length - (chunk.length % 4);
+    const bytes = Buffer.from(chunk.slice(0, end), "base64");
+    decodeBudgetMs -= performance.now() - startedAt;
+    if (decodeBudgetMs <= 0) pendingDecodeYield = refillDecodeBudget();
+    carry = chunk.slice(end);
+    decodedBytes += bytes.length;
+    if (decodedBytes > MAX_PROVIDER_IMAGE_BYTES)
+      throw new Error("Image attachment exceeds size limit");
+    yield bytes;
+    if (finalChunk) break;
+  }
 }
 
 // Recognizes markdown rendered for a materialized provider image: its source is a content-hashed
@@ -259,7 +361,10 @@ export function isProviderImageMarkdown(text: string): boolean {
 }
 
 interface RenderProviderImageOutputOptions {
-  materialize?: (image: { data: string; mimeType: string | null }) => MaterializedProviderImage;
+  materialize?: (image: {
+    data: string;
+    mimeType: string | null;
+  }) => Promise<MaterializedProviderImage>;
 }
 
 function nonEmptyString(value: string | null | undefined): string | null {
@@ -316,10 +421,10 @@ function escapeMarkdownImageSource(value: string): string {
   return markdownImageSource(value).replace(/\\/g, "\\\\").replace(/\)/g, "\\)");
 }
 
-export function renderProviderImageOutputAsAssistantMarkdown(
+export async function renderProviderImageOutputAsAssistantMarkdown(
   image: ProviderImageOutput,
   options: RenderProviderImageOutputOptions = {},
-): AgentTimelineItem | null {
+): Promise<AgentTimelineItem | null> {
   const source = nonEmptyString(image.path) ?? nonEmptyString(image.url);
   if (source && !isDataImageSource(source)) {
     const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
@@ -338,7 +443,7 @@ export function renderProviderImageOutputAsAssistantMarkdown(
   let materialized: MaterializedProviderImage | null = null;
   try {
     materialized = options.materialize
-      ? options.materialize({
+      ? await options.materialize({
           data,
           mimeType: nonEmptyString(image.mimeType),
         })

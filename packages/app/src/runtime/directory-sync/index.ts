@@ -4,6 +4,7 @@ import type {
   FetchAgentsEntry,
   FetchAgentsOptions,
 } from "@getpaseo/client/internal/daemon-client";
+import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { fetchAgentTimelineOnce } from "@/timeline/fetch-agent-timeline-once";
 import {
   normalizeProjectDescriptor,
@@ -168,6 +169,7 @@ export class DirectorySync {
   private demandRecoveryAttempts = 0;
   private disposed = false;
   private cursors: DirectoryCheckpoint = {};
+  private liveCursors: DirectoryCheckpoint = {};
   private readonly retiredGenerations = new Map<keyof DirectoryCheckpoint, Set<string>>();
   private readonly deletedAgentIds = new Set<string>();
 
@@ -307,10 +309,10 @@ export class DirectorySync {
   private receiveAgentDelta(source: DirectorySourceToken, delta: AgentDirectoryDelta): void {
     if (delta.kind === "upsert" && this.deletedAgentIds.has(delta.agent.id)) return;
     if (this.agentTransactions.record(source, delta)) return;
-    if (!this.isFreshDelta("agents", delta)) return;
+    if (!this.acceptLiveDelta("agents", delta)) return;
     this.revision += 1;
     this.agents.applyDelta(delta);
-    this.noteLiveCursor("agents", delta);
+    if (this.extendsRefreshedBaseline(source)) this.noteLiveCursor("agents", delta);
     this.persistCheckpoint();
   }
 
@@ -320,11 +322,11 @@ export class DirectorySync {
   ): void {
     if (this.workspaceTransactions.record(source, delta)) return;
     const entity = this.workspaceDeltaEntity(delta);
-    if (entity && !this.isFreshDelta(entity, delta)) return;
+    if (delta.kind !== "script_status" && entity && !this.acceptLiveDelta(entity, delta)) return;
     this.revision += 1;
     this.workspaceRevision += 1;
     this.applyWorkspaceDelta(delta);
-    if (delta.kind !== "script_status")
+    if (delta.kind !== "script_status" && this.extendsRefreshedBaseline(source))
       this.noteLiveCursor(
         "projectId" in delta || "project" in delta ? "projects" : "workspaces",
         delta,
@@ -420,11 +422,16 @@ export class DirectorySync {
     return this.hasDemand() || this.scriptStatusDemand.size > 0;
   }
 
-  private isDemandSatisfied(): boolean {
-    const source = this.connection.source;
+  private extendsRefreshedBaseline(source: DirectorySourceToken): boolean {
     return (
       this.satisfiedDemandSource?.clientGeneration === source.clientGeneration &&
-      this.satisfiedDemandSource.connectionEpoch === source.connectionEpoch &&
+      this.satisfiedDemandSource.connectionEpoch === source.connectionEpoch
+    );
+  }
+
+  private isDemandSatisfied(): boolean {
+    return (
+      this.extendsRefreshedBaseline(this.connection.source) &&
       Boolean(
         this.agentSubscription?.subscriptionId &&
         this.workspaceSubscription?.subscriptionId &&
@@ -486,6 +493,7 @@ export class DirectorySync {
     this.clearDemandRecoveryTimer();
     const { client, source } = this.requireOnline();
     const generation = this.subscriptionGeneration;
+    let releasedGeneration = generation;
     // Publish the in-flight promise before loading callbacks can re-enter demand.
     this.demandRefresh = Promise.resolve()
       .then(async () => {
@@ -518,10 +526,11 @@ export class DirectorySync {
         return undefined;
       })
       .catch((error) => {
+        if (error instanceof DirectoryRefreshSupersededError) return;
         if (this.isCurrent(client, source) && generation === this.subscriptionGeneration) {
           this.releaseSubscriptions();
-          if (!(error instanceof DirectoryRefreshSupersededError))
-            this.callbacks.markAgentError(error instanceof Error ? error.message : String(error));
+          releasedGeneration = this.subscriptionGeneration;
+          this.callbacks.markAgentError(error instanceof Error ? error.message : String(error));
         }
         throw error;
       })
@@ -532,11 +541,11 @@ export class DirectorySync {
           return;
         }
         const current = this.connection.source;
-        if (
-          this.hasDemand() &&
-          (current.clientGeneration !== source.clientGeneration ||
-            current.connectionEpoch !== source.connectionEpoch)
-        ) {
+        const sourceChanged =
+          current.clientGeneration !== source.clientGeneration ||
+          current.connectionEpoch !== source.connectionEpoch;
+        const subscriptionsReleased = this.subscriptionGeneration !== releasedGeneration;
+        if (this.hasDemand() && (sourceChanged || subscriptionsReleased)) {
           void this.requestDemandRefresh().catch(() => undefined);
         } else this.scheduleDemandRecovery();
       });
@@ -591,7 +600,9 @@ export class DirectorySync {
       if (!useSessionStore.getState().sessions[this.serverId]) return;
       this.agents.commitCached(cached.agents);
       this.workspaces.commitCached(cached);
-      if (this.revision === revision) this.cursors = cached.checkpoint ?? {};
+      if (this.revision === revision && !this.satisfiedDemandSource) {
+        this.cursors = cached.checkpoint ?? {};
+      }
       this.cacheAccepted = true;
     })().catch((error) => {
       this.cacheLoad = null;
@@ -635,6 +646,26 @@ export class DirectorySync {
       this.persistCheckpoint();
     }
     return page;
+  }
+
+  /**
+   * Captures these chats' lifecycle before a subscribe. The returned function keeps the agent rows
+   * its answer carries, which is what a timeline fetch would have delivered for each of them.
+   */
+  captureSubscribedAgents(
+    agentIds: string[],
+  ): (agents: Record<string, AgentSnapshotPayload>) => void {
+    const tokens = new Map(agentIds.map((id) => [id, this.agents.captureTimeline(id)]));
+    return (agents) => {
+      let accepted = false;
+      for (const [agentId, agent] of Object.entries(agents)) {
+        const token = tokens.get(agentId);
+        if (token && this.agents.submitTimelineAgent(token, agent)) accepted = true;
+      }
+      if (!accepted) return;
+      this.revision += 1;
+      this.persistCheckpoint();
+    };
   }
 
   async refreshAgents(
@@ -700,24 +731,16 @@ export class DirectorySync {
     input: { subscribe?: boolean } | undefined,
     loadDirectoryCache: boolean,
   ): Promise<void> {
-    if (loadDirectoryCache) await this.loadCachedDirectory();
+    if (loadDirectoryCache) {
+      this.primeWorkspaceTransactionForCacheLoad();
+      await this.loadCachedDirectory();
+    }
     const onlineConnection = this.getOnlineConnection();
     if (!onlineConnection) return;
     const { client, source } = onlineConnection;
-    const transaction = this.workspaceTransactions.begin(source, () => {
-      const baseline = this.workspaces.snapshot();
-      return {
-        workspaces: new Map(baseline.workspaces),
-        projects: new Map(baseline.projects),
-        // Cache hydration can advance the live replica while these requests await responses.
-        // Every page must use the cursors belonging to the maps captured here.
-        requestCursors: { ...this.cursors },
-        syncCursors: {},
-        syncModes: {},
-        touchedWorkspaceIds: new Set(),
-        touchedProjectIds: new Set(),
-      };
-    });
+    const transaction = this.workspaceTransactions.begin(source, () =>
+      this.createWorkspaceRefreshSnapshot(),
+    );
     try {
       await this.waitForSessionMetadata(client, source);
       const serverInfo = useSessionStore.getState().sessions[this.serverId]?.serverInfo;
@@ -952,6 +975,31 @@ export class DirectorySync {
     }));
   }
 
+  // Updates that arrive before a refresh completes have no trusted baseline to advance from.
+  // Holding them keeps their cursor out of the cache until the refresh they are applied over.
+  private primeWorkspaceTransactionForCacheLoad(): void {
+    const connection = this.getOnlineConnection();
+    if (!connection) return;
+    this.workspaceTransactions.begin(connection.source, () =>
+      this.createWorkspaceRefreshSnapshot(),
+    );
+  }
+
+  private createWorkspaceRefreshSnapshot(): WorkspaceRefreshSnapshot {
+    const baseline = this.workspaces.snapshot();
+    return {
+      workspaces: new Map(baseline.workspaces),
+      projects: new Map(baseline.projects),
+      // Cache hydration can advance the live replica while these requests await responses.
+      // Every page must use the cursors belonging to the maps captured here.
+      requestCursors: { ...this.cursors },
+      syncCursors: {},
+      syncModes: {},
+      touchedWorkspaceIds: new Set(),
+      touchedProjectIds: new Set(),
+    };
+  }
+
   private supportsDirectorySync(): boolean {
     return (
       useSessionStore.getState().sessions[this.serverId]?.serverInfo?.features?.directorySync ===
@@ -1120,6 +1168,27 @@ export class DirectorySync {
     return "projectId" in delta || "project" in delta ? "projects" : "workspaces";
   }
 
+  private acceptLiveDelta(
+    entity: keyof DirectoryCheckpoint,
+    delta: { generation?: string; seq?: number },
+  ): boolean {
+    const last = this.liveCursors[entity];
+    if (!this.isFreshDelta(entity, delta) || !this.isFreshDelta(entity, delta, last)) return false;
+    if (delta.generation && delta.seq !== undefined) {
+      if (last && last.generation !== delta.generation) {
+        this.retireGeneration(entity, last.generation);
+      }
+      this.liveCursors[entity] = { generation: delta.generation, afterSeq: delta.seq };
+    }
+    return true;
+  }
+
+  private retireGeneration(entity: keyof DirectoryCheckpoint, generation: string): void {
+    const retired = this.retiredGenerations.get(entity) ?? new Set<string>();
+    retired.add(generation);
+    this.retiredGenerations.set(entity, retired);
+  }
+
   private isFreshDelta(
     entity: keyof DirectoryCheckpoint,
     delta: object,
@@ -1165,9 +1234,7 @@ export class DirectorySync {
     if (previous?.generation === cursor.generation && previous.afterSeq >= cursor.afterSeq) return;
     if (this.retiredGenerations.get(entity)?.has(cursor.generation)) return;
     if (previous && previous.generation !== cursor.generation) {
-      const retired = this.retiredGenerations.get(entity) ?? new Set<string>();
-      retired.add(previous.generation);
-      this.retiredGenerations.set(entity, retired);
+      this.retireGeneration(entity, previous.generation);
     }
     this.cursors = { ...current, [entity]: cursor };
   }

@@ -9,7 +9,7 @@ import { useSidebarRevealStore } from "@/stores/sidebar-reveal-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { sidebarHostProjectKey } from "./host-project-groups";
 import { useSidebarWorkspaceReveal } from "./use-sidebar-workspace-reveal";
-import { useLimitedSidebarGroup } from "./use-limited-sidebar-group";
+import { useAutoRevealedSidebarGroup } from "./use-limited-sidebar-group";
 import { followSidebarWorkspace } from "./sidebar-workspace-scroll";
 
 vi.mock("./sidebar-workspace-scroll", () => ({ followSidebarWorkspace: vi.fn(() => vi.fn()) }));
@@ -155,7 +155,7 @@ describe("sidebar workspace reveal", () => {
     const items = Array.from({ length: 25 }, (_, i) => ({
       workspaceKey: "host-a:workspace-" + i,
     }));
-    const view = renderHook(() => useLimitedSidebarGroup(items));
+    const view = renderHook(() => useAutoRevealedSidebarGroup(items));
     expect(view.result.current.visibleItems).toHaveLength(20);
     act(() => {
       useSidebarRevealStore.getState().reveal({ serverId: "host-a", workspaceId: "workspace-24" });

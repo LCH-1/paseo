@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { compilePlugin } from "./compiler.js";
+import { compilePlugin } from "./compiler-build.js";
 import { pluginImportWorkerStats } from "./compiler-imports-pool.js";
 import {
   createPluginBuildCache,
@@ -803,6 +803,9 @@ describe("plugin build cache", () => {
     expect(modules).toEqual(
       expect.arrayContaining([
         "compiler",
+        "compiler-build",
+        "compiler-esbuild",
+        "compiler-worker",
         "compiler-imports",
         "compiler-imports-pool",
         "compiler-imports-worker",

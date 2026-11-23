@@ -4,6 +4,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RetainedPanelActivity } from "@/components/retained-panel";
+import { ToastProvider } from "@/contexts/toast-context";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import {
   createTimelineReplica,
@@ -31,14 +32,16 @@ vi.mock("@/components/message", () => {
     CompactionMarker: Row,
     TodoListCard: Row,
     ToolCall: Row,
+    ExpandableBadge: () => null,
   };
 });
 vi.mock("@/hooks/use-settings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/hooks/use-settings")>();
+  const settings = { ...actual.DEFAULT_APP_SETTINGS, chatDisplay: "full" } as const;
   return {
     ...actual,
     useSettings: (select?: (settings: typeof actual.DEFAULT_APP_SETTINGS) => unknown) =>
-      select ? select(actual.DEFAULT_APP_SETTINGS) : { settings: actual.DEFAULT_APP_SETTINGS },
+      select ? select(settings) : { settings },
   };
 });
 // Chat find needs the pane around the chat; it stands aside here as it does on native.
@@ -170,6 +173,7 @@ function installTimelineOwner(): { answerTail: () => void; tailRequests: () => n
     }),
     replaceDemandedAgentIds: () => undefined,
     drainQueuedAgentMessage: () => undefined,
+    applyTurnLiveness: () => undefined,
     ports: {
       observe: () => ({ ready: Promise.resolve(), release: async () => undefined }),
       readCursor: () => undefined,
@@ -184,6 +188,7 @@ function installTimelineOwner(): { answerTail: () => void; tailRequests: () => n
         }),
       reportError: () => undefined,
       schedule: () => () => undefined,
+      canCheckFreshness: () => false,
     },
   });
   useSessionStore.getState().setViewedTimelineSync(SERVER_ID, owner);
@@ -221,7 +226,9 @@ function renderInTab(children: React.ReactNode) {
   const queryClient = new QueryClient();
   const wrap = (content: React.ReactNode, active: boolean) => (
     <QueryClientProvider client={queryClient}>
-      <RetainedPanelActivity active={active}>{content}</RetainedPanelActivity>
+      <ToastProvider>
+        <RetainedPanelActivity active={active}>{content}</RetainedPanelActivity>
+      </ToastProvider>
     </QueryClientProvider>
   );
   const view = render(wrap(children, true));

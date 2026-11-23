@@ -1,5 +1,10 @@
 import { resolveDaemonVersion } from "./daemon-version.js";
 import os from "node:os";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import type { ChildProcess } from "node:child_process";
+import type { Query } from "@anthropic-ai/claude-agent-sdk";
+import { ClaudeAgentClient } from "./agent/providers/claude/agent.js";
 import http from "node:http";
 import path from "node:path";
 import { access, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
@@ -8,7 +13,16 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
 
 import { createPaseoDaemon, parseListenString, type PaseoDaemonConfig } from "./bootstrap.js";
+import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
 import { loadConfig } from "./config.js";
+import {
+  FileBackedProjectRegistry,
+  FileBackedWorkspaceRegistry,
+  createPersistedProjectRecord,
+  createPersistedWorkspaceRecord,
+} from "./workspace-registry.js";
+import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
+import { ensureAgentLoaded } from "./agent/agent-loading.js";
 import { AgentManagerShuttingDownError } from "./agent/agent-manager.js";
 import {
   materializeProviderImage,
@@ -218,7 +232,10 @@ describe("paseo daemon bootstrap", () => {
         voiceTts: { provider: "local", explicit: true, enabled: false },
       },
     };
-    const daemon = await createPaseoDaemon(config, pino({ level: "silent" }));
+    const daemon = await createPaseoDaemon(config, pino({ level: "silent" }), {
+      builtinPlugins: new BuiltinPluginLoader(undefined, []),
+      lazyTerminalWorker: true,
+    });
     let client: DaemonClient | null = null;
     let proxyUpstream: http.Server | null = null;
 
@@ -492,7 +509,10 @@ describe("paseo daemon bootstrap", () => {
         standaloneListen: `127.0.0.1:${address.port}`,
       },
     };
-    const daemon = await createPaseoDaemon(config, pino({ level: "silent" }));
+    const daemon = await createPaseoDaemon(config, pino({ level: "silent" }), {
+      builtinPlugins: new BuiltinPluginLoader(undefined, []),
+      lazyTerminalWorker: true,
+    });
 
     try {
       await expect(daemon.start()).rejects.toThrow();
@@ -605,6 +625,8 @@ describe("paseo daemon bootstrap", () => {
       speech: undefined,
     };
     const daemon = await createPaseoDaemon(config, pino({ level: "silent" }), {
+      builtinPlugins: new BuiltinPluginLoader(undefined, []),
+      lazyTerminalWorker: true,
       hubRelationshipRemote: remote,
     });
     const starting = daemon.start();
@@ -695,11 +717,11 @@ describe("paseo daemon bootstrap", () => {
 
   test("rolls back standalone listener without starting plugins when main listen fails", async () => {
     const mainPort = await findFreePort();
-    const standalonePort = await findFreePort();
     const occupiedMain = http.createServer((_req, res) => {
       res.end("occupied-main");
     });
     await new Promise<void>((resolve) => occupiedMain.listen(mainPort, "127.0.0.1", resolve));
+    const standalonePort = await findFreePort();
 
     const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-main-rollback-"));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
@@ -745,7 +767,10 @@ export default function contribute(plugin: unknown) {
         ? {}
         : { "startup-rollback": { source: "directory", path: pluginDirectory } },
     };
-    const daemon = await createPaseoDaemon(config, pino({ level: "silent" }));
+    const daemon = await createPaseoDaemon(config, pino({ level: "silent" }), {
+      builtinPlugins: new BuiltinPluginLoader(undefined, []),
+      lazyTerminalWorker: true,
+    });
 
     try {
       await expect(daemon.start()).rejects.toThrow();
@@ -837,7 +862,10 @@ export default function contribute(plugin: unknown) {
     };
 
     try {
-      const daemon = await createPaseoDaemon(config, pino({ level: "silent" }));
+      const daemon = await createPaseoDaemon(config, pino({ level: "silent" }), {
+        builtinPlugins: new BuiltinPluginLoader(undefined, []),
+        lazyTerminalWorker: true,
+      });
       try {
         await daemon.start();
         expect(daemon.getListenTarget()).toBeDefined();
@@ -968,7 +996,10 @@ export default function contribute(plugin: unknown) {
         speech: undefined,
       };
 
-      const daemon = await createPaseoDaemon(config, logger);
+      const daemon = await createPaseoDaemon(config, logger, {
+        builtinPlugins: new BuiltinPluginLoader(undefined, []),
+        lazyTerminalWorker: true,
+      });
 
       try {
         await daemon.start();
@@ -1093,3 +1124,415 @@ function probeWebSocketConnection(
     });
   });
 }
+
+test("disabled recovery closes stale active records without resuming sessions", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-stale-status-"));
+  const logger = pino({ level: "silent" });
+  const storagePath = path.join(root, ".paseo", "agents");
+  const storage = new AgentStorage(storagePath, logger);
+  const timestamp = "2025-01-01T00:00:00.000Z";
+  const registryDir = path.join(root, ".paseo", "projects");
+  await new FileBackedProjectRegistry(path.join(registryDir, "projects.json"), logger).upsert(
+    createPersistedProjectRecord({
+      projectId: "existing-project",
+      rootPath: root,
+      kind: "non_git",
+      displayName: "Existing",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    }),
+  );
+  await new FileBackedWorkspaceRegistry(path.join(registryDir, "workspaces.json"), logger).upsert(
+    createPersistedWorkspaceRecord({
+      workspaceId: "existing-workspace",
+      projectId: "existing-project",
+      cwd: root,
+      kind: "directory",
+      displayName: "Existing",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    }),
+  );
+  const records: StoredAgentRecord[] = ["running", "initializing", "idle", "error", "closed"].map(
+    (status, index) => ({
+      id: randomUUID(),
+      workspaceId: "existing-workspace",
+      provider: "codex",
+      cwd: root,
+      createdAt: "2025-01-01T00:00:00.000Z",
+      updatedAt: "2025-01-02T00:00:00.000Z",
+      lastActivityAt: "2025-01-02T00:00:00.000Z",
+      lastStatus: status as StoredAgentRecord["lastStatus"],
+      title: `Keep ${status}`,
+      labels: { "paseo.parent-agent-id": "parent", custom: "keep" },
+      metadata: {},
+      persistence: { provider: "codex", sessionId: `session-${index}` },
+      config: { modeId: "full-access" },
+      requiresAttention: true,
+      attentionReason: "permission",
+      attentionTimestamp: "2025-01-02T00:00:00.000Z",
+      archivedAt: index === 1 ? "2025-01-03T00:00:00.000Z" : null,
+    }),
+  );
+  for (const record of records) await storage.upsert(record);
+  let sessionsCreated = 0;
+  const handle = await createTestPaseoDaemon({
+    paseoHomeRoot: root,
+    resumeOnStartup: false,
+    agentClients: createTestAgentClients({
+      beforeCreateSession: async () => {
+        sessionsCreated++;
+      },
+    }),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${handle.port}/ws` });
+  try {
+    const expected = records.map((record) => ({
+      ...record,
+      resumeOnStartup: false,
+      lastStatus:
+        record.lastStatus === "running" || record.lastStatus === "initializing"
+          ? "closed"
+          : record.lastStatus,
+    }));
+    expect(
+      (await handle.daemon.agentStorage.listAll()).sort((a, b) => a.id.localeCompare(b.id)),
+    ).toEqual(expected.sort((a, b) => a.id.localeCompare(b.id)));
+    // A fresh reader proves the repaired states were written, rather than projected only in memory.
+    expect(
+      (await new AgentStorage(storagePath, logger).listAll()).sort((a, b) =>
+        a.id.localeCompare(b.id),
+      ),
+    ).toEqual(expected);
+    expect(handle.daemon.agentManager.listAgents()).toEqual([]);
+    expect(sessionsCreated).toBe(0);
+    await client.connect();
+    const snapshot = await client.fetchAgents({ filter: { includeArchived: true } });
+    expect(
+      Object.fromEntries(snapshot.entries.map((entry) => [entry.agent.id, entry.agent.status])),
+    ).toEqual(Object.fromEntries(expected.map((record) => [record.id, record.lastStatus])));
+    const opened = await ensureAgentLoaded(records[0]!.id, {
+      agentManager: handle.daemon.agentManager,
+      agentStorage: handle.daemon.agentStorage,
+      logger,
+    });
+    expect(opened.id).toBe(records[0]!.id);
+    expect(opened.persistence?.sessionId).toBe("session-0");
+    expect(opened.lifecycle).toBe("idle");
+    await handle.daemon.agentManager.runAgent(opened.id, "hello");
+    expect(handle.daemon.agentManager.getAgent(opened.id)?.lifecycle).toBe("idle");
+  } finally {
+    await client.close();
+    await handle.close();
+  }
+}, 30_000);
+
+test.each(["reject", "stall"] as const)(
+  "shutdown closes Claude and its process despite a %s peer and stalled SDK handshake",
+  async (failure) => {
+    let child: ChildProcess | undefined;
+    let ready!: () => void;
+    const processReady = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    let finishStream!: () => void;
+    const streamFinished = new Promise<void>((resolve) => {
+      finishStream = resolve;
+    });
+    const never = new Promise<never>(() => {});
+    const claude = new ClaudeAgentClient({
+      logger: pino({ level: "silent" }),
+      resolveBinary: async () => process.execPath,
+      queryFactory: ({ options }) => {
+        child = options.spawnClaudeCodeProcess!({
+          command: process.execPath,
+          args: [
+            "-e",
+            "process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000)",
+          ],
+          cwd: process.cwd(),
+          env: process.env,
+          signal: new AbortController().signal,
+        }) as ChildProcess;
+        child.stdout!.once("data", ready);
+        let initialized = false;
+        // An injected SDK adapter leaves an active turn and both close requests unanswered.
+        return {
+          async next() {
+            if (!initialized) {
+              initialized = true;
+              return {
+                done: false,
+                value: {
+                  type: "system",
+                  subtype: "init",
+                  session_id: "shutdown-session",
+                  permissionMode: "default",
+                },
+              };
+            }
+            await streamFinished;
+            return { done: true, value: undefined };
+          },
+          interrupt: () => never,
+          return: () => never,
+          close() {},
+          async supportedModels() {
+            return [];
+          },
+          async supportedCommands() {
+            return [];
+          },
+          async setPermissionMode() {},
+          async setModel() {},
+          async applyFlagSettings() {},
+          [Symbol.asyncIterator]() {
+            return this;
+          },
+        } as Query;
+      },
+    });
+    let armed = false;
+    let peerRunning!: () => void;
+    const peerReady = new Promise<void>((resolve) => {
+      peerRunning = resolve;
+    });
+    const peers = createTestAgentClients({
+      beforeTurnComplete: async () => {
+        peerRunning();
+        await streamFinished;
+      },
+      closeSession: async () => {
+        if (!armed) return;
+        if (failure === "reject") throw new Error("peer close rejected");
+        await never;
+      },
+    });
+    const handle = await createTestPaseoDaemon({ agentClients: { claude, codex: peers.codex } });
+    let stopped = false;
+    let run: Promise<unknown> | undefined;
+    let peerRun: Promise<unknown> | undefined;
+    try {
+      const agent = await handle.daemon.agentManager.createAgent(
+        { provider: "claude", cwd: handle.paseoHome },
+        undefined,
+        { workspaceId: undefined },
+      );
+      run = handle.daemon.agentManager.runAgent(agent.id, "keep working").catch(() => undefined);
+      await processReady;
+      expect(handle.daemon.agentManager.getAgent(agent.id)?.lifecycle).toBe("running");
+      const peer = await handle.daemon.agentManager.createAgent(
+        { provider: "codex", cwd: handle.paseoHome, modeId: "full-access" },
+        undefined,
+        { workspaceId: undefined },
+      );
+      peerRun = handle.daemon.agentManager.runAgent(peer.id, "keep working").catch(() => undefined);
+      await peerReady;
+      armed = true;
+      await handle.daemon.stop();
+      stopped = true;
+      // Windows taskkill is forceful on the first signal; POSIX escalates after SIGTERM.
+      expect(child!.exitCode !== null || child!.signalCode !== null).toBe(true);
+      expect((await handle.daemon.agentStorage.get(agent.id))?.lastStatus).toBe("closed");
+      expect(handle.daemon.agentManager.getAgent(agent.id)).toBeNull();
+      expect((await handle.daemon.agentStorage.get(peer.id))?.lastStatus).toBe("running");
+    } finally {
+      finishStream();
+      if (child && child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, "exit");
+        child.kill("SIGKILL");
+        await exited;
+      }
+      if (!stopped) await handle.daemon.stop();
+      await Promise.all([run, peerRun]);
+      await rm(path.dirname(handle.paseoHome), { recursive: true, force: true });
+      await rm(handle.staticDir, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
+test("shutdown finishes promptly when a persisted ACP plugin reopen is still streaming history replay", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-shutdown-acp-replay-"));
+  const pluginDirectory = path.join(root, "plugin");
+  const agentScriptPath = path.join(root, "streaming-acp-agent.mjs");
+  const replayStartedPath = path.join(root, "replay-started.pid");
+  const workspace = path.join(root, "workspace");
+  await mkdir(pluginDirectory, { recursive: true });
+  await mkdir(workspace, { recursive: true });
+  const pluginId = "streaming-replay-plugin";
+  const providerId = "streaming-replay-acp";
+
+  await writeFile(
+    agentScriptPath,
+    `
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+let stream;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (msg.method === "session/new") {
+    send({ id: msg.id, result: { sessionId: "new-session", configOptions: [] } });
+  } else if (msg.method === "session/load") {
+    const sid = msg.params.sessionId;
+    send({ id: msg.id, result: { configOptions: [] } });
+    writeFileSync(${JSON.stringify(replayStartedPath)}, String(process.pid));
+    let count = 0;
+    stream = setInterval(() => {
+      count += 1;
+      send({
+        method: "session/update",
+        params: {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "chunk-" + count,
+            content: { type: "text", text: "replayed message " + count },
+          },
+        },
+      });
+    }, 20);
+  } else if (msg.method === "session/close") {
+    clearInterval(stream);
+    send({ id: msg.id, result: {} });
+  }
+});
+process.on("SIGTERM", () => {
+  clearInterval(stream);
+  process.exit(0);
+});
+`,
+  );
+  await writeFile(
+    path.join(pluginDirectory, "paseo-plugin.json"),
+    JSON.stringify({
+      id: pluginId,
+      requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+    }),
+  );
+  await writeFile(
+    path.join(pluginDirectory, "index.server.ts"),
+    `import { runAcpProvider } from "@getpaseo/plugin/server/acp";
+import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
+
+const provider: ProviderRegistration = runAcpProvider({
+  id: ${JSON.stringify(providerId)},
+  label: "Streaming replay ACP",
+  command: [${JSON.stringify(process.execPath)}, ${JSON.stringify(agentScriptPath)}],
+  acpOptions: { loadReplayQuietPeriodMs: 100 },
+});
+
+export default function contribute(server: { registerProvider(p: ProviderRegistration): void }) {
+  server.registerProvider(provider);
+  return () => undefined;
+}
+`,
+  );
+
+  const paseoHomeRoot = path.join(root, "home");
+  const paseoHome = path.join(paseoHomeRoot, ".paseo");
+  const logger = pino({ level: "silent" });
+  const storage = new AgentStorage(path.join(paseoHome, "agents"), logger);
+  const agentId = randomUUID();
+  const persistence = { version: 1, data: { sessionId: "persisted-acp-session" } };
+  await storage.upsert({
+    id: agentId,
+    workspaceId: "workspace-1",
+    provider: providerId,
+    cwd: workspace,
+    createdAt: "2025-01-01T00:00:00.000Z",
+    updatedAt: "2025-01-02T00:00:00.000Z",
+    lastActivityAt: "2025-01-02T00:00:00.000Z",
+    lastStatus: "closed",
+    title: "Streaming replay agent",
+    labels: {},
+    metadata: {},
+    persistence: {
+      provider: providerId,
+      sessionId: `plugin:${JSON.stringify(persistence)}`,
+      metadata: { pluginProviderPersistence: persistence },
+    },
+    config: {},
+    requiresAttention: false,
+    attentionReason: null,
+    attentionTimestamp: null,
+    archivedAt: null,
+  });
+
+  const handle = await createTestPaseoDaemon({
+    paseoHomeRoot,
+    staticDir: path.join(root, "static"),
+    pluginsEnabled: true,
+    plugins: {
+      [pluginId]: { source: "directory", path: pluginDirectory, enabled: true },
+    },
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${handle.port}/ws` });
+  let stopped = false;
+  let childPid: number | null = null;
+  try {
+    await client.connect();
+    const timelineRequest = client
+      .fetchAgentTimeline(agentId, { direction: "tail", limit: 20 })
+      .catch(() => "rejected");
+
+    await expect
+      .poll(
+        async () => {
+          try {
+            const raw = (await readFile(replayStartedPath, "utf8")).trim();
+            const pid = Number(raw);
+            if (Number.isInteger(pid) && pid > 0) {
+              childPid = pid;
+              return pid;
+            }
+            return null;
+          } catch {
+            return null;
+          }
+        },
+        { timeout: 10_000 },
+      )
+      .not.toBeNull();
+
+    const outcome = await Promise.race([
+      handle.daemon.stop().then(() => {
+        stopped = true;
+        return "stopped";
+      }),
+      new Promise<string>((resolve) => setTimeout(() => resolve("timed_out"), 12_000)),
+    ]);
+    expect(outcome).toBe("stopped");
+    await expect(timelineRequest).resolves.toBe("rejected");
+    // The ACP child process must be terminated when provider shutdown cancels replay.
+    await expect
+      .poll(
+        () => {
+          if (!childPid) return false;
+          try {
+            process.kill(childPid, 0);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 3_000 },
+      )
+      .toBe(false);
+  } finally {
+    await client.close().catch(() => undefined);
+    if (!stopped && childPid) {
+      try {
+        process.kill(childPid, "SIGKILL");
+      } catch {
+        // already exited
+      }
+    }
+    if (!stopped) await handle.daemon.stop().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);

@@ -11,6 +11,7 @@ interface UseWorkspaceTabLayoutInput {
   fixedTabWidths?: (number | null)[];
   viewportWidthOverride?: number | null;
   metrics: WorkspaceTabLayoutMetrics;
+  compact: boolean;
 }
 
 interface UseWorkspaceTabLayoutResult {
@@ -33,6 +34,7 @@ export function useWorkspaceTabLayout(
         tabLabelWidths: input.tabLabelWidths,
         fixedTabWidths: input.fixedTabWidths,
         metrics: input.metrics,
+        compact: input.compact,
       }),
     [input.metrics, input.tabLabelWidths, input.fixedTabWidths, resolvedViewportWidth],
   );

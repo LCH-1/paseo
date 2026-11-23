@@ -1,14 +1,13 @@
 import { EventEmitter, once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { pathToFileURL } from "node:url";
 import pino from "pino";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonConfigStore } from "../daemon-config-store.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
-import { configurePluginImportWorkers, pluginImportWorkerStats } from "./compiler-imports-pool.js";
+import { compilePlugin } from "./compiler.js";
 import { PluginService } from "./index.js";
 import { PluginRuntime } from "./runtime.js";
 import type { PluginSessionSocket } from "./session-socket.js";
@@ -18,9 +17,14 @@ type TestPluginRuntime = NonNullable<
 >;
 type PluginSources = Record<string, { source: "directory"; path: string; enabled?: boolean }>;
 
+vi.mock(import("./compiler.js"), async (importOriginal) => {
+  const compiler = await importOriginal();
+  return { ...compiler, compilePlugin: vi.fn(compiler.compilePlugin) };
+});
+
 const roots: string[] = [];
 afterEach(async () => {
-  configurePluginImportWorkers();
+  vi.clearAllMocks();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
@@ -73,6 +77,11 @@ async function createMarkedService(manifest: object, logger = pino({ level: "sil
   const directory = await temporaryDirectory("paseo-plugin-startup-plugin-");
   await writeFile(path.join(directory, "paseo-plugin.json"), JSON.stringify(manifest));
   await writeFile(path.join(directory, "index.server.ts"), markerSource("first marker"));
+  // The disk cache declines builds whose inputs may have changed during the build.
+  const stable = new Date(0);
+  await utimes(path.join(directory, "index.server.ts"), stable, stable);
+  await utimes(path.join(directory, "paseo-plugin.json"), stable, stable);
+  await utimes(directory, stable, stable);
   const bundles: string[] = [];
   const close = (child: MarkedChild) => {
     child.connected = false;
@@ -106,6 +115,7 @@ async function createMarkedService(manifest: object, logger = pino({ level: "sil
   };
   const runtime = new PluginRuntime(logger, "0.4.0", {
     spawnChild,
+    buildCacheDirectory: path.join(home, "plugin-builds"),
     sessionHost: {
       async attachPluginSocket(_pluginId: string, socket: PluginSessionSocket) {
         return { closed: new Promise<void>((resolve) => socket.once("close", () => resolve())) };
@@ -118,7 +128,7 @@ async function createMarkedService(manifest: object, logger = pino({ level: "sil
     "0.4.0",
     { runtime },
   );
-  return { service, directory, bundles };
+  return { service, directory, bundles, buildCacheDirectory: path.join(home, "plugin-builds") };
 }
 
 interface ChildScript {
@@ -187,7 +197,7 @@ async function createScriptedService(scripts: Record<string, ChildScript>) {
             type: "ready",
             methods: [],
             providers: [],
-            hooks: { events: script.events ?? [], before: [] },
+            hooks: script.events ?? [],
           });
           if (script.exitAfterReadyMs !== undefined) setTimeout(exit, script.exitAfterReadyMs);
         }, script.readyAfterMs);
@@ -247,12 +257,12 @@ async function within<Value>(promise: Promise<Value>, ms = 3_000): Promise<Value
 describe("plugin startup", () => {
   it("publishes into the runtime in list order, which is the order lifecycle events reach plugins", async () => {
     const { service, runtime, hookCalls } = await createScriptedService({
-      slow: { readyAfterMs: 300, events: ["agent.turn_started"] },
-      fast: { readyAfterMs: 0, events: ["agent.turn_started"] },
+      slow: { readyAfterMs: 300, events: ["agent.turn.before"] },
+      fast: { readyAfterMs: 0, events: ["agent.turn.before"] },
     });
     await service.start();
 
-    runtime.emit("agent.turn_started", { agent: {}, turnId: null } as never);
+    runtime.emit("agent.turn.before", { agent: {}, turnId: null } as never);
     await runtime.drainEvents();
 
     expect(hookCalls).toEqual(["slow", "fast"]);
@@ -393,29 +403,30 @@ describe("plugin startup", () => {
   });
 
   it("compiles a configured plugin once at startup and afresh when reloaded", async () => {
-    const { service, directory, bundles } = await createMarkedService({ id: "marked" });
-    const before = pluginImportWorkerStats();
+    const { service, directory, bundles, buildCacheDirectory } = await createMarkedService({ id: "marked" });
 
     await service.start();
 
-    const after = pluginImportWorkerStats();
-    expect(
-      after.workerReaders + after.inThreadReaders - before.workerReaders - before.inThreadReaders,
-    ).toBe(1);
+    expect(compilePlugin).toHaveBeenCalledTimes(1);
     expect(bundles).toEqual([expect.stringContaining("first marker")]);
+    expect((await readdir(buildCacheDirectory)).filter((entry) => entry.endsWith(".build"))).toHaveLength(1);
 
     await writeFile(path.join(directory, "index.server.ts"), markerSource("second marker"));
     await service.reloadPlugin("marked");
 
+    expect(compilePlugin).toHaveBeenCalledTimes(2);
     expect(bundles).toHaveLength(2);
     expect(bundles[1]).toContain("second marker");
     await service.stopAllPlugins();
   });
 
-  it("warns once when boundary checks fall back to the daemon thread", async () => {
-    configurePluginImportWorkers({
-      workerUrl: pathToFileURL(path.join(tmpdir(), "missing-paseo-import-worker.js")),
-    });
+  it("reports the compiler's boundary-check fallback once across reloads", async () => {
+    const actual = (await vi.importActual<typeof import("./compiler.js")>("./compiler.js")).compilePlugin;
+    const reportFallback: typeof actual = (entries, cache, onLog) => {
+      onLog?.({ reason: "worker unavailable", boundaryFallback: true }, "Plugin boundary checks run on the compiler thread");
+      return actual(entries, cache, onLog);
+    };
+    vi.mocked(compilePlugin).mockImplementationOnce(reportFallback).mockImplementationOnce(reportFallback);
     const lines: string[] = [];
     const logger = pino({ level: "warn" }, { write: (line: string) => lines.push(line) });
     const { service, directory, bundles } = await createMarkedService({ id: "marked" }, logger);
@@ -432,7 +443,7 @@ describe("plugin startup", () => {
       .map((line) => JSON.parse(line) as { msg: string; reason?: string })
       .filter(({ msg }) => msg.includes("boundary checks"));
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]!.reason).toContain("missing-paseo-import-worker");
+    expect(warnings[0]!.reason).toBe("worker unavailable");
     await service.stopAllPlugins();
   });
 
@@ -441,24 +452,15 @@ describe("plugin startup", () => {
       id: "marked",
       requirements: { paseo: ">=99.0.0" },
     });
-    const before = pluginImportWorkerStats();
     await service.start();
     expect(await service.listPlugins()).toMatchObject([{ id: "marked", status: "failed" }]);
-    // The compile started ahead of the refused start finishes before the plugin changes.
-    await expect
-      .poll(() => {
-        const stats = pluginImportWorkerStats();
-        const opened = stats.workerReaders + stats.inThreadReaders;
-        return (
-          opened > before.workerReaders + before.inThreadReaders && stats.openWorkerReaders === 0
-        );
-      })
-      .toBe(true);
+    expect(compilePlugin).not.toHaveBeenCalled();
 
     await writeFile(path.join(directory, "paseo-plugin.json"), JSON.stringify({ id: "marked" }));
     await writeFile(path.join(directory, "index.server.ts"), markerSource("second marker"));
     await service.reloadPlugin("marked");
 
+    expect(compilePlugin).toHaveBeenCalledTimes(1);
     expect(bundles).toEqual([expect.stringContaining("second marker")]);
     await service.stopAllPlugins();
   });

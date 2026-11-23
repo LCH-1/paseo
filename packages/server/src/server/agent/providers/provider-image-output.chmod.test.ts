@@ -45,8 +45,8 @@ describe("provider images in a Paseo home whose filesystem rejects chmod", () =>
     rmSync(paseoHome, { recursive: true, force: true });
   });
 
-  test("still writes the image", () => {
-    const materialized = materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" });
+  test("still writes the image", async () => {
+    const materialized = await materializeProviderImage({ data: "YWJjMTIz", mimeType: "image/png" });
 
     expect(path.dirname(materialized.path)).toBe(providerImageDirectory(paseoHome));
     expect(existsSync(materialized.path)).toBe(true);

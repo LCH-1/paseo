@@ -257,6 +257,8 @@ function directoryWorkspace(overrides: Partial<WorkspaceDescriptor> = {}): Works
     projectKind: "git",
     workspaceKind: "local_checkout",
     name: "main",
+    createdAt: null,
+    lastUserMessageAt: null,
     status: "done",
     statusEnteredAt: null,
     archivingAt: null,

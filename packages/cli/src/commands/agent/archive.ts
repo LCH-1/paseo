@@ -108,8 +108,9 @@ export async function runArchiveCommandWithDeps(
         } satisfies CommandError;
       }
     }
-    const agentId = resolveAgentId(query, agents);
-    if (!agentId) {
+    const resolvedAgentId = resolveAgentId(query, agents);
+    const agent = agents.find((candidate) => candidate.id === resolvedAgentId);
+    if (!agent) {
       const error: CommandError = {
         code: "AGENT_NOT_FOUND",
         message: `Agent not found: ${agentIdArg}`,
@@ -117,16 +118,12 @@ export async function runArchiveCommandWithDeps(
       };
       throw error;
     }
-    const agent = agents.find((entry) => entry.id === agentId);
-    if (!agent) {
-      throw new Error(`Resolved agent missing from fetched agents: ${agentId}`);
-    }
-
+    const agentId = agent.id;
     // Check if agent is already archived
     if (agent.archivedAt) {
       const error: CommandError = {
         code: "AGENT_ALREADY_ARCHIVED",
-        message: `Agent ${agentId.slice(0, 7)} is already archived`,
+        message: `Agent ${agent.id.slice(0, 7)} is already archived`,
         details: `Archived at: ${agent.archivedAt}`,
       };
       throw error;

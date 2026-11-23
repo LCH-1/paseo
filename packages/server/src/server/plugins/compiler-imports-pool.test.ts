@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { compilePlugin } from "./compiler.js";
+import { compilePlugin } from "./compiler-build.js";
 import {
   configurePluginImportWorkers,
   openPluginImportReader,

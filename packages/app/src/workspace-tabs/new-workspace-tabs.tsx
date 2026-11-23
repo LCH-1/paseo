@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useSyncExternalStore, type ComponentType } from "react";
-import { router, useLocalSearchParams, usePathname } from "expo-router";
-import { useIsFocused } from "@react-navigation/native";
+import { router, useIsFocused, useLocalSearchParams, usePathname } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { isWeb } from "@/constants/platform";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";

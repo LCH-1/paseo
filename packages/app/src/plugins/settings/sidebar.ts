@@ -6,7 +6,7 @@ export interface SidebarPluginScreen {
   pluginId: string;
   screenId: string;
   title: string;
-  icon: string;
+  icon: InstalledPlugin["settingsScreens"][number]["icon"];
 }
 
 function sidebarPluginScreenKey(pluginId: string, screenId: string) {
@@ -28,7 +28,7 @@ export function listSidebarPluginScreens(
           serverId: plugin.serverId,
           pluginId: plugin.id,
           screenId: screen.id,
-          title: screen.title,
+          title: typeof screen.title === "string" ? screen.title : plugin.i18n.resolve(screen.title, plugin.locale),
           icon: screen.icon,
         })),
     );
@@ -36,9 +36,10 @@ export function listSidebarPluginScreens(
 
 /** A pinned screen selects its own row; every other plugin screen stays under "Plugins". */
 export function selectedPluginScreenSection(
-  view: { serverId: string; pluginId: string; screenId: string },
+  view: { serverId: string; pluginId: string; screenId?: string },
   plugins: readonly InstalledPlugin[],
 ): string {
+  if (!view.screenId) return "plugins";
   const pinned = listSidebarPluginScreens(plugins, view.serverId).some(
     (screen) => screen.pluginId === view.pluginId && screen.screenId === view.screenId,
   );

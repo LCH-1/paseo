@@ -40,7 +40,7 @@ const input: StreamRenderInput = {
   routeBottomAnchorRequest: null,
   isAuthoritativeHistoryReady: true,
   onNearBottomChange: () => undefined,
-  onNearHistoryStart: () => false,
+  onNearHistoryStart: async () => false,
   isLoadingOlderHistory: false,
   hasOlderHistory: false,
   olderHistoryProgressKey: null,

@@ -191,7 +191,7 @@ describe("create agent preferences", () => {
           codex: {
             model: "old",
             thinkingByModel: { old: "high" },
-            featureValues: { plan_mode: true },
+            options: { plan_mode: true },
           },
         },
       },
@@ -219,7 +219,7 @@ describe("create agent preferences", () => {
           model: "new",
           mode: "full-access",
           thinkingByModel: { old: "high", new: "xhigh" },
-          featureValues: { plan_mode: true, service_tier: "default" },
+          options: { plan_mode: true, service_tier: "default" },
         },
       },
     });
@@ -230,14 +230,14 @@ describe("create agent preferences", () => {
       saveSessionDefaults({
         preferences: {
           providerPreferences: {
-            claude: { model: "opus", mode: "default", featureValues: { fast_mode: true } },
+            claude: { model: "opus", mode: "default", options: { fast_mode: true } },
           },
         },
         provider: "claude",
         selection: EMPTY_SESSION_SETTINGS,
         features: [],
       }).providerPreferences?.claude,
-    ).toEqual({ model: "opus", mode: "default", featureValues: { fast_mode: true } });
+    ).toEqual({ model: "opus", mode: "default", options: { fast_mode: true } });
     expect(
       resolveSpeedSetting([{ type: "toggle", id: "fast_mode", label: "Fast", value: true }], "off"),
     ).toEqual({ id: "fast_mode", value: false });
@@ -289,8 +289,8 @@ describe("create agent preferences", () => {
       const selection = { ...EMPTY_SESSION_SETTINGS, speed: tier };
       const preferences = {
         providerPreferences: {
-          codex: { featureValues: { plan_mode: true, service_tier: "default" } },
-          claude: { featureValues: { fast_mode: true } },
+          codex: { options: { plan_mode: true, service_tier: "default" } },
+          claude: { options: { fast_mode: true } },
         },
       };
       const next = saveSessionDefaults({
@@ -299,7 +299,7 @@ describe("create agent preferences", () => {
         selection,
         features: [available],
       });
-      expect(next.providerPreferences?.codex?.featureValues).toEqual({
+      expect(next.providerPreferences?.codex?.options).toEqual({
         plan_mode: true,
         service_tier: tier,
       });
@@ -312,7 +312,7 @@ describe("create agent preferences", () => {
       expect(() =>
         saveSessionDefaults({ preferences, provider: "codex", selection, features: [downgraded] }),
       ).toThrow(`Speed '${tier}' is unavailable`);
-      expect(preferences.providerPreferences.codex.featureValues.service_tier).toBe("default");
+      expect(preferences.providerPreferences.codex.options.service_tier).toBe("default");
       expect(
         resolveSpeedSetting(
           [{ type: "toggle", id: "fast_mode", label: "Fast", value: false }],
@@ -324,7 +324,7 @@ describe("create agent preferences", () => {
 
   it("keeps an existing ultrafast preference when only unrelated defaults change", () => {
     const preferences = {
-      providerPreferences: { codex: { featureValues: { service_tier: "ultrafast" } } },
+      providerPreferences: { codex: { options: { service_tier: "ultrafast" } } },
     };
     expect(
       saveSessionDefaults({
@@ -333,7 +333,7 @@ describe("create agent preferences", () => {
         selection: { ...EMPTY_SESSION_SETTINGS, mode: "full-access" },
         features: [],
       }).providerPreferences?.codex,
-    ).toEqual({ mode: "full-access", featureValues: { service_tier: "ultrafast" } });
+    ).toEqual({ mode: "full-access", options: { service_tier: "ultrafast" } });
     expect(
       resolveSpeedSetting([{ type: "toggle", id: "fast_mode", label: "Fast", value: false }], "on"),
     ).toEqual({ id: "fast_mode", value: true });
@@ -637,7 +637,7 @@ describe("create agent preferences", () => {
         modelId: "gpt-5.5",
         modeId: "full-access",
         thinkingOptionId: "high",
-        featureValues: { fast_mode: true },
+        options: { service_tier: "fast" },
       }),
     );
 
@@ -652,7 +652,7 @@ describe("create agent preferences", () => {
           model: "gpt-5.5",
           mode: "full-access",
           thinkingByModel: { "gpt-5.5": "low" },
-          featureValues: { fast_mode: true },
+          options: { service_tier: "fast" },
         },
       },
     });
@@ -676,7 +676,7 @@ describe("create agent preferences", () => {
           model: "gpt-5.6",
           mode: undefined,
           thinkingByModel: undefined,
-          featureValues: undefined,
+          options: undefined,
         },
       }),
     ).toEqual({
@@ -724,13 +724,13 @@ describe("create agent preferences", () => {
         modelId: "one-minute-stream",
         modeId: "approval-test",
         thinkingOptionId: "",
-        featureValues: {},
+        options: {},
       }),
     ).toEqual({
       provider: "mock",
       providerPreferences: {
         pi: { model: "anthropic/sonnet" },
-        mock: { model: "one-minute-stream", mode: "approval-test", featureValues: {} },
+        mock: { model: "one-minute-stream", mode: "approval-test", options: {} },
       },
     });
   });
@@ -750,7 +750,7 @@ describe("create agent preferences", () => {
       modelId: "gpt-5.5",
       modeId: "full-access",
       thinkingOptionId: "high",
-      featureValues: {},
+      options: {},
     });
     expect(selected.providerPreferences?.codex?.thinkingByModel).toEqual({ "gpt-5.5": "low" });
     expect(
@@ -791,6 +791,60 @@ describe("create agent preferences", () => {
         },
       },
     });
+  });
+
+  it("reads preferences saved as featureValues as options", () => {
+    expect(
+      parseFormPreferences({
+        provider: "codex",
+        providerPreferences: { codex: { featureValues: { service_tier: "priority" } } },
+      }),
+    ).toEqual({
+      provider: "codex",
+      providerPreferences: { codex: { options: { service_tier: "priority" } } },
+    });
+  });
+
+  it("reads a remembered Codex fast_mode as the service tier it meant, so the draft shows Fast", () => {
+    expect(
+      parseFormPreferences({
+        provider: "codex",
+        providerPreferences: {
+          codex: { options: { fast_mode: true, sandbox_mode: "read-only" } },
+          claude: { options: { fast_mode: true } },
+        },
+      }),
+    ).toEqual({
+      provider: "codex",
+      providerPreferences: {
+        codex: { options: { service_tier: "fast", sandbox_mode: "read-only" } },
+        claude: { options: { fast_mode: true } },
+      },
+    });
+
+    expect(
+      parseFormPreferences({
+        providerPreferences: { codex: { featureValues: { fast_mode: false } } },
+      }),
+    ).toEqual({ providerPreferences: { codex: { options: { service_tier: "default" } } } });
+
+    // A tier already remembered wins over the key it replaced.
+    expect(
+      parseFormPreferences({
+        providerPreferences: { codex: { options: { fast_mode: true, service_tier: "default" } } },
+      }),
+    ).toEqual({ providerPreferences: { codex: { options: { service_tier: "default" } } } });
+  });
+
+  it("keeps options that are not booleans or strings, such as a profile's sandbox settings", () => {
+    const options = {
+      sandbox_workspace_write: { network_access: true, writable_roots: ["/tmp"] },
+      max_turns: 3,
+    };
+
+    expect(
+      parseFormPreferences({ provider: "codex", providerPreferences: { codex: { options } } }),
+    ).toEqual({ provider: "codex", providerPreferences: { codex: { options } } });
   });
 
   it("rejects unknown persisted fields outside the explicit legacy shape", () => {

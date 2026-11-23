@@ -198,7 +198,7 @@ function ProjectWindowList({ active }: { active: boolean }) {
               })}
             </Text>
           ))}
-          <Button variant="ghost" size="xs" onPress={refetch}>
+          <Button variant="ghost" size="sm" onPress={refetch}>
             {t("common.actions.retry")}
           </Button>
         </View>
@@ -299,7 +299,7 @@ function ActivityMarkAllRead({ agents }: { agents: AggregatedAgent[] }) {
       <Button
         testID="sidebar-activity-mark-all-read"
         variant="ghost"
-        size="xs"
+        size="sm"
         loading={pending}
         disabled={pending || agents.length === 0}
         onPress={markAllRead}
