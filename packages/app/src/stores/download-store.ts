@@ -2,11 +2,12 @@ import { create } from "zustand";
 import { File as FSFile, Paths } from "expo-file-system";
 import * as LegacyFileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
-import type { HostProfile } from "@/types/host-connection";
+import type { HostConnection, HostProfile } from "@/types/host-connection";
 import { buildDaemonWebSocketUrl } from "@/utils/daemon-endpoints";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { isWeb } from "@/constants/platform";
 import { i18n } from "@/i18n/i18next";
+import { getElectronHost } from "@/desktop/electron/host";
 
 interface DownloadProgress {
   percent: number;
@@ -72,6 +73,38 @@ function generateDownloadId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+async function tryDesktopSshDownload(
+  connection: HostConnection | undefined,
+  token: string,
+  fileName: string,
+): Promise<boolean> {
+  if (connection?.type !== "remoteSsh") return false;
+  const desktop = getElectronHost();
+  if (!desktop?.invoke) return false;
+  try {
+    await desktop.invoke("download_ssh_file", {
+      target: {
+        transportType: "ssh",
+        host: connection.host,
+        sshPort: connection.sshPort,
+        daemonPort: connection.daemonPort,
+      },
+      token,
+      fileName,
+    });
+    return true;
+  } catch (error) {
+    // A renderer can be updated before its Electron host supports native SSH downloads.
+    if (
+      error instanceof Error &&
+      error.message.includes("Unknown desktop command: download_ssh_file")
+    ) {
+      return false;
+    }
+    throw error;
+  }
+}
+
 export const useDownloadStore = create<DownloadState>()((set, get) => ({
   downloads: new Map(),
   activeDownloadId: null,
@@ -109,10 +142,14 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
       }
 
       const resolvedFileName = tokenResponse.fileName ?? fileName;
-      const downloadTarget = resolveDaemonDownloadTarget(daemonProfile, activeConnectionId);
+      const connection = daemonProfile?.connections.find((conn) => conn.id === activeConnectionId);
+      if (await tryDesktopSshDownload(connection, tokenResponse.token, resolvedFileName)) {
+        get().completeDownload(id);
+        return;
+      }
+      const downloadTarget = resolveDaemonDownloadTarget(connection);
       if (!downloadTarget) {
-        // Relay, SSH, socket and pipe hosts have no HTTP endpoint: read the file over the
-        // session socket that is already connected (#543).
+        // Fall back to the existing session when no HTTP download path is available (#543).
         if (
           typeof tokenResponse.size === "number" &&
           tokenResponse.size > MAX_SESSION_DOWNLOAD_BYTES
@@ -140,10 +177,6 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
         }
         return;
       }
-      if (!downloadTarget.baseUrl) {
-        throw new Error(i18n.t("downloads.hostUnavailable"));
-      }
-
       const downloadUrl = buildDownloadUrl(
         downloadTarget.baseUrl,
         tokenResponse.token,
@@ -281,7 +314,7 @@ function findMostRecentDownloadId(downloads: Map<string, Download>): string | nu
 }
 
 interface DownloadTarget {
-  baseUrl: string | null;
+  baseUrl: string;
   authHeader: string | null;
   authCredentials: { username: string; password: string } | null;
 }
@@ -292,10 +325,8 @@ interface DownloadTarget {
  * reads the file over the session socket instead.
  */
 function resolveDaemonDownloadTarget(
-  daemon: HostProfile | undefined,
-  activeConnectionId: string | null,
+  connection: HostConnection | undefined,
 ): DownloadTarget | null {
-  const connection = daemon?.connections.find((conn) => conn.id === activeConnectionId);
   if (connection?.type !== "directTcp") {
     return null;
   }
@@ -306,7 +337,7 @@ function resolveDaemonDownloadTarget(
       buildDaemonWebSocketUrl(connection.endpoint, { useTls: connection.useTls ?? false }),
     );
   } catch {
-    return { baseUrl: null, authHeader: null, authCredentials: null };
+    throw new Error(i18n.t("downloads.hostUnavailable"));
   }
 
   if (parsed.protocol === "ws:") {

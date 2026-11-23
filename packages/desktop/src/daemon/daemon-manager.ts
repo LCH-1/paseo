@@ -55,6 +55,7 @@ import {
 } from "../integrations/legacy-skill-selection.js";
 import { tailFile } from "../diagnostics/tail-file.js";
 import { getScreenLockTracker } from "../window/screen-lock/index.js";
+import { downloadSshFile } from "../features/downloads.js";
 
 const DAEMON_LOG_FILENAME = "daemon.log";
 let ownedLaunch: { home: string; instance: DaemonInstance } | null = null;
@@ -474,6 +475,7 @@ export function createDaemonCommandHandlers(): Record<string, DesktopCommandHand
     delete_attachment_file: (args) => deleteManagedAttachmentFile(args ?? {}),
     garbage_collect_attachment_files: (args) => garbageCollectManagedAttachmentFiles(args ?? {}),
     open_local_daemon_transport: async (args) => await openLocalTransportSession(args),
+    download_ssh_file: (args) => downloadSshFile(app.getPath("desktop"), args),
     send_local_daemon_transport_message: async (args) => {
       await sendLocalTransportMessage(
         args as { sessionId: string; text?: string; binaryBase64?: string },
