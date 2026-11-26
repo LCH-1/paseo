@@ -20,12 +20,17 @@ import { AgentStreamView } from "./view";
 
 // The rows themselves are out of scope here; each one renders its text so the test can tell
 // which rows the view shows.
-vi.mock("@/components/message", () => {
+vi.mock("@/components/message", async () => {
+  const { useUserMessageExpanded } = await import("@/components/user-message/expansion-context");
   const Row = ({ message }: { message?: string }) =>
     React.createElement("div", { "data-testid": "stream-row" }, message ?? "");
+  const UserRow = ({ message, itemId }: { message?: string; itemId: string }) => {
+    useUserMessageExpanded(itemId);
+    return React.createElement(Row, { message });
+  };
   return {
     MessageOuterSpacingProvider: ({ children }: { children: React.ReactNode }) => children,
-    UserMessage: Row,
+    UserMessage: UserRow,
     AssistantMessage: Row,
     SpeakMessage: Row,
     Notification: Row,

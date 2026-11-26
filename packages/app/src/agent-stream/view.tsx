@@ -80,10 +80,9 @@ import { type AgentStreamRenderModel, buildAgentStreamRenderModel } from "./mode
 import { resolveStreamRenderStrategy } from "./strategy-resolver";
 import { type StreamSegmentRenderers, type StreamViewportHandle } from "./strategy";
 import { renderStreamRow, type RenderStreamItem } from "./stream-row";
-import { type NearBottom, useIsNearBottom, useNearBottom } from "./near-bottom";
 import { ChatOutlineRail } from "@/agent-stream/chat-outline/rail";
 import { useChatOutline } from "@/agent-stream/chat-outline/use-chat-outline";
-import { CHAT_COLUMN_RAIL_DATASET, useChatOutlineRail } from "@/chat-rail";
+import { useChatOutlineRail } from "@/chat-rail";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import {
@@ -298,6 +297,7 @@ function resolveBottomOverlayControlOffset(clearance: number | undefined): numbe
 }
 
 interface AgentStreamBodyProps extends AgentStreamViewProps {
+  readOnly: boolean;
   /** Whether the body recomputes what it shows; a frozen body keeps showing its last rows. */
   isPresentationLive: boolean;
   isNearBottom: boolean;
@@ -314,6 +314,7 @@ interface AgentStreamBodyProps extends AgentStreamViewProps {
 const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamViewProps>(
   function AgentStreamView(props, ref) {
     const { agentId, context } = props;
+    const readOnly = props.readOnly ?? false;
     const resolvedServerId = props.serverId ?? context.serverId ?? "";
     const isPresentationLive = useStreamPresentationLive();
     const [isNearBottom, setIsNearBottom] = useState(true);
@@ -329,7 +330,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       itemCount: props.streamItems.length,
       ownSource: {
         historyPagination: props.historyPagination,
-        readOnly: props.readOnly ?? false,
+        readOnly,
         streamHead: props.streamHead,
       },
     });
@@ -338,6 +339,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         key={hiddenHistoryReleases}
         ref={ref}
         {...props}
+        readOnly={readOnly}
         isPresentationLive={isPresentationLive}
         isNearBottom={isNearBottom}
         onNearBottomChange={setIsNearBottom}
@@ -360,13 +362,11 @@ const AgentStreamBody = forwardRef<AgentStreamViewHandle, AgentStreamBodyProps>(
       turnPresentation,
       routeBottomAnchorRequest = null,
       isAuthoritativeHistoryReady = true,
-      isInitialHistoryLoading,
-      revealInitialHistory,
       bottomOverlayTailClearance = 0,
       bottomOverlayControlClearance,
       toast,
       onOpenWorkspaceFile,
-      readOnly = false,
+      readOnly,
       historyPagination,
       isPresentationLive,
       isNearBottom,
@@ -1209,29 +1209,33 @@ const AgentStreamBody = forwardRef<AgentStreamViewHandle, AgentStreamBodyProps>(
         <ToolCallSheetProvider>
           <AssistantSelectionCopySurface style={stylesheet.container}>
             <MessageOuterSpacingProvider disableOuterSpacing>
-              {streamRenderStrategy.render({
-                agentId,
-                segments: renderModel.segments,
-                historyRowRevision,
-                liveHeadRowRevision: expandedToolCallGroups,
-                boundary,
-                renderers,
-                listEmptyComponent,
-                viewportRef,
-                routeBottomAnchorRequest,
-                isAuthoritativeHistoryReady,
-                onNearBottomChange,
-                onReadingPositionChange: handleReadingPositionChange,
-                onNearHistoryStart: loadOlder,
-                isLoadingOlderHistory: isLoadingOlder,
-                hasOlderHistory: hasOlder,
-                olderHistoryProgressKey: progressKey,
-                scrollEnabled: streamScrollEnabled,
-                listStyle: stylesheet.list,
-                baseListContentContainerStyle: stylesheet.listContentContainer,
-                forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
-                contentMaxWidth,
-              })}
+              <ToolCallExpansionContext.Provider value={toolCallExpansion}>
+                <UserMessageExpansionContext.Provider value={userMessageExpansion}>
+                  {streamRenderStrategy.render({
+                    agentId,
+                    segments: renderModel.segments,
+                    historyRowRevision,
+                    liveHeadRowRevision: expandedToolCallGroups,
+                    boundary,
+                    renderers,
+                    listEmptyComponent,
+                    viewportRef,
+                    routeBottomAnchorRequest,
+                    isAuthoritativeHistoryReady,
+                    onNearBottomChange,
+                    onReadingPositionChange: handleReadingPositionChange,
+                    onNearHistoryStart: loadOlder,
+                    isLoadingOlderHistory: isLoadingOlder,
+                    hasOlderHistory: hasOlder,
+                    olderHistoryProgressKey: progressKey,
+                    scrollEnabled: streamScrollEnabled,
+                    listStyle: stylesheet.list,
+                    baseListContentContainerStyle: stylesheet.listContentContainer,
+                    forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
+                    contentMaxWidth,
+                  })}
+                </UserMessageExpansionContext.Provider>
+              </ToolCallExpansionContext.Provider>
             </MessageOuterSpacingProvider>
             {outlineInset > 0 && chatOutline.prompts.length >= 2 ? (
               <ChatOutlineRail
@@ -1241,7 +1245,10 @@ const AgentStreamBody = forwardRef<AgentStreamViewHandle, AgentStreamBodyProps>(
               />
             ) : null}
             {!isNearBottom || isTimelineDetached ? (
-              <View style={[stylesheet.scrollToBottomContainer, { bottom: scrollToBottomOffset }]} pointerEvents="box-none">
+              <View
+                style={[stylesheet.scrollToBottomContainer, { bottom: scrollToBottomOffset }]}
+                pointerEvents="box-none"
+              >
                 <Animated.View entering={scrollIndicatorFadeIn} exiting={scrollIndicatorFadeOut}>
                   <Pressable
                     style={stylesheet.scrollToBottomButton}
