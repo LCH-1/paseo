@@ -102,7 +102,7 @@ test("projects and pinned chats reorder while ordinary workspaces stay newest fi
     const firstProjectTestId = `sidebar-project-row-${projectEquivalenceViewKey(firstProject.projectKey)}`;
     const secondProjectTestId = `sidebar-project-row-${projectEquivalenceViewKey(secondProject.projectKey)}`;
     await quickDragFirstRowAfterSecond(
-      page.locator(`[data-testid="${firstProjectTestId}"], [data-testid="${secondProjectTestId}"]`),
+      page.getByTestId(firstProjectTestId).or(page.getByTestId(secondProjectTestId)),
       pressProjectRow,
     );
     const firstWorkspaceTestId = `sidebar-workspace-row-${getServerId()}:${firstProject.workspaceId}`;
@@ -432,6 +432,67 @@ function workspaceRows(page: Page, ids: string[]) {
     ids.map((id) => `[data-testid="sidebar-workspace-row-${getServerId()}:${id}"]`).join(", "),
   );
 }
+
+test("host grouping honors manual positions inside and outside a workspace group", async ({
+  page,
+}) => {
+  const seed = await seedWorkspace({ repoPrefix: "sidebar-host-order-" });
+  try {
+    const ids = [seed.workspaceId];
+    for (const title of ["Grouped second", "Ungrouped first", "Ungrouped second"]) {
+      const { workspace, error } = await seed.client.createWorkspace({
+        source: { kind: "directory", path: seed.repoPath, projectId: seed.projectId },
+        title,
+      });
+      if (!workspace) throw new Error(error ?? "Workspace creation failed");
+      ids.push(workspace.id);
+    }
+    const projectKey = projectEquivalenceViewKey(seed.projectKey);
+    const keys = ids.map((id) => `${getServerId()}:${id}`);
+    await gotoAppShell(page);
+    await waitForSidebarHydration(page);
+    await page.evaluate(
+      ({ projectKey: scope, keys: workspaceKeys }) => {
+        const view = JSON.parse(localStorage.getItem("sidebar-view") ?? '{"version":8,"state":{}}');
+        view.state.groupMode = "host";
+        view.state.workspaceSort = "created";
+        localStorage.setItem("sidebar-view", JSON.stringify(view));
+        localStorage.setItem(
+          "sidebar-project-workspace-groups",
+          JSON.stringify({
+            version: 0,
+            state: {
+              projects: {
+                [scope]: [
+                  {
+                    id: "fixture",
+                    name: "Fixture",
+                    collapsed: false,
+                    workspaceKeys: workspaceKeys.slice(0, 2),
+                  },
+                ],
+              },
+            },
+          }),
+        );
+      },
+      { projectKey, keys },
+    );
+    await restorePreBetaOrder(page, projectKey, keys);
+
+    const grouped = workspaceRows(page, ids.slice(0, 2));
+    const ungrouped = workspaceRows(page, ids.slice(2));
+    await expectWorkspaceOrder(grouped, ids.slice(0, 2));
+    await expectWorkspaceOrder(ungrouped, ids.slice(2));
+    await quickDragFirstRowAfterSecond(ungrouped, pressWorkspaceRow);
+    await quickDragFirstRowAfterSecond(grouped, pressWorkspaceRow);
+    await reconnectSidebar(page);
+    await expectWorkspaceOrder(grouped, [ids[1]!, ids[0]!]);
+    await expectWorkspaceOrder(ungrouped, [ids[3]!, ids[2]!]);
+  } finally {
+    await seed.cleanup();
+  }
+});
 
 async function openWorkspaceRow(page: Page, workspaceId: string) {
   await page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`).click();
