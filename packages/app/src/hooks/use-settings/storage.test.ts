@@ -330,8 +330,6 @@ describe("loadAppSettingsFromStorage", () => {
       displayAs: "used",
       pins: null,
       serverId: null,
-      cardOrder: [],
-      cardVisibility: {},
     });
 
     const deps = makeDeps({
@@ -356,8 +354,6 @@ describe("loadAppSettingsFromStorage", () => {
         { sourceId: "claude", windowId: "five-hour" },
       ],
       serverId: "server",
-      cardOrder: [],
-      cardVisibility: {},
     });
   });
 
@@ -373,8 +369,6 @@ describe("loadAppSettingsFromStorage", () => {
       displayAs: "remaining",
       pins: [],
       serverId: "server",
-      cardOrder: [],
-      cardVisibility: {},
     });
   });
 
@@ -395,8 +389,6 @@ describe("loadAppSettingsFromStorage", () => {
       displayAs: "used",
       pins: [{ sourceId: "claude", windowId: "weekly" }],
       serverId: null,
-      cardOrder: [],
-      cardVisibility: {},
     });
   });
 
