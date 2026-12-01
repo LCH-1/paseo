@@ -2,7 +2,7 @@ import { useMemo, type ComponentProps, type PropsWithChildren, type ReactNode } 
 import { useTranslation } from "react-i18next";
 import { type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Archive, CircleCheck, Copy, Folder, MoreVertical, Pencil } from "lucide-react-native";
+import { Archive, CircleCheck, Folder, MoreVertical, Pencil } from "lucide-react-native";
 import { isWeb } from "@/constants/platform";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
@@ -39,14 +39,12 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 });
 
 const ThemedMoreVertical = withUnistyles(MoreVertical);
-const ThemedCopy = withUnistyles(Copy);
 const ThemedArchive = withUnistyles(Archive);
 const ThemedFolder = withUnistyles(Folder);
 const groupLeadingIcon = <ThemedFolder size={14} uniProps={foregroundMutedColorMapping} />;
 const ThemedPencil = withUnistyles(Pencil);
 const ThemedCircleCheck = withUnistyles(CircleCheck);
 
-const copyLeadingIcon = <ThemedCopy size={14} uniProps={foregroundMutedColorMapping} />;
 const renameLeadingIcon = <ThemedPencil size={14} uniProps={foregroundMutedColorMapping} />;
 const markAsReadLeadingIcon = (
   <ThemedCircleCheck size={14} uniProps={foregroundMutedColorMapping} />
@@ -65,7 +63,6 @@ function renderTriggerIcon({ hovered }: { hovered?: boolean }) {
 export interface SidebarWorkspaceMenuProps {
   workspaceKey: string;
   projectKey: string;
-  onCopyBranchName?: () => void;
   onRename?: () => void;
   onMarkAsRead?: () => void;
   onArchive: () => void;
@@ -106,7 +103,6 @@ function WorkspaceMenuItem({
 function SidebarWorkspaceMenuItems({
   surface,
   workspaceKey,
-  onCopyBranchName,
   onRename,
   onMarkAsRead,
   onArchive,
@@ -123,16 +119,6 @@ function SidebarWorkspaceMenuItems({
 
   return (
     <>
-      {onCopyBranchName ? (
-        <WorkspaceMenuItem
-          surface={surface}
-          testID={`sidebar-workspace-menu-copy-branch-name-${workspaceKey}`}
-          leading={copyLeadingIcon}
-          onSelect={onCopyBranchName}
-        >
-          {t("sidebar.workspace.actions.copyBranchName")}
-        </WorkspaceMenuItem>
-      ) : null}
       {onRename ? (
         <WorkspaceMenuItem
           surface={surface}
@@ -180,7 +166,6 @@ function SidebarWorkspaceMenuItems({
 export function SidebarWorkspaceMenu({
   workspaceKey,
   projectKey,
-  onCopyBranchName,
   onRename,
   onMarkAsRead,
   onArchive,
@@ -213,7 +198,6 @@ export function SidebarWorkspaceMenu({
         <SidebarWorkspaceMenuItems
           surface="dropdown"
           workspaceKey={workspaceKey}
-          onCopyBranchName={onCopyBranchName}
           onRename={onRename}
           onMarkAsRead={onMarkAsRead}
           onArchive={onArchive}
@@ -241,7 +225,6 @@ export function SidebarWorkspaceContextMenu({
   hostBadgeLabel,
   serviceSummary,
   workspaceKey,
-  onCopyBranchName,
   onRename,
   onMarkAsRead,
   onArchive,
@@ -306,7 +289,6 @@ export function SidebarWorkspaceContextMenu({
         <SidebarWorkspaceMenuItems
           surface="context"
           workspaceKey={workspaceKey}
-          onCopyBranchName={onCopyBranchName}
           onRename={onRename}
           onMarkAsRead={onMarkAsRead}
           onArchive={onArchive}
