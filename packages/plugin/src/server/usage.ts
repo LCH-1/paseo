@@ -52,7 +52,12 @@ export type UsageReport =
       details?: UsageDetail[];
     }
   | { status: "unavailable"; problem: UsageProblem }
-  | { status: "error"; error: string };
+  | {
+      status: "error";
+      error: string;
+      /** Absolute UTC retry deadline. Automatic reads reuse the failure until then. */
+      retryAt?: string;
+    };
 
 export interface UsageAccount {
   /** Stable across token rotation; [A-Za-z0-9._-]{1,128}. Never a credential or raw email. */

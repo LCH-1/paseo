@@ -762,34 +762,6 @@ async function usageFor(
     return parsed;
   }
 
-  async function callClaudeApi(token: string, now: number): Promise<ClaudeUsageResponse | number> {
-    for (const [key, until] of rateLimitedUntil) {
-      if (until <= now) rateLimitedUntil.delete(key);
-    }
-    const tokenKey = hashAccountKey(token);
-    const limitedUntil = rateLimitedUntil.get(tokenKey);
-    if (limitedUntil !== undefined && limitedUntil > now)
-      throw rateLimitedError(limitedUntil - now);
-    rateLimitedUntil.delete(tokenKey);
-
-    const res = await fetchApi("https://api.anthropic.com/api/oauth/usage", {
-      signal: AbortSignal.timeout(15_000),
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-        "anthropic-beta": CLAUDE_OAUTH_BETA,
-      },
-    });
-    if (res.status === 401 || res.status === 403) return res.status;
-    if (res.status === 429) {
-      const waitMs = retryAfterMs(res.headers.get("retry-after"), now);
-      if (waitMs !== null) rateLimitedUntil.set(tokenKey, now + waitMs);
-      throw rateLimitedError(waitMs);
-    }
-    if (!res.ok) throw new Error(`Claude usage API returned ${res.status}`);
-    return ClaudeUsageResponseSchema.parse(await res.json());
-  }
-
   if (!credentials) return missingLogin(input);
   missingLogins.delete(JSON.stringify(input.route));
   const refreshedBy =
@@ -816,9 +788,10 @@ async function usageFor(
 
   const { oauth } = credentials;
   const plan = buildClaudePlan(oauth.subscriptionType, oauth.rateLimitTier);
-  const resp = await callClaudeApi(oauth.accessToken, (credentialLookup.now ?? Date.now)());
+  const resp = await callClaudeApi(oauth.accessToken, fetchApi, credentialLookup.now ?? Date.now);
 
   if (typeof resp === "number") return unavailable({ kind: "rejected", status: resp, refreshedBy });
+  if ("status" in resp) return resp;
 
   const scoped = reconcileScopedLimits(
     legacyScopedLimits(resp),
@@ -852,9 +825,65 @@ async function usageFor(
   };
 }
 
-// A 429 from the usage endpoint carries Retry-After, observed in the tens of minutes. Until it
-// passes, a fetch (including a forced Refresh) answers from here instead of calling again.
-const rateLimitedUntil = new Map<string, number>();
+type ClaudeUsageResult = ClaudeUsageResponse | number | Extract<UsageReport, { status: "error" }>;
+interface ClaudeUsageRequests {
+  pending: Map<string, Promise<ClaudeUsageResult>>;
+  limited: Map<string, { failures: number; retryAt: number }>;
+}
+const usageRequests = new WeakMap<typeof fetch, ClaudeUsageRequests>();
+const rateLimitDelays = [10 * 60_000, 20 * 60_000, 30 * 60_000];
+
+function callClaudeApi(token: string, fetchApi: typeof fetch, now: () => number) {
+  let requests = usageRequests.get(fetchApi);
+  if (!requests) {
+    requests = { pending: new Map(), limited: new Map() };
+    usageRequests.set(fetchApi, requests);
+  }
+  const { pending, limited } = requests;
+  const key = hashAccountKey(token);
+  const running = pending.get(key);
+  if (running) return running;
+  const previous = limited.get(key);
+  if (previous && previous.retryAt > now())
+    return Promise.resolve(rateLimitedReport(previous.retryAt, now()));
+
+  const request = (async (): Promise<ClaudeUsageResult> => {
+    const res = await fetchApi("https://api.anthropic.com/api/oauth/usage", {
+      signal: AbortSignal.timeout(15_000),
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+        "anthropic-beta": CLAUDE_OAUTH_BETA,
+      },
+    });
+    if (res.status === 401 || res.status === 403) {
+      limited.delete(key);
+      return res.status;
+    }
+    if (res.status === 429) {
+      const at = now();
+      const failures = Math.min((previous?.failures ?? 0) + 1, rateLimitDelays.length);
+      const delay = Math.max(
+        rateLimitDelays[failures - 1]!,
+        retryAfterMs(res.headers.get("retry-after"), at) ?? 0,
+      );
+      const retryAt = at + delay;
+      limited.delete(key);
+      limited.set(key, { failures, retryAt });
+      if (limited.size > 128) {
+        const oldest = limited.keys().next().value;
+        if (oldest !== undefined) limited.delete(oldest);
+      }
+      return rateLimitedReport(retryAt, at);
+    }
+    if (!res.ok) throw new Error(`Claude usage API returned ${res.status}`);
+    const usage = ClaudeUsageResponseSchema.parse(await res.json());
+    limited.delete(key);
+    return usage;
+  })().finally(() => pending.delete(key));
+  pending.set(key, request);
+  return request;
+}
 
 // A login cleared from its store stays cleared until the user signs in again, so it is reported
 // as the account's state and logged once, not thrown for the daemon to log on every poll.
@@ -870,16 +899,25 @@ function missingLogin(input: UsageInput): UsageReport {
 }
 
 function retryAfterMs(header: string | null, now: number): number | null {
-  if (!header) return null;
+  if (!header?.trim()) return null;
   const seconds = Number(header);
-  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  if (Number.isFinite(seconds)) {
+    const ms = Math.max(0, seconds * 1000);
+    return Number.isFinite(new Date(now + ms).getTime()) ? ms : null;
+  }
   const at = Date.parse(header);
   return Number.isNaN(at) ? null : Math.max(0, at - now);
 }
 
-function rateLimitedError(waitMs: number | null): Error {
-  const when = waitMs === null ? "later" : `in ${formatWait(waitMs)}`;
-  return new Error(`Rate limited by Claude. Try again ${when}.`);
+function rateLimitedReport(
+  retryAt: number,
+  now: number,
+): Extract<UsageReport, { status: "error" }> {
+  return {
+    status: "error",
+    error: `Rate limited by Claude. Try again in ${formatWait(retryAt - now)}.`,
+    retryAt: new Date(retryAt).toISOString(),
+  };
 }
 
 function formatWait(ms: number): string {

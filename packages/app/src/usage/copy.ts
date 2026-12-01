@@ -30,6 +30,7 @@ export const usageCopy = {
   hostUpgradeRequired: (host: string) => `Update ${host} to see usage`,
   clientUnavailable: "Host connection is not ready",
   retry: "Try again",
+  retryAt: (time: string) => `조회 제한 · ${time} 이후 다시 조회`,
   pin: "Pin",
   unpin: "Unpin",
   displayAs: "Percentages",

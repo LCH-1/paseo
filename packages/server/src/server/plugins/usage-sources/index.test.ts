@@ -281,6 +281,46 @@ test("a failed fetch is logged as well as reported", async () => {
   expect(warnings).toEqual([[{ sourceId: "claude", err }, "Usage fetch failed"]]);
 });
 
+test("cached retry deadlines keep the last success and renew only the affected account", async () => {
+  let now = Date.parse("2026-12-01T06:00:00Z");
+  const calls: string[] = [];
+  const fetch = source({ id: "claude" }).fetch;
+  let limited = false;
+  let retryAt = "";
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register(
+    source({
+      id: "claude",
+      discover: async () => ["first", "second"].map((key) => ({ key, input: { key } })),
+      fetch: async (input) => {
+        const { key } = input as { key: string };
+        calls.push(key);
+        if (limited && key === "first") {
+          return { status: "error", error: "Rate limited", retryAt };
+        }
+        return fetch(input);
+      },
+    }),
+  );
+  const initial = (await registry.listReports())[0]!;
+  expect(initial.report.status).toBe("available");
+  limited = true;
+  retryAt = new Date(now + 60_000).toISOString();
+  const throttled = (
+    await registry.listReports({ reportIds: ["claude:first"], forceRefresh: true })
+  )[0]!;
+  expect(throttled.lastSuccessful?.fetchedAt).toBe(initial.successfulAt);
+  expect(throttled.report).toMatchObject({ retryAt });
+  calls.length = 0;
+  now += 59_999;
+  expect((await registry.listReports())[0]?.report).toEqual(throttled.report);
+  expect(calls).toEqual([]);
+  now++;
+  limited = false;
+  expect((await registry.listReports())[0]?.report.status).toBe("available");
+  expect(calls).toEqual(["first"]);
+});
+
 test("legacy listing distinguishes labeled accounts and preserves unlabeled names", async () => {
   const registry = new UsageSourceRegistry(() => 1000);
   registry.register(

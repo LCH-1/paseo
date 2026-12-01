@@ -1,5 +1,6 @@
 import { formatCompactTimeAgoAsProse } from "@/utils/time";
 import { usageCopy } from "./copy";
+import { formatResetAt } from "./format";
 import { uniqueUsageReports } from "./compatibility";
 import type { UsageDisplayAs } from "./preferences";
 import type { UsageReport, UsageReportEntry, UsageView, UsageWindow } from "./types";
@@ -232,7 +233,10 @@ export function resolveUsageReport(entry: UsageReportEntry) {
 }
 
 function usageProblemText(report: UsageReport): string {
-  if (report.status === "error") return report.error;
+  if (report.status === "error") {
+    const retry = formatResetAt(report.retryAt);
+    return retry ? usageCopy.retryAt(retry) : report.error;
+  }
   if (report.status === "unavailable") return usageCopy.problem(report.problem);
   return "";
 }

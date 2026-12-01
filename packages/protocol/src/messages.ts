@@ -6344,10 +6344,19 @@ const AvailableUsageReportSchema = z.object({
   balances: z.array(ProviderUsageBalanceSchema).optional(),
   details: z.array(ProviderUsageDetailSchema).optional(),
 });
+const UnavailableUsageReportSchema = z.object({
+  status: z.literal("unavailable"),
+  problem: UsageProblemSchema,
+});
+const FailedUsageReportSchema = z.object({
+  status: z.literal("error"),
+  error: z.string(),
+  retryAt: z.iso.datetime().optional(),
+});
 export const UsageReportSchema = z.discriminatedUnion("status", [
   AvailableUsageReportSchema,
-  z.object({ status: z.literal("unavailable"), problem: UsageProblemSchema }),
-  z.object({ status: z.literal("error"), error: z.string() }),
+  UnavailableUsageReportSchema,
+  FailedUsageReportSchema,
 ]);
 export const UsageReportEntrySchema = z.object({
   id: z.string(),
@@ -6367,8 +6376,8 @@ export const UsageReportEntrySchema = z.object({
       z.object({
         harness: z.string(),
         report: z.discriminatedUnion("status", [
-          z.object({ status: z.literal("unavailable"), problem: UsageProblemSchema }),
-          z.object({ status: z.literal("error"), error: z.string() }),
+          UnavailableUsageReportSchema,
+          FailedUsageReportSchema,
         ]),
       }),
     )

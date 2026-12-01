@@ -392,6 +392,26 @@ it("resolves retained usage and successful time without inventing old-daemon his
   });
 });
 
+it("shows an absolute retry time while preserving the last successful observation", () => {
+  const success = entry({});
+  if (success.report.status !== "available") throw new Error("fixture must be available");
+  const failure: UsageReportEntry = {
+    ...success,
+    fetchedAt: "2026-01-01T00:06:00.000Z",
+    report: {
+      status: "error",
+      error: "Rate limited by Claude. Try again in 10m.",
+      retryAt: "2026-01-01T00:16:00.000Z",
+    },
+    lastSuccessful: { fetchedAt: success.fetchedAt, report: success.report },
+  };
+  expect(resolveUsageReport(failure)).toMatchObject({
+    successfulAt: success.fetchedAt,
+    retained: true,
+    messages: [expect.stringMatching(/^조회 제한 · .+ 이후 다시 조회$/)],
+  });
+});
+
 it("orders failed polls by attempt time even when successful data is older", () => {
   const success = entry({});
   if (success.report.status !== "available") throw new Error("fixture must be available");

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { windowFromReportedDuration } from "@getpaseo/plugin/server/usage";
 
 let fetches = 0;
+let retried = false;
 export default function contribute(server: PluginServerContext) {
   server.registerUsageSource({
     id: "fixture",
@@ -29,7 +30,17 @@ export default function contribute(server: PluginServerContext) {
             refreshedBy: "claude",
           },
         };
-      if (account === "throws") throw new Error("fixture failure");
+      if (account === "throws") {
+        if (!retried) {
+          retried = true;
+          throw new Error("fixture failure");
+        }
+        return {
+          status: "error",
+          error: "Rate limited",
+          retryAt: new Date(Date.now() + 60_000).toISOString(),
+        };
+      }
       fetches++;
       return {
         status: "available",
