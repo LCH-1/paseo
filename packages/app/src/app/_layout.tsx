@@ -94,6 +94,7 @@ import { resolveExplorerSidebarPresentation } from "@/workspace-tabs/explorer-si
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { useCompactWebViewportZoomLock } from "@/hooks/use-compact-web-viewport-zoom-lock";
 import { useOpenProject } from "@/hooks/use-open-project";
+import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useOpenAgentListGesture } from "@/mobile-panels/gestures";
@@ -304,6 +305,7 @@ function LegacyFavoriteProfileMigrationBootstrap({
 
 function HostSessionManager() {
   const hosts = useHosts();
+  const projectHostId = getDesktopHost()?.projectWindow?.serverId;
 
   if (hosts.length === 0) {
     return null;
@@ -311,11 +313,33 @@ function HostSessionManager() {
 
   return (
     <>
+      {projectHostId ? (
+        <ProjectWindowPluginHost projectHostId={projectHostId} hosts={hosts} />
+      ) : null}
       {hosts.map((daemon) => (
         <ManagedDaemonSession key={daemon.serverId} daemon={daemon} />
       ))}
     </>
   );
+}
+
+function ProjectWindowPluginHost({
+  projectHostId,
+  hosts,
+}: {
+  projectHostId: string;
+  hosts: HostProfile[];
+}) {
+  const localHostId = useLocalDaemonServerId();
+  const needsLocalHost =
+    localHostId !== null &&
+    localHostId !== projectHostId &&
+    hosts.some((host) => host.serverId === localHostId);
+
+  useEffect(() => {
+    if (needsLocalHost) return getHostRuntimeStore().acquireConnectionDemand(localHostId);
+  }, [localHostId, needsLocalHost]);
+  return null;
 }
 
 export function useEarliestOnlineHostServerId(): string | null {
