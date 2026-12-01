@@ -91,44 +91,57 @@ export function parseActiveWorkspaceSelection(
   return parseWorkspaceSelectionFromRouteParams(input.params);
 }
 
-function pickOpenWorkspaceConversation(
+function pickLatestAgent(agents: Iterable<Agent | undefined>): string | null {
+  let latest: Agent | undefined;
+  for (const agent of agents) {
+    if (agent && (!latest || agent.lastActivityAt > latest.lastActivityAt)) latest = agent;
+  }
+  return latest?.id ?? null;
+}
+
+function keepsWorkspaceFocus(
+  focused: WorkspaceTabTarget | undefined,
+  hasDraftInput: (draftId: string) => boolean,
+): boolean {
+  switch (focused?.kind) {
+    case undefined:
+    case "agent":
+    case "new_tab":
+      return false;
+    case "draft":
+      return hasDraftInput(focused.draftId);
+    default:
+      return true;
+  }
+}
+
+function pickWorkspaceConversation(
   layout: WorkspaceLayout | undefined,
   agents: Agent[],
   hasDraftInput: (draftId: string) => boolean,
 ): string | null {
-  if (!layout) return null;
-
-  const tabs = collectAllTabs(layout.root);
-  const pane = findPaneById(layout.root, layout.focusedPaneId);
-  const focused = pane?.hidden
-    ? undefined
-    : tabs.find((tab) => tab.tabId === pane?.focusedTabId)?.target;
   const activeAgents = new Map(
     agents
       .filter((agent) => !agent.archivedAt && !agent.parentAgentId)
       .map((agent) => [agent.id, agent]),
   );
+  if (!layout) return pickLatestAgent(activeAgents.values());
 
+  const tabs = collectAllTabs(layout.root);
+  const focusedPane = findPaneById(layout.root, layout.focusedPaneId);
+  const focused = focusedPane?.hidden
+    ? undefined
+    : tabs.find((tab) => tab.tabId === focusedPane?.focusedTabId)?.target;
   if (focused?.kind === "agent" && activeAgents.has(focused.agentId)) {
     return focused.agentId;
   }
-  if (focused?.kind === "draft" && hasDraftInput(focused.draftId)) {
-    return null;
-  }
-  if (focused && focused.kind !== "draft" && focused.kind !== "new_tab") {
-    return null;
-  }
+  if (keepsWorkspaceFocus(focused, hasDraftInput)) return null;
 
   const visibleTabIds = new Set(collectAllPanes(layout.root).flatMap((pane) => pane.tabIds));
-  let latest: Agent | undefined;
-  for (const tab of tabs) {
-    if (tab.target.kind !== "agent" || !visibleTabIds.has(tab.tabId)) continue;
-    const agent = activeAgents.get(tab.target.agentId);
-    if (agent && (!latest || agent.lastActivityAt > latest.lastActivityAt)) {
-      latest = agent;
-    }
-  }
-  return latest?.id ?? null;
+  const openAgents = tabs
+    .filter((tab) => visibleTabIds.has(tab.tabId))
+    .map(({ target }) => (target.kind === "agent" ? activeAgents.get(target.agentId) : undefined));
+  return pickLatestAgent(openAgents) ?? pickLatestAgent(activeAgents.values());
 }
 
 export function navigateToWorkspace(
@@ -153,12 +166,8 @@ export function navigateToWorkspace(
       (agent) => normalizeWorkspaceOpaqueId(agent.workspaceId) === resolvedWorkspaceId,
     );
     let agentId = pickAttentionAgent(workspaceAgents);
-    if (
-      !agentId &&
-      input.preferOpenConversation &&
-      deps.isWorkspaceLayoutHydrated()
-    ) {
-      agentId = pickOpenWorkspaceConversation(
+    if (!agentId && input.preferOpenConversation && deps.isWorkspaceLayoutHydrated()) {
+      agentId = pickWorkspaceConversation(
         deps.getWorkspaceLayout(workspaceKey),
         workspaceAgents,
         (draftId) => deps.hasWorkspaceDraftInput(input.serverId, draftId),

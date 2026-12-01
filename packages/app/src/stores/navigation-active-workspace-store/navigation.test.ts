@@ -141,10 +141,7 @@ describe("workspace navigation", () => {
     ]);
   });
 
-  function createWorkspaceWithConversation(
-    focusedTarget: WorkspaceTabTarget,
-    archived = false,
-  ) {
+  function createWorkspaceWithConversation(focusedTarget: WorkspaceTabTarget, archived = false) {
     const workspace = { id: "workspace-a" } as WorkspaceDescriptor;
     const agent = {
       id: "restored-agent",
@@ -202,6 +199,46 @@ describe("workspace navigation", () => {
     ]);
   });
 
+  it("reopens the latest active root conversation after its workspace layout was removed", () => {
+    const { input, overrides } = createWorkspaceWithConversation({ kind: "new_tab" });
+    const [agent] = Array.from(overrides.getSessionAgents());
+    const { deps, openedTabs } = createFakeDeps({
+      ...overrides,
+      getWorkspaceLayout: () => undefined,
+      getSessionAgents: () => [
+        { ...agent, id: "older", lastActivityAt: new Date("2026-11-20T00:00:00Z") },
+        {
+          ...agent,
+          id: "child",
+          parentAgentId: agent.id,
+          lastActivityAt: new Date("2026-11-22T00:00:00Z"),
+        },
+        { ...agent, id: "archived", archivedAt: new Date("2026-11-22T00:00:00Z") },
+        agent,
+      ],
+    });
+    navigateToWorkspace(input, deps);
+    expect(openedTabs).toEqual([
+      {
+        workspaceKey: "server-1:workspace-a",
+        target: { kind: "agent", agentId: agent.id },
+        pin: false,
+      },
+    ]);
+  });
+
+  it("reopens the conversation when the only tab is an empty launcher", () => {
+    const { input, overrides } = createWorkspaceWithConversation({ kind: "new_tab" });
+    const layout = overrides.getWorkspaceLayout();
+    if (layout.root.kind !== "pane") throw new Error("Expected a single pane");
+    const pane = layout.root.pane;
+    pane.tabIds = pane.focusedTabId ? [pane.focusedTabId] : [];
+    const { deps, openedTabs } = createFakeDeps(overrides);
+
+    navigateToWorkspace(input, deps);
+    expect(openedTabs[0]?.target).toEqual({ kind: "agent", agentId: "restored-agent" });
+  });
+
   it("keeps a draft with unsent input focused", () => {
     const { input, overrides } = createWorkspaceWithConversation({
       kind: "draft",
@@ -209,8 +246,7 @@ describe("workspace navigation", () => {
     });
     const { deps, openedTabs } = createFakeDeps({
       ...overrides,
-      hasWorkspaceDraftInput: (serverId, draftId) =>
-        serverId === "server-1" && draftId === "typed",
+      hasWorkspaceDraftInput: (serverId, draftId) => serverId === "server-1" && draftId === "typed",
     });
     navigateToWorkspace(input, deps);
     expect(openedTabs).toEqual([]);
@@ -227,10 +263,7 @@ describe("workspace navigation", () => {
   });
 
   it("keeps an archived conversation closed from an empty tab", () => {
-    const { input, overrides } = createWorkspaceWithConversation(
-      { kind: "new_tab" },
-      true
-    );
+    const { input, overrides } = createWorkspaceWithConversation({ kind: "new_tab" }, true);
     const { deps, openedTabs } = createFakeDeps(overrides);
     navigateToWorkspace(input, deps);
     expect(openedTabs).toEqual([]);

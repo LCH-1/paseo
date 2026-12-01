@@ -1,7 +1,7 @@
 import { useMemo, useState, useCallback, useEffect } from "react";
 import { View, Text } from "react-native";
 import { useIsFocused } from "@react-navigation/native";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { ChevronLeft, Import } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
@@ -17,7 +17,7 @@ import { useAgentHistory } from "@/hooks/use-agent-history";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useImportSession } from "@/hooks/use-import-session";
 import { useHosts } from "@/runtime/host-runtime";
-import { buildOpenProjectRoute } from "@/utils/host-routes";
+import { buildHostWorkspaceRoute, buildOpenProjectRoute } from "@/utils/host-routes";
 import { NewWorkspaceTabsBar, useHistoryTabPresence } from "@/workspace-tabs/new-workspace-tabs";
 import { DesktopTopTabsBar } from "@/workspace-tabs/desktop-top-tabs-bar";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -42,12 +42,24 @@ function resolveEmptyText(input: {
 
 export function SessionsScreen() {
   const isFocused = useIsFocused();
+  const { historyServerId, historyWorkspaceId, historySearch } = useLocalSearchParams<{
+    historyServerId?: string;
+    historyWorkspaceId?: string;
+    historySearch?: string;
+  }>();
 
   if (!isFocused) {
     return <View style={styles.container} />;
   }
 
-  return <SessionsScreenContent />;
+  return (
+    <SessionsScreenContent
+      key={JSON.stringify([historyServerId, historyWorkspaceId, historySearch])}
+      initialServerId={historyServerId}
+      workspaceId={historyWorkspaceId}
+      initialSearch={historySearch}
+    />
+  );
 }
 
 function SessionsTopBar({ title }: { title: string }) {
@@ -62,23 +74,54 @@ function SessionsTopBar({ title }: { title: string }) {
   );
 }
 
-function SessionsScreenContent() {
-  useHistoryTabPresence();
-  const { theme } = useUnistyles();
-  const { t } = useTranslation();
-  const importSession = useImportSession();
+function useHistoryHostFilter({
+  serverId,
+  workspaceId,
+}: {
+  serverId?: string;
+  workspaceId?: string;
+}) {
   const allHosts = useHosts();
   const scope = getProjectWindowScope();
   const hosts = useMemo(
     () => (scope ? allHosts.filter((host) => host.serverId === scope.serverId) : allHosts),
     [allHosts, scope],
   );
-  const [selectedHost, setSelectedHost] = useState(ALL_HOSTS_OPTION_ID);
-  const [searchInput, setSearchInput] = useState("");
+  const [selectedHost, setSelectedHost] = useState(serverId ?? ALL_HOSTS_OPTION_ID);
+  useEffect(() => {
+    if (
+      !workspaceId &&
+      selectedHost !== ALL_HOSTS_OPTION_ID &&
+      !hosts.some((host) => host.serverId === selectedHost)
+    ) {
+      setSelectedHost(ALL_HOSTS_OPTION_ID);
+    }
+  }, [hosts, selectedHost, workspaceId]);
+  return { hosts, selectedHost, setSelectedHost, showHostFilter: !workspaceId && hosts.length > 1 };
+}
+
+function SessionsScreenContent({
+  initialServerId,
+  workspaceId,
+  initialSearch,
+}: {
+  initialServerId?: string;
+  workspaceId?: string;
+  initialSearch?: string;
+}) {
+  useHistoryTabPresence();
+  const { theme } = useUnistyles();
+  const { t } = useTranslation();
+  const importSession = useImportSession();
+  const { hosts, selectedHost, setSelectedHost, showHostFilter } = useHistoryHostFilter({
+    serverId: initialServerId,
+    workspaceId,
+  });
+  const [searchInput, setSearchInput] = useState(initialSearch ?? "");
   const search = useDebouncedValue(searchInput, SEARCH_DEBOUNCE_MS).trim();
   const historyServerId = selectedHost === ALL_HOSTS_OPTION_ID ? null : selectedHost;
   const {
-    agents,
+    agents: historyAgents,
     hasMore,
     isInitialLoad,
     isLoadingMore,
@@ -91,20 +134,20 @@ function SessionsScreenContent() {
     serverId: historyServerId,
     search,
   });
+  const agents = useMemo(
+    () =>
+      workspaceId
+        ? historyAgents.filter(
+            (agent) => agent.serverId === initialServerId && agent.workspaceId === workspaceId,
+          )
+        : historyAgents,
+    [historyAgents, initialServerId, workspaceId],
+  );
   const isSearching = isSearchSupported && search.length > 0;
 
   useEffect(() => {
     if (hasMore && !isLoadingMore && !isError) loadMore();
   }, [hasMore, isLoadingMore, isError, loadMore]);
-
-  useEffect(() => {
-    if (
-      selectedHost !== ALL_HOSTS_OPTION_ID &&
-      !hosts.some((host) => host.serverId === selectedHost)
-    ) {
-      setSelectedHost(ALL_HOSTS_OPTION_ID);
-    }
-  }, [hosts, selectedHost]);
 
   const [isManualRefresh, setIsManualRefresh] = useState(false);
 
@@ -118,13 +161,16 @@ function SessionsScreenContent() {
     isSearching,
     isAllHosts: selectedHost === ALL_HOSTS_OPTION_ID,
   });
-  const showHostFilter = hosts.length > 1;
   const showFilterRow = showHostFilter || isSearchSupported;
   const showLoadError = isError && agents.length === 0;
 
   const handleBack = useCallback(() => {
-    router.navigate(buildOpenProjectRoute());
-  }, []);
+    router.navigate(
+      initialServerId && workspaceId
+        ? buildHostWorkspaceRoute(initialServerId, workspaceId)
+        : buildOpenProjectRoute(),
+    );
+  }, [initialServerId, workspaceId]);
 
   const handleClearSearch = useCallback(() => setSearchInput(""), []);
 
