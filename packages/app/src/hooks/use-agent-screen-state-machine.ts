@@ -93,7 +93,7 @@ export type AgentScreenReadySyncState =
 export type AgentScreenViewState =
   | {
       tag: "boot";
-      reason: "loading" | "resolving";
+      reason: "loading" | "resolving" | "reconnecting";
       source: "none";
     }
   | {
@@ -203,6 +203,9 @@ function resolveAgentScreenSync(args: {
     return { status: "sync_error", isRetrying: input.visibilityCatchUpStatus === "retrying" };
   }
   const isFreshnessCheckPending = input.visibilityCatchUpStatus === "checking";
+  if (isFreshnessCheckPending && input.hasHydratedHistoryBefore) {
+    return { status: "catching_up", ui: "silent" };
+  }
   const isVisibilityCatchUpPending =
     input.visibilityCatchUpStatus === "pending" || isFreshnessCheckPending;
   if (isVisibilityCatchUpPending || input.needsAuthoritativeSync || input.isHistorySyncing) {
@@ -278,7 +281,7 @@ export function deriveAgentScreenViewState({
     return {
       state: {
         tag: "boot",
-        reason: "loading",
+        reason: input.isConnected ? "loading" : "reconnecting",
         source: "none",
       },
       memory: nextMemory,

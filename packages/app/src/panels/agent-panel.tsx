@@ -11,7 +11,6 @@ import React, {
   useEffect,
   useMemo,
   useRef,
-  useState,
   useSyncExternalStore,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -69,8 +68,8 @@ import { useArchiveAgent } from "@/hooks/use-archive-agent";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import {
-  reconcileMissingAgentStateWithPresentAgent,
   resolveTimelineSyncErrorReason,
+  useMissingAgentLookup,
 } from "@/panels/agent-panel-load-state";
 import { TimelineSyncStatus } from "@/timeline/sync-status";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
@@ -292,6 +291,9 @@ function renderChatAgentNonReadyView(args: {
       <View style={styles.container} testID="agent-loading">
         <View style={styles.errorContainer}>
           <ThemedLoadingSpinner size="large" uniProps={foregroundMutedColorMapping} />
+          {viewState.tag === "boot" && viewState.reason === "reconnecting" ? (
+            <Text style={styles.loadingText}>{t("agentPanel.states.reconnecting")}</Text>
+          ) : null}
         </View>
       </View>
     );
@@ -431,23 +433,6 @@ function findActiveCreateHandoff(input: {
   );
 }
 
-function toErrorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-  return String(error);
-}
-
-function isNotFoundErrorMessage(message: string): boolean {
-  return /agent not found|not found/i.test(message);
-}
-
-type AgentLookupState =
-  | { tag: "idle" }
-  | { tag: "loading" }
-  | { tag: "not_found"; message: string }
-  | { tag: "error"; message: string };
-
 function AgentPanelContent({
   serverId,
   workspaceId,
@@ -491,7 +476,10 @@ function AgentPanelContent({
       : runtimeConnectionStatus;
   const lastConnectionError = runtimeLastError;
 
-  if (target.kind === "agent" && (!resolvedServerId || (!runtimeClient && !hasCachedAgent))) {
+  if (
+    target.kind === "agent" &&
+    (!resolvedServerId || ((!runtimeClient || !runtimeIsConnected) && !hasCachedAgent))
+  ) {
     return (
       <AgentSessionUnavailableState
         serverLabel={serverLabel}
@@ -555,67 +543,14 @@ function AgentPanelBody({
   const agentState = useSessionStore(
     useShallow((state) => selectChatAgentState(state, serverId, agentId)),
   );
-  const [lookupState, setLookupState] = useState<AgentLookupState>({ tag: "idle" });
-  const lookupAttemptTokenRef = useRef(0);
-  const retryAgentLookup = useCallback(() => setLookupState({ tag: "idle" }), []);
+  const lookup = useMissingAgentLookup({
+    client: isConnected && hasSession ? client : null,
+    serverId,
+    agentId: agentState.id ? undefined : agentId,
+    onFound: storeFetchedAgentDetail,
+  });
 
-  useEffect(() => {
-    lookupAttemptTokenRef.current += 1;
-    setLookupState({ tag: "idle" });
-  }, [agentId, serverId]);
-
-  useEffect(() => {
-    if (!agentId) {
-      return;
-    }
-    if (agentState.id) {
-      if (lookupState.tag !== "idle") {
-        setLookupState({ tag: "idle" });
-      }
-      return;
-    }
-    if (!client || !isConnected || !hasSession) {
-      return;
-    }
-    if (lookupState.tag === "loading" || lookupState.tag === "not_found") {
-      return;
-    }
-
-    setLookupState({ tag: "loading" });
-    const attemptToken = ++lookupAttemptTokenRef.current;
-
-    client
-      .fetchAgent({ agentId })
-      .then((result) => {
-        if (attemptToken !== lookupAttemptTokenRef.current) {
-          return;
-        }
-        if (!result) {
-          setLookupState({
-            tag: "not_found",
-            message: `Agent not found: ${agentId}`,
-          });
-          return;
-        }
-
-        storeFetchedAgentDetail({ serverId, result });
-        setLookupState({ tag: "idle" });
-        return;
-      })
-      .catch((error) => {
-        if (attemptToken !== lookupAttemptTokenRef.current) {
-          return;
-        }
-        const message = toErrorMessage(error);
-        if (isNotFoundErrorMessage(message)) {
-          setLookupState({ tag: "not_found", message });
-          return;
-        }
-        setLookupState({ tag: "error", message });
-      });
-  }, [agentId, agentState.id, client, hasSession, isConnected, lookupState.tag, serverId]);
-
-  if (lookupState.tag === "not_found") {
+  if (!agentState.id && lookup.state.kind === "not_found") {
     return (
       <View style={styles.container} testID="agent-not-found">
         <View style={styles.errorContainer}>
@@ -625,31 +560,11 @@ function AgentPanelBody({
     );
   }
 
-  if (lookupState.tag === "error") {
-    return <AgentLoadErrorView message={lookupState.message} onRetry={retryAgentLookup} />;
+  if (!agentState.id && lookup.state.kind === "error") {
+    return <AgentLoadErrorView message={lookup.state.message} onRetry={lookup.retry} />;
   }
 
-  const agent: AgentScreenAgent | null =
-    agentState.serverId && agentState.id && agentState.status && agentState.cwd
-      ? {
-          serverId: agentState.serverId,
-          id: agentState.id,
-          provider: agentState.provider,
-          status: agentState.status,
-          cwd: agentState.cwd,
-          workspaceId: agentState.workspaceId,
-          capabilities: agentState.capabilities,
-          currentModeId: agentState.currentModeId,
-          model: agentState.model,
-          thinkingOptionId: agentState.thinkingOptionId,
-          runtimeInfo: agentState.runtimeInfo,
-          options: agentState.options,
-          controls: agentState.controls,
-          lastError: agentState.lastError ?? null,
-          projectPlacement,
-        }
-      : null;
-
+  const agent = buildChatAgentFromState(agentState, projectPlacement);
   if (target.kind === "agent" && !agent) {
     return (
       <View style={styles.container} testID="agent-loading">
@@ -668,9 +583,20 @@ function AgentPanelBody({
       isPaneFocused={isPaneFocused}
       client={client}
       isConnected={isConnected}
+      missingAgentState={lookup.state}
       onOpenWorkspaceFile={onOpenWorkspaceFile}
     />
   );
+}
+
+function historySyncPresentation(viewState: AgentScreenViewState) {
+  const sync = viewState.tag === "ready" ? viewState.sync : null;
+  const showHistorySyncError = sync?.status === "sync_error";
+  return {
+    showHistorySyncOverlay: sync?.status === "catching_up" && sync.ui === "overlay",
+    showHistorySyncError,
+    isRetryingHistorySync: showHistorySyncError && sync.isRetrying,
+  };
 }
 
 function ChatAgentContent({
@@ -680,6 +606,7 @@ function ChatAgentContent({
   isPaneFocused,
   client,
   isConnected,
+  missingAgentState,
   onOpenWorkspaceFile,
 }: {
   serverId: string;
@@ -688,6 +615,7 @@ function ChatAgentContent({
   isPaneFocused: boolean;
   client: ReturnType<typeof useHostRuntimeClient>;
   isConnected: boolean;
+  missingAgentState: AgentScreenMissingState;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
 }) {
   const { t } = useTranslation();
@@ -699,7 +627,6 @@ function ChatAgentContent({
   const streamViewRef = useRef<AgentStreamViewHandle>(null);
   const clearOnAgentBlurRef = useRef<() => void>(() => {});
   const wasPaneFocusedRef = useRef(isPaneFocused);
-  const initAttemptTokenRef = useRef(0);
   const routeBottomAnchorRequestRef = useRef<{
     routeKey: string;
     reason: "initial-entry" | "resume";
@@ -773,11 +700,6 @@ function ChatAgentContent({
   const hasActiveCreateHandoff = useCreateFlowStore((state) =>
     findActiveCreateHandoff({ pendingByDraftId: state.pendingByDraftId, serverId, agentId }),
   );
-  const hasSession = useSessionStore((state) => Boolean(state.sessions[serverId]));
-  const [missingAgentState, setMissingAgentState] = useState<AgentScreenMissingState>({
-    kind: "idle",
-  });
-
   const hasHydratedHistoryBefore =
     hasAppliedAuthoritativeHistory || replicaTimelineStatus === "painted";
 
@@ -898,113 +820,10 @@ function ChatAgentContent({
     streamViewRef.current?.scrollToBottom("message-sent");
   }, [agentId]);
 
-  const retryAgentLoad = useCallback(() => {
-    setMissingAgentState({ kind: "idle" });
-    if (!agentId || !viewedTimelineSync) return;
-    viewedTimelineSync.retryVisibleAgentTimeline(agentId);
-  }, [agentId, viewedTimelineSync]);
-
   const retryTimelineSync = useCallback(() => {
     if (!agentId || !viewedTimelineSync) return;
     viewedTimelineSync.retryVisibleAgentTimeline(agentId);
   }, [agentId, viewedTimelineSync]);
-
-  useEffect(() => {
-    initAttemptTokenRef.current += 1;
-    setMissingAgentState({ kind: "idle" });
-  }, [agentId, serverId]);
-
-  useEffect(() => {
-    if (!agentId) {
-      return;
-    }
-    if (agentState.archivedAt) {
-      return;
-    }
-    if (agentState.id && hasAppliedAuthoritativeHistory) {
-      if (
-        missingAgentState.kind === "resolving" ||
-        missingAgentState.kind === "not_found" ||
-        missingAgentState.kind === "error"
-      ) {
-        setMissingAgentState(reconcileMissingAgentStateWithPresentAgent);
-      }
-      return;
-    }
-    if (
-      !client ||
-      !viewedTimelineSync ||
-      !isPaneVisible ||
-      !isConnected ||
-      !hasSession ||
-      visibilityCatchUpStatus !== "ready"
-    ) {
-      return;
-    }
-    if (
-      missingAgentState.kind === "resolving" ||
-      missingAgentState.kind === "not_found" ||
-      missingAgentState.kind === "error"
-    ) {
-      return;
-    }
-
-    setMissingAgentState({ kind: "resolving" });
-    const attemptToken = ++initAttemptTokenRef.current;
-
-    Promise.resolve()
-      .then(async () => {
-        if (attemptToken !== initAttemptTokenRef.current) {
-          return;
-        }
-        const currentSession = useSessionStore.getState().sessions[serverId];
-        const currentAgent =
-          currentSession?.agents.get(agentId) ?? currentSession?.agentDetails.get(agentId);
-        if (!currentAgent) {
-          const result = await client.fetchAgent({ agentId });
-          if (attemptToken !== initAttemptTokenRef.current) {
-            return;
-          }
-          if (!result) {
-            setMissingAgentState({
-              kind: "not_found",
-              message: `Agent not found: ${agentId}`,
-            });
-            return;
-          }
-          storeFetchedAgentDetail({ serverId, result });
-        }
-        if (attemptToken !== initAttemptTokenRef.current) {
-          return;
-        }
-        setMissingAgentState({ kind: "idle" });
-        return;
-      })
-      .catch((error) => {
-        if (attemptToken !== initAttemptTokenRef.current) {
-          return;
-        }
-        const message = toErrorMessage(error);
-        if (isNotFoundErrorMessage(message)) {
-          setMissingAgentState({ kind: "not_found", message });
-          return;
-        }
-        setMissingAgentState({ kind: "error", message });
-      });
-  }, [
-    agentState.id,
-    agentState.archivedAt,
-    hasAppliedAuthoritativeHistory,
-    agentId,
-    client,
-    hasSession,
-    isConnected,
-    isPaneVisible,
-    missingAgentState.kind,
-    serverId,
-    viewedTimelineSync,
-    visibilityCatchUpStatus,
-  ]);
 
   const draft = useMemo<DraftConversation | null>(
     () =>
@@ -1020,18 +839,9 @@ function ChatAgentContent({
     viewState,
     effectiveAgent,
     t,
-    onRetryLoad: retryAgentLoad,
+    onRetryLoad: retryTimelineSync,
   });
   if (nonReadyView) return nonReadyView;
-  const showHistorySyncOverlay =
-    viewState.tag === "ready" &&
-    viewState.sync.status === "catching_up" &&
-    viewState.sync.ui === "overlay";
-  const showHistorySyncError = viewState.tag === "ready" && viewState.sync.status === "sync_error";
-  const isRetryingHistorySync =
-    viewState.tag === "ready" &&
-    viewState.sync.status === "sync_error" &&
-    viewState.sync.isRetrying;
   const historySyncErrorReason = resolveTimelineSyncErrorReason({
     missingAgentState,
     timelineError,
@@ -1057,9 +867,7 @@ function ChatAgentContent({
       handleComposerHeightChange={handleComposerHeightChange}
       handleMessageSent={handleMessageSent}
       timelineSync={isPaneVisible && viewState.tag === "ready" ? viewState.sync : null}
-      showHistorySyncOverlay={showHistorySyncOverlay}
-      showHistorySyncError={showHistorySyncError}
-      isRetryingHistorySync={isRetryingHistorySync}
+      {...historySyncPresentation(viewState)}
       historySyncErrorReason={historySyncErrorReason}
       cwd={agentState.cwd ?? effectiveAgent?.cwd ?? "."}
       retryTimelineSync={retryTimelineSync}

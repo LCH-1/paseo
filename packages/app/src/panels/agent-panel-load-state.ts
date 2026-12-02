@@ -1,12 +1,60 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { toErrorMessage } from "@/utils/error-messages";
 import type { AgentScreenMissingState } from "@/hooks/use-agent-screen-state-machine";
 
-export function reconcileMissingAgentStateWithPresentAgent(
-  state: AgentScreenMissingState,
-): AgentScreenMissingState {
-  if (state.kind === "resolving" || state.kind === "not_found") {
-    return { kind: "idle" };
-  }
-  return state;
+type AgentDetail = NonNullable<Awaited<ReturnType<DaemonClient["fetchAgent"]>>>;
+
+export function useMissingAgentLookup(input: {
+  client: Pick<DaemonClient, "fetchAgent"> | null;
+  serverId: string;
+  agentId: string | undefined;
+  onFound: (input: { serverId: string; result: AgentDetail }) => void;
+}) {
+  const { client, serverId, agentId, onFound } = input;
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((value) => value + 1), []);
+  const request = useMemo(
+    () => (client && agentId ? { client, serverId, agentId, attempt } : null),
+    [client, serverId, agentId, attempt],
+  );
+  const [outcome, setOutcome] = useState<{
+    request: NonNullable<typeof request>;
+    state: AgentScreenMissingState;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!request) {
+      setOutcome(null);
+      return;
+    }
+    let current = true;
+    request.client
+      .fetchAgent({ agentId: request.agentId })
+      .then((result) => {
+        if (!current) return;
+        if (!result) {
+          setOutcome({
+            request,
+            state: { kind: "not_found", message: `Agent not found: ${request.agentId}` },
+          });
+          return;
+        }
+        onFound({ serverId: request.serverId, result });
+        return setOutcome({ request, state: { kind: "idle" } });
+      })
+      .catch((error: unknown) => {
+        if (current)
+          setOutcome({ request, state: { kind: "error", message: toErrorMessage(error) } });
+      });
+    return () => {
+      current = false;
+    };
+  }, [request, onFound]);
+
+  let state: AgentScreenMissingState = { kind: "idle" };
+  if (request) state = outcome?.request === request ? outcome.state : { kind: "resolving" };
+  return { state, retry };
 }
 
 export function clearHistorySyncErrorAfterSuccessfulSync(

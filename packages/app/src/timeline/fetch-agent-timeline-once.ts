@@ -10,6 +10,7 @@ export function fetchAgentTimelineOnce(
   client: TimelineClient,
   agentId: string,
   request: TimelineRequest,
+  source?: { clientGeneration: number; connectionEpoch: number },
 ): Promise<TimelinePage> {
   let inFlight = inFlightByClient.get(client);
   if (!inFlight) {
@@ -17,7 +18,7 @@ export function fetchAgentTimelineOnce(
     inFlightByClient.set(client, inFlight);
   }
 
-  const key = `${agentId}:${JSON.stringify(request)}`;
+  const key = JSON.stringify([source?.clientGeneration, source?.connectionEpoch, agentId, request]);
   const existing = inFlight.get(key);
   if (existing) return existing;
 

@@ -340,6 +340,72 @@ describe("directory sequence fences", () => {
     }
   });
 
+  it.each(["not_found", "success"])(
+    "isolates late timeline %s across reconnects on the same client",
+    async (outcome) => {
+      const serverId = "timeline-replaced-connection";
+      const { client, directory } = createDirectory(serverId);
+      const daemon = client as unknown as DaemonClient;
+      useSessionStore.getState().initializeSession(serverId, daemon, 1);
+      const first =
+        Promise.withResolvers<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>>();
+      const second = Promise.withResolvers<never>();
+      const fetchTimeline = vi
+        .spyOn(daemon, "fetchAgentTimeline")
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise);
+      try {
+        directory.acceptAgent(createAgent(serverId, "agent"));
+        const oldPage = directory.fetchTimeline("agent", {});
+        directory.connectionChanged({
+          client: daemon,
+          status: "online",
+          source: { clientGeneration: 1, connectionEpoch: 2 },
+        });
+        const currentPage = directory.fetchTimeline("agent", {});
+        const oldResult = oldPage.catch((error: unknown) => error);
+        const currentResult = currentPage.catch((error: unknown) => error);
+        if (outcome === "not_found") {
+          first.reject(
+            Object.assign(new Error("agent deleted on retired connection"), {
+              code: "agent_not_found",
+            }),
+          );
+        } else {
+          first.resolve({
+            requestId: "retired-request",
+            agentId: "agent",
+            agent: { ...createAgentSnapshot("agent"), title: "retired title" },
+            direction: "tail",
+            projection: "canonical",
+            epoch: "retired",
+            reset: false,
+            staleCursor: false,
+            gap: false,
+            window: { minSeq: 0, maxSeq: 0, nextSeq: 1 },
+            entries: [],
+            startCursor: null,
+            endCursor: null,
+            hasOlder: false,
+            hasNewer: false,
+            error: null,
+          });
+        }
+        expect(await oldResult).toBeInstanceOf(DirectoryRefreshSupersededError);
+        second.reject(new Error("temporary current connection failure"));
+        expect(await currentResult).toEqual(new Error("temporary current connection failure"));
+        expect(fetchTimeline).toHaveBeenCalledTimes(2);
+        expect(useSessionStore.getState().sessions[serverId].agents.has("agent")).toBe(true);
+        expect(useSessionStore.getState().sessions[serverId].agents.get("agent")?.title).not.toBe(
+          "retired title",
+        );
+        await expect(directory.prepareAgentRoute("agent")).resolves.toBeUndefined();
+      } finally {
+        directory.dispose();
+      }
+    },
+  );
+
   it("stops remote fetches only for an explicit agent_not_found response", async () => {
     const serverId = "timeline-delete-code";
     const { client, directory } = createDirectory(serverId);
