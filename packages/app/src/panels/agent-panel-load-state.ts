@@ -1,5 +1,6 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { toErrorMessage } from "@/utils/error-messages";
 import type { AgentScreenMissingState } from "@/hooks/use-agent-screen-state-machine";
 
@@ -12,48 +13,68 @@ export function useMissingAgentLookup(input: {
   onFound: (input: { serverId: string; result: AgentDetail }) => void;
 }) {
   const { client, serverId, agentId, onFound } = input;
+  const runtime = client && agentId ? getHostRuntimeStore() : null;
+  const subscribe = useCallback(
+    (listener: () => void) => runtime?.subscribe(serverId, listener) ?? (() => {}),
+    [runtime, serverId],
+  );
+  const readEpoch = useCallback(() => {
+    const snapshot = runtime?.getSnapshot(serverId);
+    return snapshot?.connectionStatus === "online" && snapshot.client === client
+      ? snapshot.connectionEpoch
+      : null;
+  }, [runtime, serverId, client]);
+  const epoch = useSyncExternalStore(subscribe, readEpoch, readEpoch);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
   const request = useMemo(
-    () => (client && agentId ? { client, serverId, agentId, attempt } : null),
-    [client, serverId, agentId, attempt],
+    () =>
+      client && agentId && epoch !== null
+        ? { client, serverId, agentId, attempt, epoch, key: Symbol() }
+        : null,
+    [client, serverId, agentId, attempt, epoch],
   );
   const [outcome, setOutcome] = useState<{
-    request: NonNullable<typeof request>;
+    key: symbol;
     state: AgentScreenMissingState;
   } | null>(null);
 
   useEffect(() => {
-    if (!request) {
-      setOutcome(null);
-      return;
-    }
+    if (!request) return;
     let current = true;
+    // A reconnect can precede React's effect cleanup, including on a retained pane.
+    const isCurrent = () => current && readEpoch() === request.epoch;
     request.client
       .fetchAgent({ agentId: request.agentId })
       .then((result) => {
-        if (!current) return;
+        if (!isCurrent()) return;
         if (!result) {
           setOutcome({
-            request,
-            state: { kind: "not_found", message: `Agent not found: ${request.agentId}` },
+            key: request.key,
+            state: {
+              kind: "not_found",
+              message: `Agent not found: ${request.agentId}`,
+            },
           });
           return;
         }
         onFound({ serverId: request.serverId, result });
-        return setOutcome({ request, state: { kind: "idle" } });
+        return setOutcome({ key: request.key, state: { kind: "idle" } });
       })
       .catch((error: unknown) => {
-        if (current)
-          setOutcome({ request, state: { kind: "error", message: toErrorMessage(error) } });
+        if (isCurrent())
+          setOutcome({
+            key: request.key,
+            state: { kind: "error", message: toErrorMessage(error) },
+          });
       });
     return () => {
       current = false;
     };
-  }, [request, onFound]);
+  }, [request, onFound, readEpoch]);
 
   let state: AgentScreenMissingState = { kind: "idle" };
-  if (request) state = outcome?.request === request ? outcome.state : { kind: "resolving" };
+  if (request) state = outcome?.key === request.key ? outcome.state : { kind: "resolving" };
   return { state, retry };
 }
 
