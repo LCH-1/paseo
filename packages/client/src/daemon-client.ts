@@ -1365,13 +1365,13 @@ export class DaemonClient {
     }
 
     this.shouldReconnect = true;
-    this.connectPromise = new Promise((resolve, reject) => {
+    const pending = new Promise<void>((resolve, reject) => {
       this.connectResolve = resolve;
       this.connectReject = reject;
-      this.attemptConnect();
     });
-
-    return this.connectPromise;
+    this.connectPromise = pending;
+    void this.attemptConnect();
+    return pending;
   }
 
   private async attemptConnect(): Promise<void> {
@@ -1568,9 +1568,7 @@ export class DaemonClient {
       return;
     }
     this.shouldReconnect = false;
-    this.connectPromise = null;
-    this.connectResolve = null;
-    this.connectReject = null;
+    this.rejectConnect(new DaemonConnectionError("Daemon client closed"));
     if (this.reconnectTimeout) {
       clearTimeout(this.reconnectTimeout);
       this.reconnectTimeout = null;
@@ -1613,7 +1611,8 @@ export class DaemonClient {
       this.attemptConnect();
       return;
     }
-    void this.connect();
+    // Connection failures are published to status listeners. This background attempt has no waiter.
+    void this.connect().catch(() => undefined);
   }
 
   private verifyConnection(): void {

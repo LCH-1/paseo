@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { connectToDaemon, resolveAgentId } from "../../utils/client.js";
+import { connectToDaemon, findCommandAgent } from "../../utils/client.js";
 import type {
   CommandOptions,
   SingleResult,
@@ -51,21 +51,8 @@ export async function runReloadCommand(
   const client = await connectToDaemon({ target: options.daemonTarget });
 
   try {
-    const agentsPayload = await client.fetchAgents({ filter: { includeArchived: true } });
-    const agents = agentsPayload.entries.map((entry) => entry.agent);
-    const agentId = resolveAgentId(agentIdArg, agents);
-    if (!agentId) {
-      const error: CommandError = {
-        code: "AGENT_NOT_FOUND",
-        message: `Agent not found: ${agentIdArg}`,
-        details: 'Use "paseo ls" to list available agents',
-      };
-      throw error;
-    }
-
-    const result = await client.refreshAgent(agentId);
-
-    await client.close();
+    const agent = await findCommandAgent(client, agentIdArg);
+    const result = await client.refreshAgent(agent.id);
 
     return {
       type: "single",
@@ -77,8 +64,6 @@ export async function runReloadCommand(
       schema: reloadSchema,
     };
   } catch (err) {
-    await client.close().catch(() => {});
-
     if (err && typeof err === "object" && "code" in err) {
       throw err;
     }
@@ -89,5 +74,7 @@ export async function runReloadCommand(
       message: `Failed to reload agent: ${message}`,
     };
     throw error;
+  } finally {
+    await client.close().catch(() => undefined);
   }
 }

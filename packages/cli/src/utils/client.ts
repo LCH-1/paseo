@@ -23,6 +23,8 @@ import { WebSocket } from "ws";
 import { getOrCreateCliClientId } from "./client-id.js";
 import { resolveCliVersion } from "../version.js";
 import { createSshTunnel } from "../ssh/ssh-tunnel.js";
+import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import type { CommandError } from "../output/index.js";
 
 export interface ConnectOptions {
   target: DaemonTarget;
@@ -402,7 +404,8 @@ export function resolveAgentId(idOrName: string, agents: AgentLike[]): string | 
     return null;
   }
 
-  const query = idOrName.toLowerCase();
+  const query = idOrName.trim().toLowerCase();
+  if (!query) return null;
 
   // Try exact ID match first
   const exactMatch = agents.find((a) => a.id === idOrName);
@@ -412,27 +415,69 @@ export function resolveAgentId(idOrName: string, agents: AgentLike[]): string | 
 
   // Try ID prefix match
   const prefixMatches = agents.filter((a) => a.id.toLowerCase().startsWith(query));
-  if (prefixMatches.length === 1 && prefixMatches[0]) {
-    return prefixMatches[0].id;
-  }
+  if (prefixMatches.length > 0) return uniqueAgentId(idOrName, prefixMatches);
 
   // Try title/name match (case-insensitive)
   const titleMatches = agents.filter((a) => a.title?.toLowerCase() === query);
-  if (titleMatches.length === 1 && titleMatches[0]) {
-    return titleMatches[0].id;
-  }
+  if (titleMatches.length > 0) return uniqueAgentId(idOrName, titleMatches);
 
   // Try partial title match
   const partialTitleMatches = agents.filter((a) => a.title?.toLowerCase().includes(query));
-  if (partialTitleMatches.length === 1 && partialTitleMatches[0]) {
-    return partialTitleMatches[0].id;
-  }
+  return uniqueAgentId(idOrName, partialTitleMatches);
+}
 
-  // If we have multiple prefix matches and no unique title match, return first prefix match
-  const firstPrefixMatch = prefixMatches[0];
-  if (firstPrefixMatch) {
-    return firstPrefixMatch.id;
+function uniqueAgentId(query: string, matches: AgentLike[]): string | null {
+  if (matches.length > 1) {
+    throw {
+      code: "AMBIGUOUS_AGENT_ID",
+      message: `Multiple agents match "${query}". Use a full ID.`,
+      details: matches
+        .slice(0, 5)
+        .map((agent) => agent.id)
+        .join(", "),
+    } satisfies CommandError;
   }
+  return matches[0]?.id ?? null;
+}
 
-  return null;
+export async function listCommandAgents(client: Pick<DaemonClient, "fetchAgents">) {
+  const agents = new Map<string, AgentSnapshotPayload>();
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await client.fetchAgents({
+      filter: { includeArchived: true },
+      sort: [{ key: "created_at", direction: "desc" }],
+      page: { limit: 200, ...(cursor ? { cursor } : {}) },
+    });
+    for (const { agent } of page.entries) agents.set(agent.id, agent);
+    cursor = page.pageInfo.nextCursor ?? undefined;
+    if (cursor) {
+      if (seenCursors.has(cursor)) throw new Error("Agent listing repeated a page cursor");
+      seenCursors.add(cursor);
+    }
+  } while (cursor);
+  return [...agents.values()];
+}
+
+export async function findCommandAgent(
+  client: Pick<DaemonClient, "fetchAgents" | "fetchAgent">,
+  input: string,
+): Promise<AgentSnapshotPayload> {
+  const query = input.trim();
+  if (!query)
+    throw { code: "MISSING_AGENT_ID", message: "Agent ID is required" } satisfies CommandError;
+  if (/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(query)) {
+    const exact = await client.fetchAgent({ agentId: query });
+    if (exact?.agent.id === query && !exact.agent.internal) return exact.agent;
+  }
+  const agents = await listCommandAgents(client);
+  const id = resolveAgentId(query, agents);
+  const agent = agents.find((entry) => entry.id === id);
+  if (agent) return agent;
+  throw {
+    code: "AGENT_NOT_FOUND",
+    message: `Agent not found: ${input}`,
+    details: 'Use "paseo ls" to list available agents',
+  } satisfies CommandError;
 }

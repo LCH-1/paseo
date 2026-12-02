@@ -4,6 +4,23 @@ import { describe, expect, test } from "vitest";
 import { TerminalStreamRouter, type TerminalStreamEvent } from "./terminal-stream-router.js";
 
 describe("terminal-stream-router", () => {
+  test("releasing an old registration preserves the new occupant of its slot", () => {
+    const router = new TerminalStreamRouter();
+    const events: TerminalStreamEvent[] = [];
+    const detach = router.attach("old", "A", 0, (event) => events.push(event));
+    router.clearSlots();
+    router.attach("new", "B", 0, (event) => events.push(event));
+    detach();
+    detach();
+    router.handleFrame({
+      opcode: TerminalStreamOpcode.Output,
+      slot: 0,
+      payload: Uint8Array.of(65),
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ terminalId: "B", subscriptionId: "new" });
+  });
+
   test("routes restore frames as restore events", () => {
     const router = new TerminalStreamRouter();
     const events: TerminalStreamEvent[] = [];

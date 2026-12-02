@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline/promises";
 import { isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
 import type { Command } from "commander";
-import { connectToDaemon, resolveAgentId } from "../../utils/client.js";
+import { connectToDaemon, findCommandAgent } from "../../utils/client.js";
 import type {
   CommandOptions,
   SingleResult,
@@ -41,6 +41,14 @@ export interface AgentArchiveOptions extends CommandOptions {
 }
 
 export type AgentArchiveCommandResult = SingleResult<AgentArchiveResult>;
+
+function hasStructuredOutput(options: AgentArchiveOptions): boolean {
+  return (
+    options.json === true ||
+    Boolean(options.outputSchema) ||
+    ["json", "yaml"].includes(options.format?.trim().toLowerCase() ?? "")
+  );
+}
 
 export async function runArchiveCommand(
   agentIdArg: string,
@@ -87,40 +95,8 @@ export async function runArchiveCommandWithDeps(
   const client = await deps.connectToDaemon({ target: options.daemonTarget });
 
   try {
-    const agents = [];
-    let cursor: string | undefined;
-    do {
-      const page = await client.fetchAgents({
-        filter: { includeArchived: true },
-        page: { limit: 200, ...(cursor ? { cursor } : {}) },
-      });
-      agents.push(...page.entries.map((entry) => entry.agent));
-      cursor = page.pageInfo.nextCursor ?? undefined;
-    } while (cursor);
-    const prefix = query.toLowerCase();
-    if (!agents.some((agent) => agent.id === query)) {
-      const matches = agents.filter((agent) => agent.id.toLowerCase().startsWith(prefix));
-      if (matches.length > 1) {
-        throw {
-          code: "AMBIGUOUS_AGENT_ID",
-          message: "Multiple agents match this ID prefix",
-          details: "Use the full ID of the agent to archive",
-        } satisfies CommandError;
-      }
-    }
-    const agentId = resolveAgentId(query, agents);
-    if (!agentId) {
-      const error: CommandError = {
-        code: "AGENT_NOT_FOUND",
-        message: `Agent not found: ${agentIdArg}`,
-        details: 'Use "paseo ls" to list available agents',
-      };
-      throw error;
-    }
-    const agent = agents.find((entry) => entry.id === agentId);
-    if (!agent) {
-      throw new Error(`Resolved agent missing from fetched agents: ${agentId}`);
-    }
+    const agent = await findCommandAgent(client, query);
+    const agentId = agent.id;
 
     // Check if agent is already archived
     if (agent.archivedAt) {
@@ -152,11 +128,7 @@ export async function runArchiveCommandWithDeps(
           } satisfies CommandError;
         }
       } else {
-        const structured =
-          options.json === true ||
-          Boolean(options.outputSchema) ||
-          ["json", "yaml"].includes(options.format?.trim().toLowerCase() ?? "");
-        if (structured || !deps.isInteractive()) {
+        if (hasStructuredOutput(options) || !deps.isInteractive()) {
           throw {
             code: "ARCHIVE_CONFIRMATION_REQUIRED",
             message: "Archiving an independent agent requires confirmation",
