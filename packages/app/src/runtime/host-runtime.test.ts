@@ -350,6 +350,16 @@ class FakeDaemonClient {
     );
   }
 
+  observeWorkspaces() {
+    const snapshot: Awaited<ReturnType<DaemonClient["fetchWorkspaces"]>> = {
+      requestId: "workspaces",
+      entries: [],
+      emptyProjects: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+    };
+    return subscriptionFixture(Promise.resolve(snapshot), () => () => {});
+  }
+
   observeEvents() {
     return subscriptionFixture(Promise.resolve({}), () => () => {});
   }
@@ -4833,6 +4843,27 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     );
 
     store.syncHosts([]);
+  });
+
+  it("skips probing the phone's loopback when the private relay web app starts", async () => {
+    vi.stubEnv("EXPO_PUBLIC_SAME_ORIGIN_RELAY", "1");
+    try {
+      const connectToDaemon = vi.fn();
+      const store = new HostRuntimeStore({
+        deps: {
+          connectToDaemon,
+          readInitialConnectionHint: () => null,
+          createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+          getClientId: async () => "cid_test_runtime",
+        },
+        storage: createMemoryHostRuntimeStorage(),
+      });
+      await store.boot();
+      expect(store.isHostRegistryLoaded()).toBe(true);
+      expect(connectToDaemon).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("does not infer window.location.host when no explicit hint is present", async () => {

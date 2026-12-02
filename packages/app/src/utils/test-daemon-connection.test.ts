@@ -239,6 +239,46 @@ describe("test-daemon-connection connectToDaemon", () => {
     expect(probe.createdConfigs()[1]?.url).toMatch(/^ws:\/\/relay\.paseo\.sh:443\/ws\?/);
   });
 
+  it("routes hosted relay pairing through the private web origin while preserving E2EE", async () => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    const { buildRelayWebSocketUrl } = await import("./daemon-endpoints");
+    vi.stubEnv("EXPO_PUBLIC_SAME_ORIGIN_RELAY", "1");
+    vi.stubGlobal("location", new URL("https://phone.example.ts.net:8444/h/test"));
+    try {
+      const { client } = await connectToDaemon(
+        {
+          id: "relay-test",
+          type: "relay",
+          relayEndpoint: "relay.paseo.sh:443",
+          daemonPublicKeyB64: "pubkey",
+        },
+        { serverId: "srv_probe_test" },
+        probe.deps,
+      );
+      await client.close();
+      const config = probe.createdConfigs()[0]!;
+      const endpoint = { endpoint: "relay.paseo.sh:443", useTls: true, serverId: "srv_probe_test" };
+      const runtimeUrl = buildRelayWebSocketUrl(endpoint);
+      expect(config.url).toBe(runtimeUrl);
+      expect(new URL(runtimeUrl).origin).toBe("wss://phone.example.ts.net:8444");
+      expect(config.e2ee).toEqual({ enabled: true, daemonPublicKeyB64: "pubkey" });
+      expect(
+        new URL(buildRelayWebSocketUrl({ ...endpoint, endpoint: "custom.example:443" })).origin,
+      ).toBe("wss://custom.example");
+      vi.stubGlobal("location", new URL("http://phone.example.ts.net:8444/"));
+      expect(() => buildRelayWebSocketUrl(endpoint)).toThrow("HTTPS page");
+      vi.stubEnv("EXPO_PUBLIC_SAME_ORIGIN_RELAY", undefined);
+      const normalUrl = new URL(buildRelayWebSocketUrl(endpoint));
+      expect(normalUrl.origin).toBe("wss://relay.paseo.sh");
+      expect(normalUrl.pathname + normalUrl.search).toBe(
+        new URL(runtimeUrl).pathname + new URL(runtimeUrl).search,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("surfaces auth rejection as an incorrect password", async () => {
     const { connectToDaemon } = await import("./test-daemon-connection");
     probe.failNextConnection(

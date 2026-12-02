@@ -1613,7 +1613,7 @@ export class HostRuntimeStore {
 
     if (override) {
       this.bootstrapConfiguredOverride(override);
-    } else {
+    } else if (process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY !== "1") {
       await this.bootstrapDefaultLocalhost();
     }
   }
