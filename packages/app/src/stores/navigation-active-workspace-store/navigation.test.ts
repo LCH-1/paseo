@@ -7,6 +7,7 @@ import {
   navigateToLastWorkspace,
   navigateToWorkspace,
   parseActiveWorkspaceSelection,
+  revealPreferredWorkspaceConversation,
   type NavigateToLastWorkspaceDeps,
   type NavigateToWorkspaceDeps,
 } from "./navigation";
@@ -26,6 +27,7 @@ function createFakeDeps(overrides: Partial<NavigateToWorkspaceDeps> = {}) {
     getSessionWorkspaces: () => null,
     getSessionAgents: () => [] as Agent[],
     isWorkspaceLayoutHydrated: () => true,
+    isConversationDataHydrated: () => true,
     getWorkspaceLayout: () => undefined,
     hasWorkspaceDraftInput: () => false,
     openTab: ({ workspaceKey, target, pin = false }) => {
@@ -237,6 +239,35 @@ describe("workspace navigation", () => {
 
     navigateToWorkspace(input, deps);
     expect(openedTabs[0]?.target).toEqual({ kind: "agent", agentId: "restored-agent" });
+  });
+
+  it("carries sidebar navigation through layout and conversation hydration", () => {
+    const { input, overrides } = createWorkspaceWithConversation({ kind: "new_tab" });
+    let layoutHydrated = false;
+    let directoryHydrated = false;
+    const { deps, navigations, openedTabs } = createFakeDeps({
+      ...overrides,
+      isWorkspaceLayoutHydrated: () => layoutHydrated,
+      isConversationDataHydrated: () => directoryHydrated,
+      getSessionAgents: () => (directoryHydrated ? overrides.getSessionAgents() : []),
+    });
+    navigateToWorkspace(input, deps);
+    expect(navigations).toEqual(["/h/server-1/workspace/workspace-a?open=conversation"]);
+    expect(openedTabs).toEqual([]);
+
+    layoutHydrated = true;
+    expect(revealPreferredWorkspaceConversation(input, deps)).toBe(false);
+    expect(openedTabs).toEqual([]);
+
+    directoryHydrated = true;
+    expect(revealPreferredWorkspaceConversation(input, deps)).toBe(true);
+    expect(openedTabs).toEqual([
+      {
+        workspaceKey: "server-1:workspace-a",
+        target: { kind: "agent", agentId: "restored-agent" },
+        pin: false,
+      },
+    ]);
   });
 
   it("keeps a draft with unsent input focused", () => {

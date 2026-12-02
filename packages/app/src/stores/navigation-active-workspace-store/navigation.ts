@@ -5,6 +5,7 @@ import {
   buildHostWorkspaceRoute,
   decodeWorkspaceIdFromPathSegment,
   parseHostWorkspaceRouteFromPathname,
+  PREFERRED_WORKSPACE_CONVERSATION,
 } from "@/utils/host-routes";
 import {
   normalizeWorkspaceOpaqueId,
@@ -42,6 +43,7 @@ export interface NavigateToWorkspaceDeps extends PrepareWorkspaceTabDeps {
   getSessionWorkspaces: (serverId: string) => Map<string, WorkspaceDescriptor> | null | undefined;
   getSessionAgents: (serverId: string) => Iterable<Agent>;
   isWorkspaceLayoutHydrated: () => boolean;
+  isConversationDataHydrated: (serverId: string) => boolean;
   getWorkspaceLayout: (workspaceKey: string) => WorkspaceLayout | undefined;
   hasWorkspaceDraftInput: (serverId: string, draftId: string) => boolean;
   rememberLastWorkspace: (selection: ActiveWorkspaceSelection) => void;
@@ -144,52 +146,79 @@ function pickWorkspaceConversation(
   return pickLatestAgent(openAgents) ?? pickLatestAgent(activeAgents.values());
 }
 
+function openWorkspaceAgent(
+  selection: ActiveWorkspaceSelection,
+  deps: NavigateToWorkspaceDeps,
+  preferConversation: boolean,
+): void {
+  const { serverId, workspaceId } = selection;
+  const workspaceKey = `${serverId}:${workspaceId}`;
+  const agents = Array.from(deps.getSessionAgents(serverId)).filter(
+    (agent) => normalizeWorkspaceOpaqueId(agent.workspaceId) === workspaceId,
+  );
+  let agentId = pickAttentionAgent(agents);
+  if (!agentId && preferConversation) {
+    agentId = pickWorkspaceConversation(deps.getWorkspaceLayout(workspaceKey), agents, (draftId) =>
+      deps.hasWorkspaceDraftInput(serverId, draftId),
+    );
+  }
+  if (agentId) {
+    deps.openTab({ workspaceKey, target: { kind: "agent", agentId }, intent: "reveal" });
+  }
+}
+
+export function revealPreferredWorkspaceConversation(
+  selection: ActiveWorkspaceSelection,
+  deps: NavigateToWorkspaceDeps,
+): boolean {
+  const { serverId } = selection;
+  if (!deps.isWorkspaceLayoutHydrated() || !deps.isConversationDataHydrated(serverId)) {
+    return false;
+  }
+  const workspaceId = resolveWorkspaceMapKeyByIdentity({
+    workspaces: deps.getSessionWorkspaces(serverId),
+    workspaceId: selection.workspaceId,
+  });
+  if (!workspaceId) return false;
+  openWorkspaceAgent({ serverId, workspaceId }, deps, true);
+  return true;
+}
+
+function resolveWorkspaceNavigationIntent(
+  input: NavigateToWorkspaceInput,
+  deps: NavigateToWorkspaceDeps,
+): string | null {
+  if (!input.target && input.preferOpenConversation) {
+    return revealPreferredWorkspaceConversation(input, deps)
+      ? null
+      : PREFERRED_WORKSPACE_CONVERSATION;
+  }
+  const resolvedWorkspaceId = resolveWorkspaceMapKeyByIdentity({
+    workspaces: deps.getSessionWorkspaces(input.serverId),
+    workspaceId: input.workspaceId,
+  });
+  if (input.target) {
+    if (
+      input.target.kind === "agent" &&
+      (!resolvedWorkspaceId || !deps.isWorkspaceLayoutHydrated())
+    ) {
+      return `agent:${input.target.agentId}`;
+    }
+    prepareWorkspaceTab({ ...input, target: input.target }, deps);
+  } else if (resolvedWorkspaceId) {
+    openWorkspaceAgent({ serverId: input.serverId, workspaceId: resolvedWorkspaceId }, deps, false);
+  }
+  return null;
+}
+
 export function navigateToWorkspace(
   input: NavigateToWorkspaceInput,
   deps: NavigateToWorkspaceDeps,
 ): string {
-  const workspaces = deps.getSessionWorkspaces(input.serverId);
-  const resolvedWorkspaceId = resolveWorkspaceMapKeyByIdentity({
-    workspaces,
-    workspaceId: input.workspaceId,
-  });
-  const shouldDeferAgentOpen = Boolean(
-    input.target?.kind === "agent" && (!resolvedWorkspaceId || !deps.isWorkspaceLayoutHydrated()),
-  );
-  if (input.target) {
-    if (!shouldDeferAgentOpen) {
-      prepareWorkspaceTab({ ...input, target: input.target }, deps);
-    }
-  } else if (resolvedWorkspaceId) {
-    const workspaceKey = `${input.serverId}:${resolvedWorkspaceId}`;
-    const workspaceAgents = Array.from(deps.getSessionAgents(input.serverId)).filter(
-      (agent) => normalizeWorkspaceOpaqueId(agent.workspaceId) === resolvedWorkspaceId,
-    );
-    let agentId = pickAttentionAgent(workspaceAgents);
-    if (!agentId && input.preferOpenConversation && deps.isWorkspaceLayoutHydrated()) {
-      agentId = pickWorkspaceConversation(
-        deps.getWorkspaceLayout(workspaceKey),
-        workspaceAgents,
-        (draftId) => deps.hasWorkspaceDraftInput(input.serverId, draftId),
-      );
-    }
-    if (agentId) {
-      deps.openTab({
-        workspaceKey,
-        target: { kind: "agent", agentId },
-        intent: "reveal",
-      });
-    }
-  }
-
-  const route =
-    input.target?.kind === "agent" && shouldDeferAgentOpen
-      ? buildHostWorkspaceOpenRoute(
-          input.serverId,
-          input.workspaceId,
-          `agent:${input.target.agentId}`,
-        )
-      : buildHostWorkspaceRoute(input.serverId, input.workspaceId);
+  const intent = resolveWorkspaceNavigationIntent(input, deps);
+  const route = intent
+    ? buildHostWorkspaceOpenRoute(input.serverId, input.workspaceId, intent)
+    : buildHostWorkspaceRoute(input.serverId, input.workspaceId);
   deps.rememberLastWorkspace({ serverId: input.serverId, workspaceId: input.workspaceId });
   deps.navigateToRoute(route);
   return route;

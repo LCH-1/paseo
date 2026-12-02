@@ -1,13 +1,24 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useNavigation } from "@react-navigation/native";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { StyleSheet, View } from "react-native";
 import { useGlobalSearchParams, useLocalSearchParams, useRootNavigationState } from "expo-router";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
 import { RetainedPanel } from "@/components/retained-panel";
 import {
   type ActiveWorkspaceSelection,
+  revealPreferredWorkspaceConversation,
   useActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
+import { useDraftStore } from "@/stores/draft-store";
+import { useSessionStore } from "@/stores/session-store";
 import { useHasHydratedWorkspaces, useWorkspaceExists } from "@/stores/session-store-hooks";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { WorkspaceScreen } from "@/screens/workspace/workspace-screen";
@@ -48,7 +59,9 @@ function getParamValue(value: string | string[] | undefined): string {
   return "";
 }
 
-function getOpenIntentTarget(openIntent: WorkspaceOpenIntent): WorkspaceTabTarget {
+function getOpenIntentTarget(
+  openIntent: Exclude<WorkspaceOpenIntent, { kind: "conversation" }>,
+): WorkspaceTabTarget {
   if (openIntent.kind === "agent") {
     return { kind: "agent", agentId: openIntent.agentId };
   }
@@ -95,6 +108,7 @@ export default function HostWorkspaceIndexRoute() {
 
 function HostWorkspaceRouteContent() {
   const navigation = useNavigation();
+  const isFocused = useIsFocused();
   const rootNavigationState = useRootNavigationState();
   const hasHydratedWorkspaceLayoutStore = useWorkspaceLayoutStoreHydrated();
   const consumedIntentRef = useRef<string | null>(null);
@@ -116,8 +130,19 @@ function HostWorkspaceRouteContent() {
   const workspaceExists = useWorkspaceExists(serverId, workspaceId);
   const openIntent = useMemo(() => parseWorkspaceOpenIntent(openValue), [openValue]);
   const isAgentOpenIntent = openIntent?.kind === "agent";
+  const hasHydratedAgents = useSessionStore(
+    (state) => state.sessions[serverId]?.hasHydratedAgents === true,
+  );
+  const hasHydratedDrafts = useSyncExternalStore(
+    useDraftStore.persist.onFinishHydration,
+    useDraftStore.persist.hasHydrated,
+    useDraftStore.persist.hasHydrated,
+  );
+  const conversationPending =
+    openIntent?.kind === "conversation" && (!isFocused || !hasHydratedAgents || !hasHydratedDrafts);
   const isOpenIntentWaitingForWorkspace = Boolean(
-    isAgentOpenIntent && (!hasHydratedWorkspaces || !workspaceExists),
+    (isAgentOpenIntent || openIntent?.kind === "conversation") &&
+    (!hasHydratedWorkspaces || !workspaceExists),
   );
   useEffect(() => {
     if (!serverId || !workspaceId) {
@@ -128,6 +153,7 @@ function HostWorkspaceRouteContent() {
 
   useEffect(() => {
     if (!openValue) {
+      consumedIntentRef.current = null;
       return;
     }
     if (!rootNavigationState?.key) {
@@ -136,7 +162,7 @@ function HostWorkspaceRouteContent() {
     if (!hasHydratedWorkspaceLayoutStore) {
       return;
     }
-    if (isOpenIntentWaitingForWorkspace) {
+    if (isOpenIntentWaitingForWorkspace || conversationPending) {
       return;
     }
 
@@ -150,9 +176,9 @@ function HostWorkspaceRouteContent() {
       setIntentConsumed(true);
       return;
     }
-    consumedIntentRef.current = consumptionKey;
-
-    if (openIntent) {
+    if (openIntent?.kind === "conversation") {
+      if (!revealPreferredWorkspaceConversation({ serverId, workspaceId })) return;
+    } else if (openIntent) {
       prepareWorkspaceTab({
         serverId,
         workspaceId,
@@ -160,6 +186,7 @@ function HostWorkspaceRouteContent() {
         pin: openIntent.kind === "agent",
       });
     }
+    consumedIntentRef.current = consumptionKey;
 
     // Expo Router's replace ignores query-param-only changes (findDivergentState
     // skips search params). Strip ?open from the browser URL directly so the
@@ -172,6 +199,7 @@ function HostWorkspaceRouteContent() {
 
     setIntentConsumed(true);
   }, [
+    conversationPending,
     hasHydratedWorkspaceLayoutStore,
     isOpenIntentWaitingForWorkspace,
     navigation,
@@ -184,6 +212,7 @@ function HostWorkspaceRouteContent() {
 
   if (
     openValue &&
+    !conversationPending &&
     !isOpenIntentWaitingForWorkspace &&
     (!intentConsumed || !hasHydratedWorkspaceLayoutStore)
   ) {

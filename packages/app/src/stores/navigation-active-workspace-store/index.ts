@@ -12,6 +12,7 @@ import {
   navigateToLastWorkspace as navigateToLastWorkspacePure,
   navigateToWorkspace as navigateToWorkspacePure,
   parseActiveWorkspaceSelection,
+  revealPreferredWorkspaceConversation as revealPreferredWorkspaceConversationPure,
   type NavigateToWorkspaceDeps,
   type NavigateToWorkspaceInput,
 } from "./navigation";
@@ -44,6 +45,9 @@ function navigateDeps(): NavigateToWorkspaceDeps {
     getSessionAgents: (serverId) =>
       useSessionStore.getState().sessions[serverId]?.agents.values() ?? [],
     isWorkspaceLayoutHydrated: () => useWorkspaceLayoutStore.persist.hasHydrated(),
+    isConversationDataHydrated: (serverId) =>
+      useSessionStore.getState().sessions[serverId]?.hasHydratedAgents === true &&
+      useDraftStore.persist.hasHydrated(),
     getWorkspaceLayout: (workspaceKey) =>
       useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey],
     hasWorkspaceDraftInput: (serverId, draftId) => {
@@ -91,6 +95,10 @@ export function navigateToLastWorkspace(): boolean {
     ...navigateDeps(),
     getLastWorkspaceSelection: () => lastWorkspaceSelectionStore.getSelection(),
   });
+}
+
+export function revealPreferredWorkspaceConversation(selection: ActiveWorkspaceSelection): boolean {
+  return revealPreferredWorkspaceConversationPure(selection, navigateDeps());
 }
 
 export function useActiveWorkspaceSelection(): ActiveWorkspaceSelection | null {
