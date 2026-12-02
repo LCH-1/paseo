@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { DiagramColorScheme, MermaidRenderRequest } from "./render-model";
 import { parseMermaidRuntimeMessage, type MermaidRuntimeRenderMessage } from "./runtime/messages";
 import { MermaidRuntimeRequestDriver } from "./runtime/request-driver";
+import { loadMermaidRuntimeHtml } from "./runtime/load-html";
 
 export interface MermaidRenderedMessage {
   revision: number;
@@ -23,9 +24,23 @@ export function MermaidIframeRuntime({
   onRendered,
   onRenderFailed,
 }: MermaidIframeRuntimeProps) {
-  // Keep the large runtime document unevaluated until a diagram actually mounts.
-  const { mermaidRuntimeHtml } =
-    require("./runtime/html.gen") as typeof import("./runtime/html.gen");
+  const [runtimeHtml, setRuntimeHtml] = useState<string | null>(null);
+  const revision = request?.revision;
+  useEffect(() => {
+    if (runtimeHtml !== null || revision === undefined) return;
+    let active = true;
+    void (async () => {
+      try {
+        const html = await loadMermaidRuntimeHtml();
+        if (active) setRuntimeHtml(html);
+      } catch {
+        if (active) onRenderFailed(revision);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [revision, runtimeHtml, onRenderFailed]);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const driverRef = useRef<MermaidRuntimeRequestDriver | null>(null);
   driverRef.current ??= new MermaidRuntimeRequestDriver();
@@ -44,12 +59,12 @@ export function MermaidIframeRuntime({
   }, []);
 
   useEffect(() => {
-    sendRequest(driverRef.current?.update(request) ?? null);
-  }, [request, sendRequest]);
+    if (runtimeHtml !== null) sendRequest(driverRef.current?.update(request) ?? null);
+  }, [request, runtimeHtml, sendRequest]);
 
   useEffect(() => {
     function receiveMessage(event: MessageEvent): void {
-      if (event.source !== iframeRef.current?.contentWindow) return;
+      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
       const message = parseMermaidRuntimeMessage(event.data);
       if (!message) return;
       if (message.type === "bridgeReady") {
@@ -68,6 +83,8 @@ export function MermaidIframeRuntime({
     return () => window.removeEventListener("message", receiveMessage);
   }, [onRenderFailed, onRendered, sendRequest]);
 
+  if (runtimeHtml === null) return null;
+
   // `inert` (not just tabIndex) because the Modal focus trap focuses descendants
   // programmatically; a focused iframe swallows every keystroke, including Escape.
   return (
@@ -77,7 +94,7 @@ export function MermaidIframeRuntime({
       aria-hidden
       inert
       sandbox="allow-scripts"
-      srcDoc={mermaidRuntimeHtml}
+      srcDoc={runtimeHtml}
       tabIndex={-1}
       style={iframeStyle}
     />
