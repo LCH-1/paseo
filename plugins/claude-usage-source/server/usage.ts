@@ -462,6 +462,10 @@ function windowsService(env: NodeJS.ProcessEnv): string {
   return `${CLAUDE_KEYCHAIN_SERVICE}${directory ? `-${hashAccountKey(directory.normalize("NFC")).slice(0, 8)}` : ""}`;
 }
 
+function loginProvider(store: UsageInput["route"]["store"]): "claude" | "pi" | "omp" {
+  return store === "keychain" || store === "windows-credman" ? "claude" : store;
+}
+
 export async function discover(
   scope: UsageScope,
   lookup: ClaudeCredentialLookup = {},
@@ -482,19 +486,14 @@ export async function discover(
   // Each login is identified on its own, so one slow vendor answer does not hold up the others.
   const accounts = await Promise.all(
     routes.inputs.map(async (input): Promise<UsageAccount[]> => {
-      const harness = {
-        pi: "Pi",
-        omp: "OMP",
-        claude: "Claude",
-        keychain: "Claude",
-        "windows-credman": "Claude",
-      }[input.route.store];
+      const provider = loginProvider(input.route.store);
+      const harness = { pi: "Pi", omp: "OMP", claude: "Claude" }[provider];
       // The fallback keeps a login that needs attention listed under its route. A login no
       // provider signs in through gets none: it is an account only once the vendor says whose it is.
       const fallback: UsageAccount[] =
         routeKey(input) === routes.unclaimed
           ? []
-          : [{ key: hashAccountKey(routeKey(input)), harness, input }];
+          : [{ key: hashAccountKey(routeKey(input)), provider, harness, input }];
       let credentials;
       try {
         credentials = await resolveClaudeCredentials(input, lookup);
@@ -516,8 +515,9 @@ export async function discover(
           {
             key: profile.key,
             ...(profile.label ? { label: profile.label } : {}),
+            provider,
             harness,
-            input,
+            input: { ...input, accountKey: profile.key },
           },
         ];
       } catch {
@@ -794,12 +794,7 @@ async function usageFor(
 
   if (!credentials) return missingLogin(input);
   missingLogins.delete(JSON.stringify(input.route));
-  const refreshedBy =
-    input.route.store === "claude" ||
-    input.route.store === "keychain" ||
-    input.route.store === "windows-credman"
-      ? "claude"
-      : input.route.store;
+  const refreshedBy = loginProvider(input.route.store);
   if (
     credentials.expires !== undefined &&
     credentials.expires <= (credentialLookup.now ?? Date.now)()
@@ -927,7 +922,7 @@ async function verifyLoginAccount(
 ): Promise<number | undefined> {
   pruneProfileCache(now());
   const profile = accountKey
-    ? await readProfile(token, fetchApi, now)
+    ? await readProfile(token, fetchApi, now, IDENTITY_TTL_MS)
     : await profileCache.get(hashAccountKey(token))?.result;
   if (profile && "status" in profile) return profile.status;
   if (accountKey && profile?.key !== accountKey)

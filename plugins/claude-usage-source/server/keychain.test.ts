@@ -201,8 +201,12 @@ describe("Claude credential routes", () => {
       expect(await discover({ kind: "global" }, lookup, fetchApi)).toEqual([
         {
           key: "fixture-account.fixture-org",
+          provider: "claude",
           harness: "Claude",
-          input: { route: { store: "keychain", service: SERVICE, account: "fixture" } },
+          input: {
+            route: { store: "keychain", service: SERVICE, account: "fixture" },
+            accountKey: "fixture-account.fixture-org",
+          },
         },
       ]);
       held = { claudeAiOauth: { accessToken: "fixture-daemon-keychain", expiresAt: 0 } };
@@ -228,8 +232,12 @@ describe("Claude credential routes", () => {
       expect(await discover({ kind: "global" }, lookup, fetchApi)).toEqual([
         {
           key: "fixture-account.fixture-org",
+          provider: "claude",
           harness: "Claude",
-          input: { route: { store: "claude", path: file } },
+          input: {
+            route: { store: "claude", path: file },
+            accountKey: "fixture-account.fixture-org",
+          },
         },
       ]);
       writeFileSync(
