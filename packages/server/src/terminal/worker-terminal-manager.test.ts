@@ -87,6 +87,9 @@ function createTerminalState(): TerminalState {
   };
 }
 
+type CreatedEvent = Extract<TerminalWorkerToParentMessage, { type: "terminalCreated" }>;
+type FakeCreatedEvent = Omit<CreatedEvent, "activityToken"> & { activityToken?: string };
+
 class FakeTerminalWorker extends EventEmitter {
   connected = true;
   killed = false;
@@ -110,7 +113,28 @@ class FakeTerminalWorker extends EventEmitter {
     return true;
   }
 
-  emitWorkerMessage(message: TerminalWorkerToParentMessage): void {
+  async createMirror(manager: TerminalManager, event: FakeCreatedEvent): Promise<void> {
+    const { id, cwd, workspaceId } = event.terminal;
+    if (!workspaceId) throw new Error("Mirror fixture requires a workspaceId");
+    const created = manager.createTerminal({ id, cwd, workspaceId });
+    const request = this.sentMessages.at(-1);
+    if (request?.type !== "createTerminal") throw new Error("Expected fixture create request");
+    this.emitWorkerMessage(event);
+    this.emitWorkerMessage({ type: "response", requestId: request.requestId, ok: true });
+    await created;
+  }
+
+  emitWorkerMessage(
+    message: Exclude<TerminalWorkerToParentMessage, CreatedEvent> | FakeCreatedEvent,
+  ): void {
+    if (message.type === "terminalCreated" && message.activityToken === undefined) {
+      const id = message.terminal.id;
+      const matching = this.sentMessages.findLast(
+        (item) => item.type === "createTerminal" && item.options.id === id,
+      );
+      if (matching?.type !== "createTerminal") throw new Error("Missing fixture create request");
+      message = { ...message, activityToken: matching.options.activityToken };
+    }
     this.emit("message", message);
   }
 }
@@ -385,7 +409,7 @@ it("does not surface fire-and-forget send timeouts as unhandled rejections", asy
     forkWorker: () => worker,
   });
 
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-1",
@@ -539,7 +563,7 @@ it("lists terminals locally without waiting on the worker", async () => {
     forkWorker: () => worker,
   });
 
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-root",
@@ -550,7 +574,7 @@ it("lists terminals locally without waiting on the worker", async () => {
     },
     state: createTerminalState(),
   });
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-subdir",
@@ -580,7 +604,7 @@ it("includes only stamped terminals in workspace-scoped local reads", async () =
     forkWorker: () => worker,
   });
 
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-legacy",
@@ -591,7 +615,7 @@ it("includes only stamped terminals in workspace-scoped local reads", async () =
     },
     state: createTerminalState(),
   });
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-owned",
@@ -602,7 +626,7 @@ it("includes only stamped terminals in workspace-scoped local reads", async () =
     },
     state: createTerminalState(),
   });
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-sibling",
@@ -642,7 +666,7 @@ it("surfaces worker activity changes via getActivity, onActivityChange, and term
     forkWorker: () => worker,
   });
 
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-a",
@@ -704,7 +728,7 @@ it("sets terminal activity through a worker request", async () => {
     requestTimeoutMs: 50,
     forkWorker: () => worker,
   });
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-a",
@@ -737,7 +761,7 @@ it("clears terminal attention through a worker request", async () => {
     requestTimeoutMs: 50,
     forkWorker: () => worker,
   });
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-a",
@@ -830,7 +854,7 @@ it("produces one terminals-changed snapshot per title change", async () => {
     forkWorker: () => worker,
   });
 
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-a",
@@ -867,7 +891,7 @@ it("produces one terminals-changed snapshot and one contribution event per activ
     forkWorker: () => worker,
   });
 
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-a",
@@ -918,7 +942,7 @@ it("removes a killed worker terminal from terminalExit without duplicate snapsho
   });
   const workingActivity = { state: "working" as const, changedAt: 1000 };
 
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-a",
@@ -977,7 +1001,7 @@ it("finishes every mirrored terminal and drops its workspace activity when the w
   const removedContributions: string[] = [];
   const snapshots: string[][] = [];
   for (const id of ["a", "b"]) {
-    worker.emitWorkerMessage({
+    await worker.createMirror(manager, {
       type: "terminalCreated",
       terminal: {
         id,
@@ -1023,7 +1047,7 @@ it("starts a replacement only for a new terminal and isolates it from old sessio
   const state = createTerminalState();
   const original = workers[0]!;
   manager.registerCwdEnv({ cwd, env: { PROJECT: "before" } });
-  original.emitWorkerMessage({ type: "terminalCreated", terminal, state });
+  await original.createMirror(manager, { type: "terminalCreated", terminal, state });
   const oldSession = manager.getTerminal(terminal.id)!;
   original.connected = false;
   original.emit("exit", null, "SIGKILL");
@@ -1058,6 +1082,58 @@ it("starts a replacement only for a new terminal and isolates it from old sessio
   replacement.emit("exit", 0, null);
   await expect(manager.createTerminal({ cwd, workspaceId: "ws" })).rejects.toThrow("stopped");
   expect(workers).toHaveLength(2);
+});
+
+it("cancels a timed-out creation and ignores its late event while the same ID is being retried", async () => {
+  const worker = new FakeTerminalWorker();
+  manager = createWorkerTerminalManager({ forkWorker: () => worker, requestTimeoutMs: 20 });
+  const terminal = { id: "retry", name: "retry", cwd: tmpdir(), workspaceId: "ws", activity: null };
+  await expect(manager.createTerminal(terminal)).rejects.toThrow("timed out");
+  worker.emit("message", { type: "terminalCreated", terminal, state: createTerminalState() });
+  expect(manager.getTerminal(terminal.id)).toBeUndefined();
+  const [first, cancel] = worker.sentMessages;
+  if (first?.type !== "createTerminal" || cancel?.type !== "cancelTerminalCreation")
+    throw Error("missing create or cancel");
+  expect(cancel.activityToken).toBe(first.options.activityToken);
+  const retry = manager.createTerminal(terminal);
+  const second = worker.sentMessages.at(-1);
+  if (second?.type !== "createTerminal") throw Error("missing retry");
+  expect(second.options.activityToken).not.toBe(cancel.activityToken);
+  worker.emitWorkerMessage({
+    type: "terminalCreated",
+    terminal,
+    activityToken: first.options.activityToken,
+    state: createTerminalState(),
+  });
+  worker.emitWorkerMessage({ type: "response", requestId: cancel.requestId, ok: true });
+  worker.emitWorkerMessage({ type: "response", requestId: first.requestId, ok: true });
+  expect(manager.getTerminal(terminal.id)).toBeUndefined();
+  worker.emitWorkerMessage({
+    type: "terminalCreated",
+    terminal,
+    activityToken: second.options.activityToken,
+    state: createTerminalState(),
+  });
+  worker.emitWorkerMessage({ type: "response", requestId: second.requestId, ok: true });
+  expect(await retry).toBe(manager.getTerminal(terminal.id));
+  expect(manager.validateTerminalActivityToken(terminal.id, second.options.activityToken)).toBe(
+    "valid",
+  );
+});
+
+it("returns the already published terminal when only its acknowledgement is late", async () => {
+  const worker = new FakeTerminalWorker();
+  manager = createWorkerTerminalManager({ forkWorker: () => worker, requestTimeoutMs: 20 });
+  const terminal = { id: "ack", name: "ack", cwd: tmpdir(), workspaceId: "ws", activity: null };
+  const created = manager.createTerminal(terminal);
+  const request = worker.sentMessages[0];
+  if (request?.type !== "createTerminal") throw Error("missing create");
+  worker.emitWorkerMessage({ type: "terminalCreated", terminal, state: createTerminalState() });
+  expect(await created).toBe(manager.getTerminal(terminal.id));
+  expect(manager.validateTerminalActivityToken(terminal.id, request.options.activityToken)).toBe(
+    "valid",
+  );
+  expect(worker.sentMessages).toHaveLength(1);
 });
 
 it("does not resurrect a terminal that exited before its create response was handled", async () => {

@@ -7,7 +7,7 @@ import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createPersistedWorkspaceRecord } from "./workspace-registry.js";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { DaemonClient, type WebSocketLike } from "@getpaseo/client/internal/daemon-client";
@@ -497,7 +497,7 @@ test.each([
       selective: true,
       timelineReplacementInvalidation: true,
     });
-    const legacy = await connect({ clientId: "refresh-legacy", selective: false });
+    const legacy = loaded ? null : await connect({ clientId: "refresh-legacy", selective: false });
     const agent = await requesting.client.createAgent({
       provider: "mock",
       cwd: "/tmp",
@@ -514,14 +514,15 @@ test.each([
       await daemon.daemon.agentManager.deleteAgentState(agent.id);
     }
 
-    for (const connected of [requesting, passive, legacy]) connected.clear();
+    for (const connected of [requesting, passive, legacy]) connected?.clear();
+    const fetchTimeline = vi.spyOn(daemon.daemon.agentManager, "fetchTimeline");
     await expect(requesting.client.refreshAgent(agent.id)).resolves.toMatchObject({
       timelineSize: REFRESHED_HISTORY_ROWS,
     });
     await Promise.all([
       requesting.barrier("refresh-requesting"),
       passive.barrier("refresh-passive"),
-      legacy.barrier("refresh-legacy"),
+      legacy?.barrier("refresh-legacy"),
     ]);
 
     const replayedRows = (connected: ConnectedClient) =>
@@ -534,7 +535,11 @@ test.each([
       ).length,
     }).toEqual({ requestingRows: 0, passiveRows: 0, passiveReplacements: 1 });
     // A client without invalidation support still receives the rows it cannot refetch.
-    expect(replayedRows(legacy)).toBe(REFRESHED_HISTORY_ROWS);
+    if (legacy) expect(replayedRows(legacy)).toBe(REFRESHED_HISTORY_ROWS);
+    expect(
+      fetchTimeline.mock.calls.filter(([id, options]) => id === agent.id && options?.limit === 0),
+    ).toHaveLength(legacy ? 1 : 0);
+    fetchTimeline.mockRestore();
 
     const timeline = await passive.client.fetchAgentTimeline(agent.id, {
       direction: "tail",

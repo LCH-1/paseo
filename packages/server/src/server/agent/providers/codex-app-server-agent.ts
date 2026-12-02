@@ -107,6 +107,7 @@ import {
   CodexHistorySlicer,
   CodexRolloutUnavailableError,
   codexRolloutUnchanged,
+  createCodexRolloutDirectoryReader,
   readCodexThreadFromRollouts,
   type CodexRolloutProjectionCache,
   type CodexRolloutStamp,
@@ -4593,6 +4594,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     const startedAt = performance.now();
     const slicer = new CodexHistorySlicer(() => !this.closed);
     const projections: CodexRolloutProjectionCache = new Map();
+    const readDirectory = createCodexRolloutDirectoryReader();
     const reads: CodexHistoryReadCounts = { live: 0, rollout: 0, appServer: 0, rolloutBytes: 0 };
     const rolloutStamps = new Map<string, CodexRolloutStamp>();
     const fallback: { client: CodexAppServerClient | null } = { client: null };
@@ -4617,6 +4619,7 @@ export class CodexAppServerAgentSession implements AgentSession {
           threadId: threadIdToRead,
           slicer,
           projections,
+          readDirectory,
         });
         reads.rollout += 1;
         reads.rolloutBytes += read.rolloutBytes;

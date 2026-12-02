@@ -42,7 +42,13 @@ export type TerminalWorkerRequest =
   | {
       type: "createTerminal";
       requestId: string;
-      options: WorkerCreateTerminalOptions;
+      options: WorkerCreateTerminalOptions & { activityToken: string };
+    }
+  | {
+      type: "cancelTerminalCreation";
+      requestId: string;
+      terminalId: string;
+      activityToken: string;
     }
   | {
       type: "registerCwdEnv";
@@ -114,6 +120,7 @@ export type TerminalWorkerResponse =
 export type TerminalWorkerEvent =
   | {
       type: "terminalCreated";
+      activityToken: string;
       terminal: WorkerTerminalInfo;
       state: TerminalState;
     }

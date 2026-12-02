@@ -550,6 +550,8 @@ export function createWorkerTerminalManager(
   function handleWorkerEvent(message: TerminalWorkerToParentMessage): void {
     switch (message.type) {
       case "terminalCreated": {
+        const expectedToken = terminalActivityTokenById.get(message.terminal.id);
+        if (!expectedToken || message.activityToken !== expectedToken) return;
         const session = registerRecord({
           info: asRequiredWorkerTerminalInfo(message.terminal),
           state: message.state,
@@ -733,6 +735,7 @@ export function createWorkerTerminalManager(
         throw new Error(`Terminal ID already in use: ${terminalId}`);
       }
       const activityToken = createActivityToken();
+      const owner = worker;
       const terminalActivityUrl = managerOptions.getTerminalActivityUrl?.() ?? null;
       terminalActivityTokenById.set(terminalId, activityToken);
       const creation = { session: null as TerminalSession | null };
@@ -752,8 +755,17 @@ export function createWorkerTerminalManager(
         }
         return creation.session;
       } catch (error) {
+        // terminalCreated already confirmed this PTY, even if the acknowledgement timed out.
+        if (creation.session && owner === worker && !workerExited && owner.connected)
+          return creation.session;
         if (terminalActivityTokenById.get(terminalId) === activityToken) {
           terminalActivityTokenById.delete(terminalId);
+          // The request may have reached the worker. Cancel only this attempt,
+          // including when it is still queued or has just published its PTY.
+          sendBestEffortRequest(
+            { type: "cancelTerminalCreation", terminalId, activityToken },
+            owner,
+          );
         }
         throw error;
       } finally {

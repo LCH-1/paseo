@@ -1,4 +1,4 @@
-import {
+import fs, {
   appendFileSync,
   chmodSync,
   mkdirSync,
@@ -7,6 +7,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import pino from "pino";
@@ -21,8 +22,8 @@ import { FakeClaudeSdk } from "./test-rewind-claude-sdk.js";
 
 /**
  * A resumed Claude agent reads its transcript when something first needs it, never while the
- * session opens. When the transcript is missing or unreadable the agent opens with an empty
- * timeline, and the daemon log at its default level has to say which, and where it looked.
+ * session opens. A missing transcript leaves its timeline empty. An unreadable transcript
+ * fails an explicit history read, with the cause and path in the daemon log.
  */
 
 const SESSION_ID = "history-load-session";
@@ -146,7 +147,7 @@ describe("ClaudeAgentSession persisted history load", () => {
     // A directory at the transcript path exists but cannot be read as a file.
     mkdirSync(transcriptPath(), { recursive: true });
 
-    await resumeAndReplay();
+    await expect(resumeAndReplay()).rejects.toMatchObject({ code: "EISDIR" });
 
     expect(records).toContainEqual(
       expect.objectContaining({
@@ -159,6 +160,60 @@ describe("ClaudeAgentSession persisted history load", () => {
     );
   });
 
+  test("retries a failed transcript read without reopening the session", async () => {
+    mkdirSync(transcriptPath(), { recursive: true });
+    const session = await resume();
+    try {
+      // The turn starts one shared read. History and rewind must get the error even
+      // when the first caller is allowed to continue without the transcript.
+      await Promise.all([
+        expect(internals(session).ensurePersistedHistoryLoaded("turn")).resolves.toBeUndefined(),
+        expect(drainHistory(session)).rejects.toMatchObject({ code: "EISDIR" }),
+        expect(internals(session).ensurePersistedHistoryLoaded("rewind")).rejects.toMatchObject({
+          code: "EISDIR",
+        }),
+      ]);
+      expect(
+        historyLogs().filter((record) => record.level === pino.levels.values.warn),
+      ).toHaveLength(1);
+      rmSync(transcriptPath(), { recursive: true });
+      writeTranscript([
+        { type: "user", uuid: "first-user", message: { role: "user", content: "existing parent" } },
+      ]);
+      expect(userMessageTexts(await drainHistory(session))).toEqual(["existing parent"]);
+      expect(await drainHistory(session)).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("keeps the parent timeline when a listed subagent transcript disappears before open", async () => {
+    writeTranscript([
+      { type: "user", uuid: "first-user", message: { role: "user", content: "existing parent" } },
+    ]);
+    const side = path.join(
+      path.dirname(transcriptPath()),
+      SESSION_ID,
+      "subagents",
+      "agent-child.jsonl",
+    );
+    mkdirSync(path.dirname(side), { recursive: true });
+    writeFileSync(side, "{}\n");
+    const original = fs.createReadStream;
+    const stream = vi.spyOn(fs, "createReadStream").mockImplementation((file, options) => {
+      if (file === side) rmSync(side);
+      return original(file, options);
+    });
+    syncBuiltinESMExports();
+    try {
+      expect(userMessageTexts(await resumeAndReplay())).toEqual(["existing parent"]);
+      expect(stream.mock.calls.some(([file]) => file === side)).toBe(true);
+    } finally {
+      stream.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
   // chmod does not remove read access on Windows, or for root.
   test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "logs a warning with the error when Claude's project folders cannot be listed",
@@ -168,7 +223,7 @@ describe("ClaudeAgentSession persisted history load", () => {
       chmodSync(path.join(configDir, "projects"), 0o000);
 
       try {
-        await resumeAndReplay();
+        await expect(resumeAndReplay()).rejects.toMatchObject({ code: "EACCES" });
       } finally {
         chmodSync(path.join(configDir, "projects"), 0o755);
       }
@@ -195,7 +250,7 @@ describe("ClaudeAgentSession persisted history load", () => {
       // Closing the first session sooner would abandon such a read before it could log.
       const reader = await resume();
       try {
-        await drainHistory(reader);
+        await expect(drainHistory(reader)).rejects.toMatchObject({ code: "EISDIR" });
         await new Promise((resolve) => setTimeout(resolve, 50));
       } finally {
         await reader.close();

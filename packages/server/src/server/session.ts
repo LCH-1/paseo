@@ -1999,7 +1999,11 @@ export class Session {
     this.unsubscribeAgentEvents = this.agentManager.subscribe(
       (event) => {
         if (event.type === "timeline_replacement") {
-          this.deliverTimelineReplacement(event.agentId, this.rewindInitiators.get(event.agentId));
+          this.deliverTimelineReplacement(
+            event.agentId,
+            event.epoch,
+            this.rewindInitiators.get(event.agentId),
+          );
           return;
         }
 
@@ -4935,14 +4939,16 @@ export class Session {
     }
   }
 
-  private deliverTimelineReplacement(agentId: string, initiatingSource?: object): void {
+  private deliverTimelineReplacement(
+    agentId: string,
+    epoch: string,
+    initiatingSource?: object,
+  ): void {
     const agent = this.agentManager.getAgent(agentId);
     if (!agent) return;
-    const timeline = this.agentManager.fetchTimeline(agentId, { limit: 0 });
-    const epoch = timeline.epoch;
-
     if (this.clientSources.size === 0 || !this.onMessageToSource) {
       if (!this.supports(CLIENT_CAPS.timelineReplacementInvalidation)) {
+        const timeline = this.agentManager.fetchTimeline(agentId, { limit: 0 });
         this.emitReconstructedTimelineRows(agentId, agent.provider, timeline.rows, epoch);
       }
       return;
@@ -4964,11 +4970,13 @@ export class Session {
       }
     }
     // COMPAT(timelineReplacementInvalidation): added in v0.5.0, remove reconstructed replay after 2027-02-21.
+    let timeline: AgentTimelineFetchResult | undefined;
     for (const [source, { capabilities }] of this.clientSources) {
       if (
         !this.delivery.isModern(source) &&
         !capabilities.has(CLIENT_CAPS.timelineReplacementInvalidation)
       ) {
+        timeline ??= this.agentManager.fetchTimeline(agentId, { limit: 0 });
         this.emitReconstructedTimelineRows(agentId, agent.provider, timeline.rows, epoch, source);
       }
     }

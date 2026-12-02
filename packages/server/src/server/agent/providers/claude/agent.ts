@@ -70,7 +70,7 @@ import {
 import {
   ClaudeHistoryLoadAbandonedError,
   ClaudeHistorySlicer,
-  readClaudeJsonlFile,
+  readClaudeJsonlFileIfPresent,
   readClaudeSidechainHistory,
   type ClaudeSidechainHistory,
 } from "./history-reader.js";
@@ -378,7 +378,7 @@ interface ClaudeRewindTurnAnchor {
 /** A transcript the session has not read yet. The read starts the first time something needs it. */
 interface PendingClaudeHistoryLoad {
   sessionId: string;
-  promise: Promise<void> | null;
+  promise: Promise<boolean> | null;
 }
 
 /** What asked for the transcript; logged with the load so its cost can be attributed. */
@@ -5810,8 +5810,25 @@ class ClaudeAgentSession implements AgentSession {
   ): Promise<void> {
     // A rebind while a read is in flight queues the new session's transcript; read that one too.
     for (let load = this.historyLoad; load; load = this.historyLoad) {
-      load.promise ??= this.loadPersistedHistory(load, reason, options);
-      await load.promise;
+      const operation = (load.promise ??= this.loadPersistedHistory(load, reason, options));
+      let complete: boolean;
+      try {
+        complete = await operation;
+      } catch (error) {
+        if (this.historyLoad !== load) continue;
+        if (load.promise === operation) load.promise = null;
+        // A live turn can still consume frames. Explicit history and rewind callers
+        // must see the read error instead of treating the transcript as successfully empty.
+        if (reason !== "turn") throw error;
+        break;
+      }
+      if (this.historyLoad !== load) continue;
+      if (complete) this.historyLoad = null;
+      else {
+        // Retry on the next request, without spinning or clearing another caller's later retry.
+        if (load.promise === operation) load.promise = null;
+        break;
+      }
     }
     if (!options?.deferSubagentReplay) {
       await this.completeDeferredSubagentReplay({ rethrow: false });
@@ -5843,7 +5860,7 @@ class ClaudeAgentSession implements AgentSession {
     load: PendingClaudeHistoryLoad,
     reason: ClaudeHistoryLoadReason,
     options?: ClaudeHistoryLoadOptions,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const { sessionId } = load;
     const startedAt = performance.now();
     const slicer = new ClaudeHistorySlicer(() => this.historyLoad === load);
@@ -5851,14 +5868,14 @@ class ClaudeAgentSession implements AgentSession {
     try {
       historyPath = this.resolveHistoryPath(sessionId);
       const transcript = historyPath
-        ? await readClaudeTranscriptIfPresent(historyPath, slicer)
+        ? await readClaudeJsonlFileIfPresent(historyPath, slicer)
         : null;
       if (!historyPath || !transcript) {
         this.logger.info(
           { sessionId, cwd: this.config.cwd, historyPath },
           "No Claude transcript to load history from",
         );
-        return;
+        return false;
       }
       // Claude appends the rows of a prompt this session already sent while the transcript is
       // read. They belong to the live turn, which Claude streams; replayed as history as well,
@@ -5901,20 +5918,20 @@ class ClaudeAgentSession implements AgentSession {
         },
         "Loaded Claude history from transcript",
       );
+      return true;
     } catch (error) {
       if (error instanceof ClaudeHistoryLoadAbandonedError) {
         this.logger.debug(
           { sessionId, historyPath, reason },
           "Abandoned superseded Claude history load",
         );
-        return;
+        return true;
       }
       this.logger.warn(
         { err: error, sessionId, historyPath },
         "Failed to load Claude history from transcript",
       );
-    } finally {
-      if (this.historyLoad === load) this.historyLoad = null;
+      throw error;
     }
   }
 
@@ -6882,20 +6899,6 @@ function recordsBeforeLiveTurn(
     (entry) => entry.type === "user" && typeof entry.uuid === "string" && live.has(entry.uuid),
   );
   return firstLiveRow < 0 ? records : records.slice(0, firstLiveRow);
-}
-
-/** The parsed transcript, or null when no transcript exists at the resolved path. */
-async function readClaudeTranscriptIfPresent(
-  historyPath: string,
-  slicer: ClaudeHistorySlicer,
-): Promise<{ records: ClaudeHistoryEntry[]; bytes: number } | null> {
-  try {
-    return await readClaudeJsonlFile(historyPath, slicer);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code;
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw error;
-  }
 }
 
 /** The parent's card for a subagent, labeled with its type and task. */
