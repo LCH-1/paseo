@@ -2846,7 +2846,7 @@ export function getHostRuntimeStore(): HostRuntimeStore {
 
   singletonHostRuntimeStore = new HostRuntimeStore();
   Reflect.set(globalThis, HOST_RUNTIME_STORE_GLOBAL_KEY, singletonHostRuntimeStore);
-  if (isWeb && typeof BroadcastChannel !== "undefined") {
+  if (isWeb && typeof window !== "undefined" && typeof BroadcastChannel !== "undefined") {
     const store = singletonHostRuntimeStore;
     const stop = shareWindowHostStatuses({
       presence: hostStatusPresence,

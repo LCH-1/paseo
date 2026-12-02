@@ -102,7 +102,7 @@ function expectSyncErrorSync(state: ReadyState): void {
   expect(state.sync.status).toBe("sync_error");
 }
 
-function stateMachineLabel(state: AgentScreenViewState): "loading" | "resolving" | Agent["status"] {
+function stateMachineLabel(state: AgentScreenViewState) {
   if (state.tag === "boot") {
     return state.reason;
   }
@@ -156,6 +156,39 @@ describe("deriveAgentScreenViewState", () => {
     const ready = expectReadyState(result.state);
 
     expect(ready.sync.status).toBe("reconnecting");
+  });
+
+  it("explains the disconnected first load and waits for history when the host returns", () => {
+    const input = {
+      ...createBaseInput(),
+      agent: createAgent("agent-1"),
+      isConnected: false,
+      needsAuthoritativeSync: true,
+    };
+    const offline = deriveAgentScreenViewState({ input, memory: createBaseMemory() });
+    expect(offline.state).toMatchObject({ tag: "boot", reason: "reconnecting" });
+    expect(offline.memory.hasRenderedReady).toBe(false);
+
+    const reconnect = deriveAgentScreenViewState({
+      input: { ...input, isConnected: true },
+      memory: offline.memory,
+    });
+    expect(reconnect.state).toMatchObject({ tag: "boot", reason: "loading" });
+    const loaded = deriveAgentScreenViewState({
+      input: {
+        ...input,
+        isConnected: true,
+        needsAuthoritativeSync: false,
+        hasHydratedHistoryBefore: true,
+      },
+      memory: reconnect.memory,
+    });
+    expect(expectReadyState(loaded.state).sync.status).toBe("idle");
+    const cached = deriveAgentScreenViewState({
+      input: { ...input, hasHydratedHistoryBefore: true },
+      memory: loaded.memory,
+    });
+    expect(expectReadyState(cached.state).sync.status).toBe("reconnecting");
   });
 
   it("keeps catch-up non-blocking after the screen has rendered", () => {
@@ -547,7 +580,7 @@ describe("deriveAgentScreenViewState", () => {
 
   it("keeps send lifecycle transitions forward-only across optimistic and authoritative handoff", () => {
     let memory = createBaseMemory();
-    const transitions: Array<"loading" | "resolving" | Agent["status"]> = [];
+    const transitions: ReturnType<typeof stateMachineLabel>[] = [];
 
     for (const input of [
       createBaseInput(),

@@ -95,7 +95,7 @@ export type AgentScreenReadySyncState =
 export type AgentScreenViewState =
   | {
       tag: "boot";
-      reason: "loading" | "resolving";
+      reason: "loading" | "resolving" | "reconnecting";
       source: "none";
     }
   | {
@@ -273,7 +273,7 @@ export function deriveAgentScreenViewState({
     return {
       state: {
         tag: "boot",
-        reason: "loading",
+        reason: input.isConnected ? "loading" : "reconnecting",
         source: "none",
       },
       memory: nextMemory,

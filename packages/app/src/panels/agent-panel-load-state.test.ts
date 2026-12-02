@@ -1,31 +1,89 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentScreenMissingState } from "@/hooks/use-agent-screen-state-machine";
 import {
   clearHistorySyncErrorAfterSuccessfulSync,
-  reconcileMissingAgentStateWithPresentAgent,
+  useMissingAgentLookup,
   resolveTimelineSyncErrorReason,
 } from "./agent-panel-load-state";
 
-describe("reconcileMissingAgentStateWithPresentAgent", () => {
-  it("clears lookup-only states once the agent record is present", () => {
-    expect(reconcileMissingAgentStateWithPresentAgent({ kind: "resolving" })).toEqual({
-      kind: "idle",
-    });
-    expect(
-      reconcileMissingAgentStateWithPresentAgent({
-        kind: "not_found",
-        message: "Agent not found: agent-1",
+type AgentDetail = NonNullable<Awaited<ReturnType<DaemonClient["fetchAgent"]>>>;
+
+afterEach(cleanup);
+
+describe("useMissingAgentLookup", () => {
+  it("leaves a transport failure retryable and performs only the requested retry", async () => {
+    const client = {
+      fetchAgent: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("host route not found"))
+        .mockResolvedValue(null),
+    };
+    const input = { client, serverId: "nas", agentId: "agent-1", onFound: vi.fn() };
+    const panel = renderHook(() => useMissingAgentLookup(input));
+    await waitFor(() =>
+      expect(panel.result.current.state).toEqual({
+        kind: "error",
+        message: "host route not found",
       }),
-    ).toEqual({ kind: "idle" });
+    );
+    panel.rerender();
+    expect(client.fetchAgent).toHaveBeenCalledTimes(1);
+    act(() => panel.result.current.retry());
+    await waitFor(() => expect(panel.result.current.state.kind).toBe("not_found"));
+    expect(client.fetchAgent).toHaveBeenCalledTimes(2);
+    expect(input.onFound).not.toHaveBeenCalled();
   });
 
-  it("preserves history sync errors while the agent record is present", () => {
-    const state: AgentScreenMissingState = {
-      kind: "error",
-      message: "Failed to get logs: session is archived",
+  it("discards a late response when a different client takes ownership of the same agent", async () => {
+    let resolveOld!: (result: AgentDetail) => void;
+    const oldClient = {
+      fetchAgent: vi.fn(
+        () =>
+          new Promise<AgentDetail>((resolve) => {
+            resolveOld = resolve;
+          }),
+      ),
     };
+    const newClient = { fetchAgent: vi.fn().mockResolvedValue(null) };
+    const onFound = vi.fn();
+    const panel = renderHook(
+      ({ client }: { client: Pick<DaemonClient, "fetchAgent"> }) =>
+        useMissingAgentLookup({ client, serverId: "nas", agentId: "agent-1", onFound }),
+      { initialProps: { client: oldClient } },
+    );
+    panel.rerender({ client: newClient });
+    await waitFor(() => expect(panel.result.current.state.kind).toBe("not_found"));
+    await act(async () => resolveOld({} as AgentDetail));
+    expect(onFound).not.toHaveBeenCalled();
+    expect(panel.result.current.state.kind).toBe("not_found");
+  });
 
-    expect(reconcileMissingAgentStateWithPresentAgent(state)).toBe(state);
+  it("does not issue a metadata lookup when only history is missing and ignores an unmounted lookup", async () => {
+    let resolve!: (result: AgentDetail) => void;
+    const client = {
+      fetchAgent: vi.fn(
+        () =>
+          new Promise<AgentDetail>((done) => {
+            resolve = done;
+          }),
+      ),
+    };
+    const onFound = vi.fn();
+    const panel = renderHook(
+      ({ agentId }: { agentId?: string }) =>
+        useMissingAgentLookup({ client, serverId: "nas", agentId, onFound }),
+      { initialProps: {} },
+    );
+    expect(panel.result.current.state.kind).toBe("idle");
+    expect(client.fetchAgent).not.toHaveBeenCalled();
+    panel.rerender({ agentId: "agent-1" });
+    expect(panel.result.current.state.kind).toBe("resolving");
+    panel.unmount();
+    await act(async () => resolve({} as AgentDetail));
+    expect(onFound).not.toHaveBeenCalled();
   });
 });
 

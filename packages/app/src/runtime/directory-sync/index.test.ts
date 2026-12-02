@@ -327,6 +327,44 @@ describe("directory sequence fences", () => {
     }
   });
 
+  it("isolates in-flight timeline requests across reconnects on the same client", async () => {
+    const serverId = "timeline-replaced-connection";
+    const { client, directory } = createDirectory(serverId);
+    const daemon = client as unknown as DaemonClient;
+    useSessionStore.getState().initializeSession(serverId, daemon, 1);
+    const first = Promise.withResolvers<never>();
+    const second = Promise.withResolvers<never>();
+    const fetchTimeline = vi
+      .spyOn(client, "fetchAgentTimeline")
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    try {
+      directory.acceptAgent(createAgent(serverId, "agent"));
+      const oldPage = directory.fetchTimeline("agent", {});
+      directory.connectionChanged({
+        client: daemon,
+        status: "online",
+        source: { clientGeneration: 1, connectionEpoch: 2 },
+      });
+      const currentPage = directory.fetchTimeline("agent", {});
+      const oldResult = oldPage.catch((error: unknown) => error);
+      const currentResult = currentPage.catch((error: unknown) => error);
+      first.reject(
+        Object.assign(new Error("agent deleted on retired connection"), {
+          code: "agent_not_found",
+        }),
+      );
+      second.reject(new Error("temporary current connection failure"));
+      expect(await oldResult).toBeInstanceOf(DirectoryRefreshSupersededError);
+      expect(await currentResult).toEqual(new Error("temporary current connection failure"));
+      expect(fetchTimeline).toHaveBeenCalledTimes(2);
+      expect(useSessionStore.getState().sessions[serverId].agents.has("agent")).toBe(true);
+      await expect(directory.prepareAgentRoute("agent")).resolves.toBeUndefined();
+    } finally {
+      directory.dispose();
+    }
+  });
+
   it("stops remote fetches only for an explicit agent_not_found response", async () => {
     const serverId = "timeline-delete-code";
     const { client, directory } = createDirectory(serverId);

@@ -620,14 +620,20 @@ export class DirectorySync {
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
   ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
     if (this.deletedAgentIds.has(agentId)) throw agentNotFoundError(agentId);
-    const { client } = this.requireOnline();
+    const { client, source } = this.requireOnline();
     const token = this.agents.captureTimeline(agentId);
     let page: Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>;
     try {
-      page = await fetchAgentTimelineOnce(client, agentId, request);
+      page = await fetchAgentTimelineOnce(client, agentId, request, source);
     } catch (error) {
+      if (!this.isCurrent(client, source) || this.disposed) {
+        throw new DirectoryRefreshSupersededError("timeline request no longer current");
+      }
       if (isAgentNotFoundError(error)) this.removeAgent(agentId);
       throw error;
+    }
+    if (!this.isCurrent(client, source) || this.disposed) {
+      throw new DirectoryRefreshSupersededError("timeline request no longer current");
     }
     if (this.deletedAgentIds.has(agentId)) throw agentNotFoundError(agentId);
     if (page.agent && this.agents.submitTimelineAgent(token, page.agent)) {
