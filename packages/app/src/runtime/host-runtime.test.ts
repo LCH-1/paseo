@@ -4866,6 +4866,87 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     }
   });
 
+  it("loads managed host identities without probing them first and preserves saved profiles on reopen", async () => {
+    vi.stubEnv("EXPO_PUBLIC_SAME_ORIGIN_RELAY", "1");
+    vi.stubGlobal("location", new URL("https://private.invalid:8444"));
+    const entry = (serverId: string, byte: number) => ({
+      label: "Managed " + serverId,
+      offer: {
+        v: 2,
+        serverId,
+        daemonPublicKeyB64: Buffer.alloc(32, byte).toString("base64"),
+        relay: { endpoint: "relay.paseo.sh:443" },
+      },
+    });
+    const first = entry("srv_first", 1);
+    const second = entry("srv_second", 2);
+    const pending = createDeferred<Response>();
+    const fetchManifest = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockReturnValueOnce(pending.promise);
+    vi.stubGlobal("fetch", fetchManifest);
+    const storage = createMemoryHostRuntimeStorage();
+    const deps = makeDeps({ "relay:wss:relay.paseo.sh:443": new Error("offline") }, []);
+    const store = new HostRuntimeStore({ storage, deps });
+    const reopened = new HostRuntimeStore({ storage, deps });
+    try {
+      await store.boot();
+      expect(store.getHosts()).toEqual([]);
+      expect(store.isHostRegistryLoaded()).toBe(true);
+      expect(fetchManifest).toHaveBeenCalledWith(
+        "/_paseo/managed-hosts",
+        expect.objectContaining({
+          method: "POST",
+          cache: "no-store",
+          credentials: "same-origin",
+          mode: "same-origin",
+          redirect: "error",
+          headers: { "Content-Type": "application/json", "X-Paseo-Managed": "1" },
+          body: "{}",
+        }),
+      );
+      const firstRequest = store.refreshManagedHosts();
+      expect(store.refreshManagedHosts()).toBe(firstRequest);
+      pending.resolve(Response.json({ hosts: [first, second, first, { invalid: true }] }));
+      await firstRequest;
+      expect(store.getHosts().map(({ serverId }) => serverId)).toEqual(["srv_first", "srv_second"]);
+      expect(store.getHosts()[1]?.label).toBe(second.label);
+      await store.refreshManagedHosts();
+      expect(fetchManifest).toHaveBeenCalledTimes(2);
+      await store.renameHost("srv_first", "Custom name");
+      await store.setHostPassword("srv_first", "test-password");
+      await store.upsertDirectConnection({ serverId: "srv_manual", endpoint: "manual-host:6767" });
+      const before = store.getHosts();
+      fetchManifest.mockResolvedValueOnce(
+        Response.json({
+          hosts: [
+            entry("srv_first", 3), // Same id, different key.
+            entry("srv_wrong", 2), // Same key, different id.
+            entry("srv_new", 4),
+          ],
+        }),
+      );
+      await reopened.boot();
+      await reopened.refreshManagedHosts();
+      expect(reopened.getHosts().slice(0, before.length)).toEqual(before);
+      expect(reopened.getHosts().map(({ serverId }) => serverId)).toEqual([
+        "srv_first",
+        "srv_second",
+        "srv_manual",
+        "srv_new",
+      ]);
+      expect(JSON.parse((await storage.getItem("@paseo:daemon-registry")) ?? "[]")).toEqual(
+        reopened.getHosts(),
+      );
+    } finally {
+      store.syncHosts([]);
+      reopened.syncHosts([]);
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("does not infer window.location.host when no explicit hint is present", async () => {
     const seenProbes: { endpoint: string; useTls?: boolean }[] = [];
     const firstProbe = createDeferred<void>();
