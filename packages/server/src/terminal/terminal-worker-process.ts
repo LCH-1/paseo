@@ -225,15 +225,7 @@ async function handleCreateTerminalRequest(message: TerminalCreateRequest): Prom
       terminal: toTerminalInfo(session),
       state: initialSnapshot.state,
     });
-    sendToParent({
-      type: "response",
-      requestId: message.requestId,
-      ok: true,
-      result: {
-        terminal: toTerminalInfo(session),
-        state: initialSnapshot.state,
-      },
-    });
+    sendToParent({ type: "response", requestId: message.requestId, ok: true });
   } catch (error) {
     reportInFlightTerminalCreateFailure(error);
   } finally {

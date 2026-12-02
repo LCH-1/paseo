@@ -79,12 +79,14 @@ interface WorkerTerminalRecord {
 }
 
 interface TerminalWorkerProcess {
+  readonly pid?: number;
   connected: boolean;
   killed: boolean;
   send(message: TerminalWorkerRequest, callback: (error: Error | null) => void): boolean;
   disconnect(): void;
   kill(): boolean;
   on(event: "message", listener: (message: TerminalWorkerToParentMessage) => void): this;
+  on(event: "error", listener: (error: Error) => void): this;
   on(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
 }
 
@@ -149,7 +151,8 @@ function forkTerminalWorker(): TerminalWorkerProcess {
 export function createWorkerTerminalManager(
   managerOptions: WorkerTerminalManagerOptions = {},
 ): TerminalManager {
-  const worker = managerOptions.forkWorker ? managerOptions.forkWorker() : forkTerminalWorker();
+  const forkWorker = managerOptions.forkWorker ?? forkTerminalWorker;
+  const cwdEnvironments = new Map<string, Record<string, string>>();
   const requestTimeoutMs = managerOptions.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
   const pendingRequests = new Map<string, PendingRequest>();
   const recordsById = new Map<string, WorkerTerminalRecord>();
@@ -162,8 +165,11 @@ export function createWorkerTerminalManager(
   const terminalActivityListeners = new Set<TerminalActivityListener>();
   const terminalWorkspaceContributionChangedListeners =
     new Set<TerminalWorkspaceContributionChangedListener>();
+  let stopped = false;
   let workerExited = false;
   let workerShutdownTimer: ReturnType<typeof setTimeout> | null = null;
+
+  let worker = startWorker();
 
   function emitTerminalsChanged(event: TerminalsChangedEvent): void {
     for (const listener of Array.from(terminalsChangedListeners)) {
@@ -245,6 +251,7 @@ export function createWorkerTerminalManager(
       session: undefined as unknown as TerminalSession,
     };
 
+    const owner = worker;
     const session: TerminalSession = {
       get id() {
         return record.info.id;
@@ -266,7 +273,7 @@ export function createWorkerTerminalManager(
             cols: message.cols,
           };
         }
-        sendBestEffortRequest({ type: "send", terminalId: record.info.id, message });
+        sendBestEffortRequest({ type: "send", terminalId: record.info.id, message }, owner);
       },
       subscribe(
         listener: (msg: ServerMessage) => void,
@@ -324,14 +331,14 @@ export function createWorkerTerminalManager(
       },
       setActivity(state: TerminalActivityState): void {
         record.activity = { state, changedAt: Date.now() };
-        sendBestEffortRequest({ type: "setActivity", terminalId: record.info.id, state });
+        sendBestEffortRequest({ type: "setActivity", terminalId: record.info.id, state }, owner);
       },
       clearActivityAttention(): boolean {
         if (record.activity?.attentionReason == null) {
           return false;
         }
         record.activity = { state: record.activity.state, changedAt: Date.now() };
-        sendBestEffortRequest({ type: "clearAttention", terminalId: record.info.id });
+        sendBestEffortRequest({ type: "clearAttention", terminalId: record.info.id }, owner);
         return true;
       },
       getSize(): { rows: number; cols: number } {
@@ -374,17 +381,20 @@ export function createWorkerTerminalManager(
         return record.exitInfo;
       },
       kill(): void {
-        sendBestEffortRequest({ type: "killTerminal", terminalId: record.info.id });
+        sendBestEffortRequest({ type: "killTerminal", terminalId: record.info.id }, owner);
       },
       killAndWait(options?: {
         gracefulTimeoutMs?: number;
         forceTimeoutMs?: number;
       }): Promise<void> {
-        return sendRequest({
-          type: "killTerminalAndWait",
-          terminalId: record.info.id,
-          ...(options ? { options } : {}),
-        }).then(() => undefined);
+        return sendRequest(
+          {
+            type: "killTerminalAndWait",
+            terminalId: record.info.id,
+            ...(options ? { options } : {}),
+          },
+          owner,
+        ).then(() => undefined);
       },
     };
 
@@ -432,22 +442,25 @@ export function createWorkerTerminalManager(
   function handleTerminalExitEvent(
     message: Extract<TerminalWorkerToParentMessage, { type: "terminalExit" }>,
   ): void {
-    const record = recordsById.get(message.terminalId);
+    const record = removeRecord(message.terminalId);
     if (!record) {
       return;
     }
     record.exitInfo = message.info;
     for (const listener of Array.from(record.exitListeners)) {
-      listener(message.info);
+      try {
+        listener(message.info);
+      } catch {
+        // A failed exit subscriber must not leave the other subscribers waiting.
+      }
     }
     record.exitListeners.clear();
     const previousBucket = deriveTerminalActivityStatusBucket(record.activity);
-    const removedRecord = removeRecord(message.terminalId);
-    if (previousBucket !== null && removedRecord) {
+    if (previousBucket !== null) {
       emitTerminalWorkspaceContributionChanged({
-        terminalId: removedRecord.info.id,
-        cwd: removedRecord.info.cwd,
-        workspaceId: removedRecord.info.workspaceId,
+        terminalId: record.info.id,
+        cwd: record.info.cwd,
+        workspaceId: record.info.workspaceId,
       });
     }
     emitTerminalsChanged({
@@ -587,35 +600,59 @@ export function createWorkerTerminalManager(
     }
   }
 
-  worker.on("message", (message: TerminalWorkerToParentMessage) => {
-    if (isResponse(message)) {
-      const pending = pendingRequests.get(message.requestId);
-      if (!pending) {
+  function startWorker(): TerminalWorkerProcess {
+    const child = forkWorker();
+    child.on("message", (message: TerminalWorkerToParentMessage) => {
+      if (worker !== child || workerExited) return;
+      if (isResponse(message)) {
+        const pending = pendingRequests.get(message.requestId);
+        if (!pending) {
+          return;
+        }
+        clearTimeout(pending.timeout);
+        pendingRequests.delete(message.requestId);
+        if (message.ok) {
+          pending.resolve(message.result);
+        } else {
+          pending.reject(new Error(message.error));
+        }
         return;
       }
-      clearTimeout(pending.timeout);
-      pendingRequests.delete(message.requestId);
-      if (message.ok) {
-        pending.resolve(message.result);
-      } else {
-        pending.reject(new Error(message.error));
+      handleWorkerEvent(message);
+    });
+
+    function finish(error: Error): void {
+      if (worker !== child || workerExited) return;
+      workerExited = true;
+      if (workerShutdownTimer) {
+        clearTimeout(workerShutdownTimer);
+        workerShutdownTimer = null;
       }
-      return;
+      rejectPendingRequests(error);
+      pendingCreationsById.clear();
+      // The worker can no longer deliver individual PTY exits. Close each mirror
+      // through its usual exit path; the worker's exit code is not the shell's.
+      for (const terminalId of recordsById.keys()) {
+        handleTerminalExitEvent({
+          type: "terminalExit",
+          terminalId,
+          info: { exitCode: null, signal: null, lastOutputLines: [] },
+        });
+      }
     }
-    handleWorkerEvent(message);
-  });
+    child.on("exit", (code, signal) =>
+      finish(new Error(`Terminal worker exited (${signal ?? code ?? "unknown"})`)),
+    );
+    child.on("error", (error) => {
+      // A failed spawn has no pid and may never emit exit. An IPC send error on
+      // an existing process belongs to that request, not to the other terminals.
+      if (child.pid === undefined) finish(error);
+    });
+    return child;
+  }
 
-  worker.on("exit", (code, signal) => {
-    workerExited = true;
-    if (workerShutdownTimer) {
-      clearTimeout(workerShutdownTimer);
-      workerShutdownTimer = null;
-    }
-    rejectPendingRequests(new Error(`Terminal worker exited (${signal ?? code ?? "unknown"})`));
-  });
-
-  function sendRequest(input: TerminalWorkerRequestInput): Promise<unknown> {
-    if (workerExited || !worker.connected) {
+  function sendRequest(input: TerminalWorkerRequestInput, target = worker): Promise<unknown> {
+    if (workerExited || target !== worker || !target.connected) {
       return Promise.reject(new Error("Terminal worker is not running"));
     }
     const requestId = randomUUID();
@@ -626,7 +663,7 @@ export function createWorkerTerminalManager(
         reject(new Error(`Terminal worker request timed out: ${input.type}`));
       }, requestTimeoutMs);
       pendingRequests.set(requestId, { resolve, reject, timeout });
-      worker.send(message, (error) => {
+      target.send(message, (error) => {
         if (!error) {
           return;
         }
@@ -637,8 +674,8 @@ export function createWorkerTerminalManager(
     });
   }
 
-  function sendBestEffortRequest(input: TerminalWorkerRequestInput): void {
-    void sendRequest(input).catch(() => {
+  function sendBestEffortRequest(input: TerminalWorkerRequestInput, target = worker): void {
+    void sendRequest(input, target).catch(() => {
       // The public terminal methods that call this are intentionally synchronous.
       // Worker failures are surfaced through awaitable manager methods and worker
       // lifecycle state; do not let fire-and-forget sends crash the daemon.
@@ -681,7 +718,20 @@ export function createWorkerTerminalManager(
     async createTerminal(
       options: WorkerCreateTerminalOptions & { workspaceId: string },
     ): Promise<TerminalSession> {
+      if (stopped) throw new Error("Terminal manager is stopped");
+      if (workerExited) {
+        // Only an explicit new terminal starts a replacement. Never replay a command
+        // whose creation or input may have reached the previous worker.
+        worker = startWorker();
+        workerExited = false;
+        for (const [cwd, env] of cwdEnvironments) {
+          sendBestEffortRequest({ type: "registerCwdEnv", cwd, env });
+        }
+      }
       const terminalId = options.id ?? randomUUID();
+      if (recordsById.has(terminalId) || pendingCreationsById.has(terminalId)) {
+        throw new Error(`Terminal ID already in use: ${terminalId}`);
+      }
       const activityToken = createActivityToken();
       const terminalActivityUrl = managerOptions.getTerminalActivityUrl?.() ?? null;
       terminalActivityTokenById.set(terminalId, activityToken);
@@ -702,14 +752,21 @@ export function createWorkerTerminalManager(
         }
         return creation.session;
       } catch (error) {
-        terminalActivityTokenById.delete(terminalId);
+        if (terminalActivityTokenById.get(terminalId) === activityToken) {
+          terminalActivityTokenById.delete(terminalId);
+        }
         throw error;
       } finally {
-        pendingCreationsById.delete(terminalId);
+        if (pendingCreationsById.get(terminalId) === creation) {
+          pendingCreationsById.delete(terminalId);
+        }
       }
     },
 
     registerCwdEnv(options: { cwd: string; env: Record<string, string> }): void {
+      if (stopped) return;
+      cwdEnvironments.set(options.cwd, { ...options.env });
+      if (workerExited) return;
       sendBestEffortRequest({
         type: "registerCwdEnv",
         cwd: options.cwd,
@@ -736,16 +793,14 @@ export function createWorkerTerminalManager(
       id: string,
       options?: { scrollbackLines?: number },
     ): Promise<TerminalStateSnapshot | null> {
+      const record = recordsById.get(id);
       const snapshot = (await sendRequest({
         type: "getTerminalState",
         terminalId: id,
         ...(options ? { options } : {}),
       })) as TerminalWorkerStateResult;
-      if (snapshot && snapshot.replayPreamble !== undefined) {
-        const record = recordsById.get(id);
-        if (record) {
-          record.replayPreamble = snapshot.replayPreamble;
-        }
+      if (record && snapshot?.replayPreamble !== undefined) {
+        record.replayPreamble = snapshot.replayPreamble;
       }
       return snapshot;
     },
@@ -812,6 +867,10 @@ export function createWorkerTerminalManager(
     },
 
     killAll(): void {
+      if (stopped) return;
+      stopped = true;
+      cwdEnvironments.clear();
+      if (workerExited) return;
       void sendRequest({ type: "killAll" })
         .catch(() => {
           // no-op
@@ -820,7 +879,7 @@ export function createWorkerTerminalManager(
           if (worker.connected) {
             worker.disconnect();
           }
-          if (!worker.killed && !workerShutdownTimer) {
+          if (!workerExited && !worker.killed && !workerShutdownTimer) {
             workerShutdownTimer = setTimeout(() => {
               worker.kill();
             }, 1000);

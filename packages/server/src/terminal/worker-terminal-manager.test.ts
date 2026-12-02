@@ -969,6 +969,97 @@ it("removes a killed worker terminal from terminalExit without duplicate snapsho
   ]);
 });
 
+it("finishes every mirrored terminal and drops its workspace activity when the worker exits", async () => {
+  const worker = new FakeTerminalWorker();
+  manager = createWorkerTerminalManager({ forkWorker: () => worker });
+  const cwd = tmpdir();
+  const exits: string[] = [];
+  const removedContributions: string[] = [];
+  const snapshots: string[][] = [];
+  for (const id of ["a", "b"]) {
+    worker.emitWorkerMessage({
+      type: "terminalCreated",
+      terminal: {
+        id,
+        name: id,
+        cwd,
+        workspaceId: "ws",
+        activity: { state: "working", changedAt: 0 },
+      },
+      state: createTerminalState(),
+    });
+    manager.getTerminal(id)!.onExit(() => exits.push(id));
+  }
+  const first = manager.getTerminal("a")!;
+  const pending = manager.getTerminalState("a");
+  manager.subscribeTerminalsChanged(({ terminals }) => snapshots.push(terminals.map((t) => t.id)));
+  manager.subscribeTerminalWorkspaceContributionChanged(({ terminalId }) =>
+    removedContributions.push(terminalId),
+  );
+
+  worker.connected = false;
+  worker.emit("exit", 1, null);
+
+  await expect(pending).rejects.toThrow("Terminal worker exited");
+  expect(await manager.getTerminals(cwd)).toEqual([]);
+  expect(manager.listDirectories()).toEqual([]);
+  expect(exits).toEqual(["a", "b"]);
+  expect(first.getExitInfo()).toEqual({ exitCode: null, signal: null, lastOutputLines: [] });
+  expect(removedContributions).toEqual(["a", "b"]);
+  expect(snapshots.at(-1)).toEqual([]);
+});
+
+it("starts a replacement only for a new terminal and isolates it from old sessions", async () => {
+  const workers: FakeTerminalWorker[] = [];
+  manager = createWorkerTerminalManager({
+    forkWorker: () => {
+      const worker = new FakeTerminalWorker();
+      workers.push(worker);
+      return worker;
+    },
+  });
+  const cwd = tmpdir();
+  const terminal = { id: "reused", name: "Shell", cwd, workspaceId: "ws", activity: null };
+  const state = createTerminalState();
+  const original = workers[0]!;
+  manager.registerCwdEnv({ cwd, env: { PROJECT: "before" } });
+  original.emitWorkerMessage({ type: "terminalCreated", terminal, state });
+  const oldSession = manager.getTerminal(terminal.id)!;
+  original.connected = false;
+  original.emit("exit", null, "SIGKILL");
+  manager.registerCwdEnv({ cwd, env: { PROJECT: "updated" } });
+  expect(workers).toHaveLength(1);
+
+  const created = manager.createTerminal({ id: terminal.id, cwd, workspaceId: "ws" });
+  const replacement = workers[1]!;
+  expect(replacement.sentMessages.map((message) => message.type)).toEqual([
+    "registerCwdEnv",
+    "createTerminal",
+  ]);
+  const [registration, create] = replacement.sentMessages;
+  expect(registration).toMatchObject({ cwd, env: { PROJECT: "updated" } });
+  replacement.emitWorkerMessage({ type: "response", requestId: registration!.requestId, ok: true });
+  replacement.emitWorkerMessage({ type: "terminalCreated", terminal, state });
+  replacement.emitWorkerMessage({ type: "response", requestId: create!.requestId, ok: true });
+  const newSession = await created;
+
+  oldSession.send({ type: "input", data: "old input" });
+  oldSession.kill();
+  await expect(oldSession.killAndWait()).rejects.toThrow("Terminal worker is not running");
+  expect(replacement.sentMessages).toHaveLength(2);
+  original.emitWorkerMessage({
+    type: "terminalExit",
+    terminalId: terminal.id,
+    info: { exitCode: null, signal: null, lastOutputLines: [] },
+  });
+  expect(manager.getTerminal(terminal.id)).toBe(newSession);
+
+  manager.killAll();
+  replacement.emit("exit", 0, null);
+  await expect(manager.createTerminal({ cwd, workspaceId: "ws" })).rejects.toThrow("stopped");
+  expect(workers).toHaveLength(2);
+});
+
 it("does not resurrect a terminal that exited before its create response was handled", async () => {
   const worker = new FakeTerminalWorker();
   manager = createWorkerTerminalManager({
