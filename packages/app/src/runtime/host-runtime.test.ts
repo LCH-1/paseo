@@ -2254,6 +2254,56 @@ describe("HostRuntimeStore", () => {
     }
   });
 
+  it("loads usable profiles and connections and retains unrecognized rows through a settings save", async () => {
+    const key = "@paseo:daemon-registry";
+    const extra = { type: "next-transport", address: "example.invalid" };
+    const healthy = makeHost({ serverId: "healthy" });
+    const partial = {
+      ...makeHost({ serverId: "partial" }),
+      connections: [...healthy.connections, extra],
+    };
+    const invalid = { serverId: "damaged", connections: [{ type: "directSocket", path: "" }] };
+    const future = { ...makeHost({ serverId: "future" }), newerProperty: { version: 2 } };
+    const storage = createMemoryHostRuntimeStorage({
+      [key]: JSON.stringify([invalid, healthy, future, partial]),
+      "@paseo:e2e": "1",
+    });
+    const store = createAppearanceStore(storage);
+    try {
+      await store.boot();
+      expect(store.getHosts().map((host) => host.serverId)).toEqual(["healthy", "partial"]);
+      const restoredConnections = store.getHosts()[0].connections;
+      expect(store.getHosts()[1].connections).toEqual(restoredConnections);
+      await store.setHostColor("partial", "teal");
+      const saved = JSON.parse((await storage.getItem(key))!);
+      expect(saved).toContainEqual(invalid);
+      expect(saved).toContainEqual(future);
+      expect(saved.find((entry: HostProfile) => entry.serverId === "partial")).toMatchObject({
+        connections: [...restoredConnections, extra],
+        appearance: { color: "teal" },
+      });
+      expect(await storage.getItem(key + ":unrecognized")).toBeNull();
+    } finally {
+      store.syncHosts([]);
+    }
+  });
+
+  it("preserves an unrecognized registry document before a replacement save", async () => {
+    const key = "@paseo:daemon-registry";
+    const future = JSON.stringify({ version: 3, hostProfiles: [] });
+    const storage = createMemoryHostRuntimeStorage({ [key]: future, "@paseo:e2e": "1" });
+    const store = createAppearanceStore(storage);
+    try {
+      await store.boot();
+      expect(store.getHosts()).toEqual([]);
+      expect(await storage.getItem(key)).toBe(future);
+      await store.setHostColor("unavailable", "teal");
+      expect(await storage.getItem(key + ":unrecognized")).toBe(future);
+    } finally {
+      store.syncHosts([]);
+    }
+  });
+
   it("exposes the default appearance for a host stored before the field existed", async () => {
     const storage = createMemoryHostRuntimeStorage();
     await storage.setItem(

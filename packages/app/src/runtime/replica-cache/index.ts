@@ -987,6 +987,7 @@ export class ReplicaCache {
   private totalBytes = 0;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private appVisible = true;
+  private retryDelayMs = 0;
   private writeQueue: Promise<void> = Promise.resolve();
   private preparePromise: Promise<void> | null = null;
   private storedIndexPromise: Promise<void> | null = null;
@@ -1343,8 +1344,13 @@ export class ReplicaCache {
           for (const serverId of pending.baselines) {
             if (!evicted.has(serverId)) this.invalidatedHosts.delete(serverId);
           }
+          this.retryDelayMs = 0;
         } catch {
           this.restorePendingChanges(pending);
+          this.retryDelayMs = Math.min(
+            Math.max(PERSIST_DELAY_MS, this.retryDelayMs * 2),
+            HIDDEN_PERSIST_DELAY_MS,
+          );
           if (this.hasPendingChanges()) this.schedulePersist();
           return false;
         }
@@ -1645,30 +1651,39 @@ export class ReplicaCache {
       await this.rowStore.open();
       // COMPAT(replica-blob-cache): remove after 2026-11
       await this.clearLegacyCache().catch(() => undefined);
-    })();
+    })().catch((error) => {
+      this.preparePromise = null;
+      throw error;
+    });
     return this.preparePromise;
   }
 
   private ensureStoredIndex(): Promise<void> {
-    this.storedIndexPromise ??= this.rowStore.readAll().then(async (hosts) => {
-      this.storedRows.clear();
-      this.hostBytes.clear();
-      this.hostWriteOrder.clear();
-      this.totalBytes = 0;
-      for (const host of hosts) {
-        if (!this.activeServerIds.has(host.serverId)) {
-          await this.rowStore.deleteHost(host.serverId);
-          continue;
+    this.storedIndexPromise ??= this.rowStore
+      .readAll()
+      .then(async (hosts) => {
+        this.storedRows.clear();
+        this.hostBytes.clear();
+        this.hostWriteOrder.clear();
+        this.totalBytes = 0;
+        for (const host of hosts) {
+          if (!this.activeServerIds.has(host.serverId)) {
+            await this.rowStore.deleteHost(host.serverId);
+            continue;
+          }
+          const rows = new Map(host.rows.map((row) => [rowKey(row), row]));
+          const bytes = host.rows.reduce((sum, row) => sum + rowBytes(row), 0);
+          this.storedRows.set(host.serverId, rows);
+          this.hostBytes.set(host.serverId, bytes);
+          this.totalBytes += bytes;
+          this.touchHost(host.serverId);
         }
-        const rows = new Map(host.rows.map((row) => [rowKey(row), row]));
-        const bytes = host.rows.reduce((sum, row) => sum + rowBytes(row), 0);
-        this.storedRows.set(host.serverId, rows);
-        this.hostBytes.set(host.serverId, bytes);
-        this.totalBytes += bytes;
-        this.touchHost(host.serverId);
-      }
-      return undefined;
-    });
+        return undefined;
+      })
+      .catch((error) => {
+        this.storedIndexPromise = null;
+        throw error;
+      });
     return this.storedIndexPromise;
   }
 
@@ -1691,7 +1706,7 @@ export class ReplicaCache {
         this.persistTimer = null;
         void this.flushPending();
       },
-      this.appVisible ? PERSIST_DELAY_MS : HIDDEN_PERSIST_DELAY_MS,
+      Math.max(this.retryDelayMs, this.appVisible ? PERSIST_DELAY_MS : HIDDEN_PERSIST_DELAY_MS),
     );
   }
 }

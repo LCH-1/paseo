@@ -13,12 +13,11 @@ import {
 import {
   connectionFromListen,
   createRemoteSshHostConnection,
-  normalizeStoredHostProfile,
+  readStoredHostProfile,
   upsertHostConnectionInProfiles,
   registryHasConnection,
   relayConnectionFromOffer,
   reorderHostProfiles,
-  StoredHostRegistrySchema,
   type HostConnection,
   type HostProfile,
 } from "@/types/host-connection";
@@ -39,7 +38,7 @@ import { isWeb } from "@/constants/platform";
 import { connectToDaemon, getConnectionAuthFailureReason } from "@/utils/test-daemon-connection";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
-import { readValidatedJson, readValidatedString } from "@/storage/validated-storage";
+import { readValidatedString } from "@/storage/validated-storage";
 import {
   selectBestConnection,
   type ConnectionCandidate,
@@ -1501,6 +1500,9 @@ export class HostRuntimeStore {
   private hostListVersion = 0;
   private hostRegistryLoaded = false;
   private hosts: HostProfile[] = [];
+  private unrecognizedProfiles: unknown[] = [];
+  private unrecognizedConnections = new Map<string, unknown[]>();
+  private unreadableRegistry: string | null = null;
   private localPluginServerId: string | null = null;
   private hostAppearanceMutationTail: Promise<void> = Promise.resolve();
   private hostRegistryStatus: HostRegistryStatus = "loading";
@@ -1630,35 +1632,37 @@ export class HostRuntimeStore {
 
   private async loadFromStorage(): Promise<void> {
     let shouldPersistHosts = false;
-    let profiles: HostProfile[] = [];
+    const profiles: HostProfile[] = [];
     try {
-      const stored = await readValidatedJson(
-        this.storage,
-        REGISTRY_STORAGE_KEY,
-        StoredHostRegistrySchema,
-      );
-      if (stored) {
-        const normalizedProfiles: HostProfile[] = [];
-        for (const entry of stored) {
-          const profile = normalizeStoredHostProfile(entry);
-          if (!profile) {
-            await this.storage.removeItem(REGISTRY_STORAGE_KEY);
-            normalizedProfiles.length = 0;
-            break;
-          }
-          // COMPAT(connectionPassword): added in v0.9.1, remove after 2027-03-24 with stored-password migration.
-          if (
-            entry.connections.some(
-              (connection) => connection.type === "directTcp" && connection.password,
-            )
-          ) {
-            shouldPersistHosts = true;
-          }
-          normalizedProfiles.push(profile);
+      const raw = await this.storage.getItem(REGISTRY_STORAGE_KEY);
+      let stored: unknown;
+      if (raw !== null) {
+        try {
+          stored = JSON.parse(raw);
+        } catch {
+          stored = null;
         }
-        profiles = normalizedProfiles.filter((entry) => !isPlaceholderServerId(entry.serverId));
-        if (profiles.length !== normalizedProfiles.length) {
-          shouldPersistHosts = true;
+        if (!Array.isArray(stored)) this.unreadableRegistry = raw;
+      }
+      if (Array.isArray(stored)) {
+        for (const entry of stored) {
+          const parsed = readStoredHostProfile(entry);
+          if (!parsed) {
+            this.unrecognizedProfiles.push(entry);
+            continue;
+          }
+          if (isPlaceholderServerId(parsed.profile.serverId)) {
+            shouldPersistHosts = true;
+            continue;
+          }
+          if (parsed.unrecognizedConnections.length) {
+            this.unrecognizedConnections.set(
+              parsed.profile.serverId,
+              parsed.unrecognizedConnections,
+            );
+          }
+          if (parsed.migratedPassword) shouldPersistHosts = true;
+          profiles.push(parsed.profile);
         }
       }
       this.hosts = profiles;
@@ -1710,7 +1714,16 @@ export class HostRuntimeStore {
   private async loadManagedHosts(): Promise<void> {
     const managed = await fetchManagedRelayHosts();
     this.nextManagedHostRefreshAt = managed.length ? Date.now() + 60_000 : 0;
-    const next = mergeManagedRelayHosts(this.hosts, managed);
+    const next = mergeManagedRelayHosts(
+      this.hosts,
+      managed.filter(
+        ({ offer }) =>
+          !this.unrecognizedProfiles.some(
+            (row) =>
+              row && typeof row === "object" && Reflect.get(row, "serverId") === offer.serverId,
+          ),
+      ),
+    );
     if (next === this.hosts) return;
     this.setHostsAndSync(next);
     try {
@@ -1829,6 +1842,7 @@ export class HostRuntimeStore {
     }
 
     rekeyMap(this.controllers, oldServerId, newServerId);
+    rekeyMap(this.unrecognizedConnections, oldServerId, newServerId);
     rekeyMap(this.lastConnectionStatusByServer, oldServerId, newServerId);
     rekeyMap(this.connectionStatusStartedAtByServer, oldServerId, newServerId);
     this.replicaCache.reconcileServerId(oldServerId, newServerId);
@@ -2209,6 +2223,7 @@ export class HostRuntimeStore {
   async removeHost(serverId: string): Promise<void> {
     await this.revokePushNotifications({ client: this.getClient(serverId), serverId });
     const remaining = this.hosts.filter((daemon) => daemon.serverId !== serverId);
+    this.unrecognizedConnections.delete(serverId);
     this.setHostsAndSync(remaining);
     await this.persistHosts();
   }
@@ -2297,7 +2312,19 @@ export class HostRuntimeStore {
   }
 
   private async persistHosts(hosts = this.hosts): Promise<void> {
-    await this.storage.setItem(REGISTRY_STORAGE_KEY, JSON.stringify(hosts));
+    // Preserve a newer or damaged top-level document before an explicit save replaces it.
+    if (this.unreadableRegistry !== null) {
+      await this.storage.setItem(REGISTRY_STORAGE_KEY + ":unrecognized", this.unreadableRegistry);
+      this.unreadableRegistry = null;
+    }
+    const supported = hosts.map((host) => {
+      const extra = this.unrecognizedConnections.get(host.serverId);
+      return extra ? { ...host, connections: [...host.connections, ...extra] } : host;
+    });
+    await this.storage.setItem(
+      REGISTRY_STORAGE_KEY,
+      JSON.stringify([...supported, ...this.unrecognizedProfiles]),
+    );
   }
 
   private emitHostList(): void {

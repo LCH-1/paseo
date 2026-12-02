@@ -454,12 +454,11 @@ const StoredHostProfileSchema = z.strictObject({
   terminalDirectory: z.string().optional(),
   appearance: HostAppearanceSchema.optional(),
   lifecycle: z.strictObject({}).optional(),
-  connections: z.array(StoredHostConnectionSchema).min(1),
+  connections: z.array(z.unknown()).min(1),
   preferredConnectionId: z.string().nullable().optional(),
   createdAt: z.string().datetime({ offset: true }).optional(),
   updatedAt: z.string().datetime({ offset: true }).optional(),
 });
-export const StoredHostRegistrySchema = z.array(StoredHostProfileSchema);
 type StoredHostConnection = z.infer<typeof StoredHostConnectionSchema>;
 
 function normalizeStoredConnection(connection: StoredHostConnection): HostConnection | null {
@@ -517,7 +516,11 @@ function normalizeStoredConnection(connection: StoredHostConnection): HostConnec
   return null;
 }
 
-export function normalizeStoredHostProfile(entry: unknown): HostProfile | null {
+export function readStoredHostProfile(entry: unknown): {
+  profile: HostProfile;
+  unrecognizedConnections: unknown[];
+  migratedPassword: boolean;
+} | null {
   const result = StoredHostProfileSchema.safeParse(entry);
   if (!result.success) {
     return null;
@@ -525,15 +528,22 @@ export function normalizeStoredHostProfile(entry: unknown): HostProfile | null {
   const record = result.data;
   const serverId = record.serverId;
   // COMPAT(connectionPassword): added in v0.9.1, remove after 2027-03-24 once stored direct passwords have migrated.
-  const legacyPassword = record.connections.find(
-    (connection) => connection.type === "directTcp" && connection.password,
-  );
-  const password =
-    record.password ?? (legacyPassword?.type === "directTcp" ? legacyPassword.password : undefined);
-
-  const connections = record.connections
-    .map((connection) => normalizeStoredConnection(connection))
-    .filter((connection): connection is HostConnection => connection !== null);
+  const connections: HostConnection[] = [];
+  const unrecognizedConnections: unknown[] = [];
+  let legacyPassword: string | undefined;
+  for (const raw of record.connections) {
+    const connection = StoredHostConnectionSchema.safeParse(raw);
+    const normalized = connection.success ? normalizeStoredConnection(connection.data) : null;
+    if (connection.data?.type === "directTcp" && connection.data.password) {
+      legacyPassword ??= connection.data.password;
+    }
+    if (!normalized) {
+      unrecognizedConnections.push(raw);
+      continue;
+    }
+    connections.push(normalized);
+  }
+  const password = record.password ?? legacyPassword;
   if (connections.length === 0) {
     return null;
   }
@@ -541,13 +551,10 @@ export function normalizeStoredHostProfile(entry: unknown): HostProfile | null {
   const now = new Date().toISOString();
   const label = normalizeHostLabel(record.label, serverId);
   const preferredConnectionId =
-    record.preferredConnectionId !== null &&
-    record.preferredConnectionId !== undefined &&
-    connections.some((connection) => connection.id === record.preferredConnectionId)
-      ? record.preferredConnectionId
-      : (connections[0]?.id ?? null);
+    connections.find((connection) => connection.id === record.preferredConnectionId)?.id ??
+    connections[0].id;
 
-  return {
+  const profile: HostProfile = {
     serverId,
     ...(password ? { password } : {}),
     label,
@@ -559,6 +566,11 @@ export function normalizeStoredHostProfile(entry: unknown): HostProfile | null {
     createdAt: record.createdAt ?? now,
     updatedAt: record.updatedAt ?? now,
   };
+  return { profile, unrecognizedConnections, migratedPassword: legacyPassword !== undefined };
+}
+
+export function normalizeStoredHostProfile(entry: unknown): HostProfile | null {
+  return readStoredHostProfile(entry)?.profile ?? null;
 }
 
 export function hostHasConnection(host: HostProfile, connection: HostConnection): boolean {
