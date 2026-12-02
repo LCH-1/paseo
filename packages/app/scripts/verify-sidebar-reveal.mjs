@@ -95,12 +95,12 @@ try {
     document.getElementById("before").after(row);
   });
   await checkCentered();
-  for (const event of ["pointerdown", "keydown"]) {
-    await page.evaluate((event) => {
-      document.dispatchEvent(new Event(event, { bubbles: true }));
+  for (const eventType of ["pointerdown", "keydown"]) {
+    await page.evaluate((type) => {
+      document.dispatchEvent(new Event(type, { bubbles: true }));
       document.getElementById("sidebar").scrollTop = 1200;
       document.getElementById("before").style.height = "700px";
-    }, event);
+    }, eventType);
     await settle();
     assert.equal((await measure()).top, 1200);
     checks++;

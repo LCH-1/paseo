@@ -211,20 +211,23 @@ const savedTabGroupsPages: MenuPageDefinition[] = [
   },
 ];
 
+const folderIcon = <Folder size={16} color="#9aa0a6" />;
+const savedTabGroupsMenu = {
+  pages: savedTabGroupsPages,
+  trigger: (
+    <DropdownMenuSubTrigger
+      id={SAVED_TAB_GROUPS_PAGE}
+      testID="saved-tab-groups"
+      leading={folderIcon}
+    >
+      저장된 탭 그룹
+    </DropdownMenuSubTrigger>
+  ),
+};
+const emptyTabGroupsMenu = { pages: [], trigger: null };
+
 export function useSavedTabGroupsMenuPages() {
-  const groups = useTabGroupRow();
-  return {
-    pages: groups ? savedTabGroupsPages : [],
-    trigger: groups ? (
-      <DropdownMenuSubTrigger
-        id={SAVED_TAB_GROUPS_PAGE}
-        testID="saved-tab-groups"
-        leading={<Folder size={16} color="#9aa0a6" />}
-      >
-        저장된 탭 그룹
-      </DropdownMenuSubTrigger>
-    ) : null,
-  };
+  return useTabGroupRow() ? savedTabGroupsMenu : emptyTabGroupsMenu;
 }
 const styles = StyleSheet.create((theme) => ({
   header: {

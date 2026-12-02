@@ -15,11 +15,12 @@ afterEach(() => {
 });
 
 const titleLines = { primaryLabel: "결제 프로젝트 🧩", secondaryLabel: "main" };
+const completedTitleLines = { ...titleLines, completedAt: Date.parse("2026-10-26T00:00:00Z") };
 
 describe("workspace tab title", () => {
   it("renders independent ellipsized project and workspace rows", () => {
     const view = render(
-      <WorkspaceTabTitle label="combined" titleLines={titleLines} labelStyle={{}} />,
+      <WorkspaceTabTitle label="combined" titleLines={titleLines} labelStyle={null} />,
     );
     const primary = view.getByTestId("agent-tab-title-line-primary");
     const secondary = view.getByTestId("agent-tab-title-line-secondary");
@@ -34,7 +35,7 @@ describe("workspace tab title", () => {
 
   it("measures the two rows in a column with their intrinsic widths, without duplicate test IDs", () => {
     const view = render(
-      <WorkspaceTabTitle label="combined" titleLines={titleLines} labelStyle={{}} measurement />,
+      <WorkspaceTabTitle label="combined" titleLines={titleLines} labelStyle={null} measurement />,
     );
     const primary = view.getByText(titleLines.primaryLabel);
     const secondary = view.getByText(titleLines.secondaryLabel);
@@ -73,13 +74,11 @@ describe("workspace tab title", () => {
 
   it("updates only elapsed text across second and minute boundaries and shares its clock", () => {
     vi.useFakeTimers();
-    const completedAt = new Date("2026-10-26T00:00:00Z").getTime();
-    vi.setSystemTime(completedAt + 5000);
-    const lines = { ...titleLines, completedAt };
+    vi.setSystemTime(completedTitleLines.completedAt + 5000);
     const view = render(
       <>
-        <WorkspaceTabTitle label="one" titleLines={lines} labelStyle={{}} />
-        <WorkspaceTabTitle label="two" titleLines={lines} labelStyle={{}} />
+        <WorkspaceTabTitle label="one" titleLines={completedTitleLines} labelStyle={null} />
+        <WorkspaceTabTitle label="two" titleLines={completedTitleLines} labelStyle={null} />
       </>,
     );
     expect(view.getAllByTestId("agent-tab-completion-age").map((node) => node.textContent)).toEqual(
@@ -102,8 +101,8 @@ describe("workspace tab title", () => {
     const view = render(
       <WorkspaceTabTitle
         label="one"
-        titleLines={{ ...titleLines, completedAt: Date.now() }}
-        labelStyle={{}}
+        titleLines={completedTitleLines}
+        labelStyle={null}
         measurement
       />,
     );

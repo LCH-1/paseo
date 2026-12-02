@@ -1268,6 +1268,17 @@ const SplitPaneView = memo(function SplitPaneView({
     () => onTogglePaneMaximized(paneId),
     [onTogglePaneMaximized, paneId],
   );
+  const showTrailing = isFocused && !focusModeEnabled;
+  const tabRowTrailing = useMemo(
+    () =>
+      showTrailing ? (
+        <View style={styles.paneTrailing}>
+          <View style={styles.paneTrailingDragSpace} />
+          {paneTrailing}
+        </View>
+      ) : null,
+    [showTrailing, paneTrailing],
+  );
   return (
     <RenderProfile id={`SplitPaneView:${pane.id}`}>
       <View
@@ -1281,14 +1292,7 @@ const SplitPaneView = memo(function SplitPaneView({
           <View style={styles.paneTabsRow}>
             <View style={styles.paneTabsFill}>
               <WorkspaceDesktopTabsRow
-                trailing={
-                  isFocused && !focusModeEnabled ? (
-                    <View style={styles.paneTrailing}>
-                      <View style={styles.paneTrailingDragSpace} />
-                      {paneTrailing}
-                    </View>
-                  ) : null
-                }
+                trailing={tabRowTrailing}
                 paneId={pane.id}
                 isFocused={isFocused && isWorkspaceFocused}
                 tabs={desktopTabRowItems}

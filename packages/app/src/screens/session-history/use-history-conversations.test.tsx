@@ -578,6 +578,23 @@ describe("useHistoryConversations", () => {
     expect(fetchAgentTimeline).toHaveBeenCalledTimes(3);
   });
 
+  it("reopens a quiet running or settled conversation without fetching the timeline again", async () => {
+    vi.useFakeTimers();
+    const fetchAgentTimeline = vi.fn(async () => timelinePage("last answer", RESPONDED_AT));
+    runtime.client = { fetchAgentTimeline };
+    const agents = seed([runningAgent(), makeAgent({ id: "settled" })]);
+    const cache = createQueryCache();
+    const first = renderConversations(agents, cache);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(fetchAgentTimeline).toHaveBeenCalledTimes(2);
+    first.unmount();
+    await act(() => vi.advanceTimersByTimeAsync(MINUTES));
+    const second = renderConversations(agents, cache);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(second.result.current.isLoading).toBe(false);
+    expect(fetchAgentTimeline).toHaveBeenCalledTimes(2);
+  });
+
   it("does not let two lists that know different activity times refresh a conversation in turns", async () => {
     vi.useFakeTimers();
     const fetchAgentTimeline = vi.fn(async (..._args: unknown[]) =>

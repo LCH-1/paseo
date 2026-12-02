@@ -81,6 +81,9 @@ export default defineConfig({
   optimizeDeps: {
     // Bundle the CJS dependencies of the excluded gesture-handler package for the browser.
     include: [
+      "react",
+      "react-dom/client",
+      "react-native",
       "react/jsx-runtime",
       "react-native-gesture-handler > hoist-non-react-statics",
       "react-native-gesture-handler > invariant",
