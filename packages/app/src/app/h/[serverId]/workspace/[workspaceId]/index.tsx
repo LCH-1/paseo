@@ -46,6 +46,7 @@ import {
 } from "@/utils/host-route-browser";
 import { prepareWorkspaceTab } from "@/utils/workspace-navigation";
 import { isNative, isWeb } from "@/constants/platform";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { RenderProfile } from "@/utils/render-profiler";
 
 function getParamValue(value: string | string[] | undefined): string {
@@ -224,6 +225,8 @@ function HostWorkspaceRouteContent() {
 
 function WorkspaceDeck({ recoveryRequested }: { recoveryRequested: boolean }) {
   const activeSelection = useActiveWorkspaceSelection();
+  const isCompact = useIsCompactFormFactor();
+  const maxMountedWorkspaces = resolveWorkspaceDeckRetentionLimit({ isNative, isCompact });
   const [retainedSelections, setRetainedSelections] = useState<RetainedWorkspaceSelection[]>(() =>
     activeSelection ? [{ selection: activeSelection, inactiveSince: null }] : [],
   );
@@ -240,9 +243,9 @@ function WorkspaceDeck({ recoveryRequested }: { recoveryRequested: boolean }) {
         currentEntries: retainedSelections,
         activeSelection,
         now: reconciliationNow,
-        maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({ isNative }),
+        maxMountedWorkspaces,
       }),
-    [activeSelection, reconciliationNow, retainedSelections],
+    [activeSelection, maxMountedWorkspaces, reconciliationNow, retainedSelections],
   );
   const renderedSelections = useMemo(
     () =>
@@ -277,12 +280,12 @@ function WorkspaceDeck({ recoveryRequested }: { recoveryRequested: boolean }) {
           currentEntries: current,
           activeSelection,
           now: Date.now(),
-          maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({ isNative }),
+          maxMountedWorkspaces,
         }),
       );
     }, expirationDelay + 1);
     return () => clearTimeout(timeout);
-  }, [activeSelection, nextRetainedSelections, reconciliationNow]);
+  }, [activeSelection, maxMountedWorkspaces, nextRetainedSelections, reconciliationNow]);
 
   return (
     <RenderProfile id="WorkspaceDeck">

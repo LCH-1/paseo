@@ -300,6 +300,24 @@ describe("workspace navigation", () => {
     expect(openedTabs).toEqual([]);
   });
 
+  it("does not reopen an archived agent with stale attention ahead of the existing conversation", () => {
+    const { input, overrides } = createWorkspaceWithConversation({ kind: "new_tab" });
+    const [active] = overrides.getSessionAgents();
+    const archived: Agent = {
+      ...active,
+      id: "archived",
+      archivedAt: new Date(),
+      requiresAttention: true,
+      attentionReason: "permission",
+    };
+    const { deps, openedTabs } = createFakeDeps({
+      ...overrides,
+      getSessionAgents: () => [archived, active],
+    });
+    navigateToWorkspace(input, deps);
+    expect(openedTabs.map(({ target }) => target)).toEqual([{ kind: "agent", agentId: active.id }]);
+  });
+
   it("defers an agent tab until a missing workspace is recovered", () => {
     const { deps, navigations, openedTabs } = createFakeDeps({
       getSessionWorkspaces: () => new Map(),
