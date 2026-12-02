@@ -515,7 +515,7 @@ export async function discover(
             key: profile.key,
             ...(profile.label ? { label: profile.label } : {}),
             harness,
-            input,
+            input: { ...input, accountKey: profile.key },
           },
         ];
       } catch {
@@ -779,16 +779,14 @@ async function usageFor(
       expiresAt: new Date(credentials.expires).toISOString(),
       refreshedBy,
     });
-  const profile = await cachedProfile(
-    credentials.oauth.accessToken,
-    (credentialLookup.now ?? Date.now)(),
-  );
-  if (profile && "status" in profile)
-    return unavailable({ kind: "rejected", status: profile.status, refreshedBy });
-
   const { oauth } = credentials;
+  const now = credentialLookup.now ?? Date.now;
+  const rejected = await verifyLoginAccount(oauth.accessToken, input.accountKey, fetchApi, now);
+  if (rejected !== undefined)
+    return unavailable({ kind: "rejected", status: rejected, refreshedBy });
+
   const plan = buildClaudePlan(oauth.subscriptionType, oauth.rateLimitTier);
-  const resp = await callClaudeApi(oauth.accessToken, fetchApi, credentialLookup.now ?? Date.now);
+  const resp = await callClaudeApi(oauth.accessToken, fetchApi, now);
 
   if (typeof resp === "number") return unavailable({ kind: "rejected", status: resp, refreshedBy });
   if ("status" in resp) return resp;
@@ -957,9 +955,21 @@ const profileCache = new Map<
   { at: number; ttl: number; result: Promise<ClaudeIdentity> }
 >();
 
-function cachedProfile(token: string, now: number): Promise<ClaudeIdentity> | undefined {
-  pruneProfileCache(now);
-  return profileCache.get(hashAccountKey(token))?.result;
+async function verifyLoginAccount(
+  token: string,
+  accountKey: string | undefined,
+  fetchApi: typeof fetch,
+  now: () => number,
+): Promise<number | undefined> {
+  pruneProfileCache(now());
+  const profile = accountKey
+    ? await readProfile(token, fetchApi, now, IDENTITY_TTL_MS)
+    : await profileCache.get(hashAccountKey(token))?.result;
+  if (profile && "status" in profile) return profile.status;
+  if (accountKey && profile?.key !== accountKey)
+    throw new Error(
+      "This Claude login now belongs to a different account. Refresh the usage list.",
+    );
 }
 
 function pruneProfileCache(now: number): void {

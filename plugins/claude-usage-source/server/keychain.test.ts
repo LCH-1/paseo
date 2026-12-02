@@ -142,7 +142,10 @@ describe("Claude credential routes", () => {
         {
           key: "fixture-account.fixture-org",
           harness: "Claude",
-          input: { route: { store: "claude", path: join(dir, ".credentials.json") } },
+          input: {
+            route: { store: "claude", path: join(dir, ".credentials.json") },
+            accountKey: "fixture-account.fixture-org",
+          },
         },
       ]);
       expect(
@@ -198,7 +201,10 @@ describe("Claude credential routes", () => {
         {
           key: "fixture-account.fixture-org",
           harness: "Claude",
-          input: { route: { store: "keychain", service: SERVICE, account: "fixture" } },
+          input: {
+            route: { store: "keychain", service: SERVICE, account: "fixture" },
+            accountKey: "fixture-account.fixture-org",
+          },
         },
       ]);
       held = { claudeAiOauth: { accessToken: "fixture-daemon-keychain", expiresAt: 0 } };
@@ -225,7 +231,10 @@ describe("Claude credential routes", () => {
         {
           key: "fixture-account.fixture-org",
           harness: "Claude",
-          input: { route: { store: "claude", path: file } },
+          input: {
+            route: { store: "claude", path: file },
+            accountKey: "fixture-account.fixture-org",
+          },
         },
       ]);
       writeFileSync(

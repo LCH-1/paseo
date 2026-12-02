@@ -855,6 +855,29 @@ it("subscription profiles are asked again after a minute even while discovery ke
   }
 });
 
+it("reuses the discovered identity for usage and rejects a login replaced by another account", async () => {
+  const lookup = { ...tokenLookup("bound-login-first"), platform: "linux" as const, now: () => 0 };
+  const profiles: string[] = [];
+  const usages: string[] = [];
+  const api: typeof fetch = async (url, init) => {
+    const token = new Headers(init?.headers).get("Authorization")!.slice("Bearer ".length);
+    if (String(url).endsWith("/profile")) {
+      profiles.push(token);
+      return jsonResponse({ account: { uuid: token }, organization: { uuid: "org" } });
+    }
+    usages.push(token);
+    return jsonResponse(makeClaudeResponse());
+  };
+  const [account] = await discover({ kind: "global" }, lookup, api);
+  const input = inputSchema.parse(account!.input);
+  expect((await fetchUsage(input, api, lookup)).status).toBe("available");
+  expect(profiles).toEqual(["bound-login-first"]);
+  writeClaudeCredentials(lookup.claudeHome, "bound-login-second");
+  await expect(fetchUsage(input, api, lookup)).rejects.toThrow("different account");
+  expect(profiles).toEqual(["bound-login-first", "bound-login-second"]);
+  expect(usages).toEqual(["bound-login-first"]);
+});
+
 it("discovery asks the vendor about each login at the same time and keeps their order", async () => {
   const directory = mkdtempSync(join(tmpdir(), "usage-parallel-identity-"));
   try {
@@ -1043,6 +1066,7 @@ it("discovers a Pi OAuth login independently of the CLI login", async () => {
       async () => jsonResponse({ account: { uuid: "pi-account" }, organization: { uuid: "org" } }),
     );
     expect(inputs.map((account) => account.input)).toContainEqual({
+      accountKey: "pi-account.org",
       route: { store: "pi", path: join(directory, ".pi", "agent", "auth.json") },
     });
   } finally {
@@ -1096,7 +1120,9 @@ async function accountFor(
   lookup: Parameters<typeof discover>[0] = {},
 ) {
   const accounts = await discover({ kind: "global" }, { ...lookup, now }, fetchApi);
-  const account = accounts.find((candidate) => isDeepStrictEqual(candidate.input, input));
+  const account = accounts.find((candidate) =>
+    isDeepStrictEqual(inputSchema.parse(candidate.input).route, input.route),
+  );
   if (!account) throw new Error("Expected discovered login");
   return { key: account.key, ...(account.label ? { label: account.label } : {}) };
 }
@@ -1294,7 +1320,7 @@ it("session discovery reads only its Claude home and excludes foreign sessions",
         key: "session-account.org",
         label: "session@example.test",
         harness: "Claude",
-        input: credentialInput(home),
+        input: { ...credentialInput(home), accountKey: "session-account.org" },
       },
     ]);
     await discover(scope, lookup, api);
