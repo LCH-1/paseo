@@ -71,6 +71,8 @@ CLAUDE.local.md
 **/.tanstack/
 
 # Local agent/tooling artifacts (do not commit)
+.local/
+.vitest-attachments/
 PLAN.md
 .valknut/
 valknut-report.html/
