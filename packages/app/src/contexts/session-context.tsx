@@ -219,6 +219,9 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   const setPendingPermissions = useSessionStore((state) => state.setPendingPermissions);
   const updateSessionServerInfo = useSessionStore((state) => state.updateSessionServerInfo);
   const setViewedTimelineSync = useSessionStore((state) => state.setViewedTimelineSync);
+  const viewedTimelineSync = useSessionStore(
+    (state) => state.sessions[serverId]?.viewedTimelineSync ?? null,
+  );
 
   // Track focused agent for heartbeat
   const focusedAgentId = useSessionStore(
@@ -469,8 +472,10 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   }, [client, serverId, setInitializingAgents, setViewedTimelineSync, voiceRuntime]);
 
   useEffect(() => {
-    viewedTimelineSyncRef.current?.setConnected(isConnected);
-  }, [isConnected]);
+    if (viewedTimelineSync === viewedTimelineSyncRef.current) {
+      viewedTimelineSync?.setConnected(isConnected);
+    }
+  }, [isConnected, viewedTimelineSync]);
 
   // Daemon message handlers - directly update Zustand store
   useEffect(() => {
