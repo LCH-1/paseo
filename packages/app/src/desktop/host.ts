@@ -142,6 +142,7 @@ export interface DesktopEventsBridge {
 
 export interface DesktopAgentNavigationBridge {
   ready?: () => Promise<{ serverId: string; agentId: string } | null>;
+  reportProjectMatch?: (requestId: string, workspaceId: string | null) => Promise<void>;
 }
 
 export type DesktopBrowserShortcutEvent =

@@ -129,7 +129,11 @@ import {
   parseAgentDeepLink,
   type AgentDeepLinkTarget,
 } from "@getpaseo/protocol/agent-deep-link";
-import { AgentNavigationInbox, parseAgentDeepLinkFromArgv } from "./agent-navigation.js";
+import {
+  AgentNavigationInbox,
+  AgentProjectLookup,
+  parseAgentDeepLinkFromArgv,
+} from "./agent-navigation.js";
 import { createWindowSessionStore, type SavedDesktopWindow } from "./settings/window-session.js";
 import { createWindowSessionManager, type SessionWindow } from "./window/window-session-manager.js";
 import { loadWindowsVirtualDesktop } from "./window/windows-virtual-desktop.js";
@@ -156,6 +160,7 @@ const DESKTOP_WINDOW_CHROME_MODE = resolveDesktopWindowChromeMode({
 const UPDATE_QUIT_DEADLINE_MS = 5_000;
 const pendingBrowserWindowOpenRequests = new PendingBrowserWindowOpenRequests();
 const agentNavigationInbox = new AgentNavigationInbox();
+const agentProjectLookup = new AgentProjectLookup();
 
 // A second-instance launch can arrive before the packaged protocol handler,
 // IPC handlers, and first window exist. Wait for full bootstrap, not just
@@ -422,8 +427,16 @@ ipcMain.handle("paseo:get-pending-open-project", (event) => {
 });
 
 ipcMain.handle("paseo:agent-navigation:ready", (event) => {
+  agentProjectLookup.windowReady(event.sender.id);
   return agentNavigationInbox.windowReady(event.sender.id);
 });
+ipcMain.handle(
+  "paseo:agent-navigation:project-match",
+  (event, requestId: unknown, workspaceId: unknown) => {
+    if (event.senderFrame !== event.sender.mainFrame) return;
+    agentProjectLookup.report(event.sender.id, requestId, workspaceId);
+  },
+);
 
 ipcMain.handle("paseo:browser:register-attached", (event, rawInput: unknown) => {
   const input = readAttachedBrowserInput(rawInput);
@@ -1075,6 +1088,35 @@ desktopWindowOwner = createDesktopWindowOwner<AgentDeepLinkTarget>({
     if (!win || projectWindowIds.has(win.webContents.id)) return null;
     return ownedDesktopWindow(win);
   },
+  async findProjectWindow(target) {
+    const candidates = BrowserWindow.getAllWindows().filter(
+      (win) =>
+        !win.isDestroyed() &&
+        projectWindowIds.get(win.webContents.id)?.serverId === target.serverId,
+    );
+    const match = await agentProjectLookup.find(
+      candidates.map((win) => ({
+        id: win.webContents.id,
+        probe: (requestId) =>
+          win.webContents.send("paseo:event:find-agent-project", {
+            requestId,
+            serverId: target.serverId,
+            agentId: target.agentId,
+          }),
+      })),
+    );
+    const win =
+      match &&
+      candidates.find(
+        (candidate) => !candidate.isDestroyed() && candidate.webContents.id === match.id,
+      );
+    return win && match
+      ? {
+          window: ownedDesktopWindow(win),
+          target: { ...target, workspaceId: match.workspaceId, pin: true },
+        }
+      : null;
+  },
   agentRoute: buildAgentDeepLinkRoute,
   deliverAgent: (webContentsId, target) =>
     agentNavigationInbox.deliverOrQueue(webContentsId, target),
@@ -1183,6 +1225,13 @@ async function bootstrap(): Promise<void> {
 
   await app.whenReady();
   if (app.isPackaged) {
+    if (
+      process.platform === "win32" &&
+      !app.getApplicationNameForProtocol("paseo://h") &&
+      !app.setAsDefaultProtocolClient("paseo")
+    ) {
+      log.warn("[window] Windows did not register Paseo agent links");
+    }
     virtualDesktop = loadWindowsVirtualDesktop(process.resourcesPath, (error) =>
       log.warn("[window-session] Windows virtual desktop support is unavailable", error),
     );
@@ -1319,12 +1368,15 @@ async function bootstrap(): Promise<void> {
   });
   const initialAgentNavigation = pendingAgentNavigation;
   pendingAgentNavigation = null;
-  if (!windowSessionManager.hasOpenWindows() || initialAgentNavigation || pendingOpenProjectPath) {
+  if (
+    (!windowSessionManager.hasOpenWindows() && !initialAgentNavigation) ||
+    pendingOpenProjectPath
+  ) {
     await desktopWindowOwner.openPrimary({
-      initialRoute: initialAgentNavigation ? buildAgentDeepLinkRoute(initialAgentNavigation) : null,
       pendingProjectPath: pendingOpenProjectPath,
     });
   }
+  if (initialAgentNavigation) await desktopWindowOwner.openOrFocusAgent(initialAgentNavigation);
   pendingOpenProjectPath = null;
 
   // Protocol + IPC handlers and the first window now exist: release any
