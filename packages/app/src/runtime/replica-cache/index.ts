@@ -1,8 +1,5 @@
 import { z } from "zod";
-import {
-  findMountedWindowStart,
-  MAX_MOUNTED_TURN_STREAM_ITEMS,
-} from "@/agent-stream/history-window";
+import { MAX_MOUNTED_TURN_STREAM_ITEMS } from "@/agent-stream/history-window";
 import {
   AgentBackgroundWorkSummarySchema,
   AgentMetricSchema,
@@ -881,16 +878,24 @@ function serializeTimeline(timeline: CachedTimeline): StoredTimeline | null {
   const canonicalItems = timeline.items.filter(
     (item) => item.kind !== "user_message" || !isUnreconciledLocalUserMessage(item),
   );
-  const windowStart = findMountedWindowStart({
-    items: canonicalItems,
-    minMountedCount: MAX_TIMELINE_ITEMS,
-    maxMountedCount: MAX_MOUNTED_TURN_STREAM_ITEMS,
-  });
+  const turnFloor = Math.max(0, canonicalItems.length - MAX_MOUNTED_TURN_STREAM_ITEMS);
   const items: StoredTimelineItem[] = [];
-  for (let index = windowStart; index < canonicalItems.length; index += 1) {
-    const item = serializeTimelineItem(canonicalItems[index]!);
-    if (item) items.push(item);
+  let boundaryTurnId: string | undefined;
+  for (let index = canonicalItems.length - 1; index >= 0; index -= 1) {
+    const entry = canonicalItems[index]!;
+    if (
+      items.length >= MAX_TIMELINE_ITEMS &&
+      (index < turnFloor || !boundaryTurnId || entry.turnId !== boundaryTurnId)
+    ) {
+      break;
+    }
+    const item = serializeTimelineItem(entry);
+    if (item) {
+      items.push(item);
+      boundaryTurnId = entry.turnId ?? undefined;
+    }
   }
+  items.reverse();
   const range = timeline.range;
   const canPersistCoverage =
     range !== null &&
