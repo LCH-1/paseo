@@ -50,6 +50,15 @@ test("lists built-in and subprocess usage; validates input and isolates fetch er
     expect(
       (await client.listUsageReports({ reportIds: ["fixture:throws"] })).reports[0]?.report.status,
     ).toBe("error");
+    const limited = (
+      await client.listUsageReports({ reportIds: ["fixture:throws"], forceRefresh: true })
+    ).reports[0];
+    expect(limited?.report).toMatchObject({
+      status: "error",
+      error: "Rate limited",
+      retryAt: expect.any(String),
+    });
+    expect(limited?.loginErrors?.[0]?.report).toEqual(limited?.report);
     const expired = first.reports.find((entry) => entry.id === "fixture:expired");
     expect(expired?.report).toEqual({
       status: "unavailable",

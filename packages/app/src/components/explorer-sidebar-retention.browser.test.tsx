@@ -1,4 +1,4 @@
-import React, { act, useEffect, useRef, useState } from "react";
+import React, { act, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { RetainedPanel } from "./retained-panel";
@@ -12,9 +12,16 @@ const chrome = vi.hoisted(() => ({
 vi.mock("@/components/ui/pane-content-toolbar", () => chrome);
 vi.mock("@/components/ui/icon-button-chrome", () => chrome);
 
+const containerStyle = { flex: 1, display: "flex" };
+const contentStyle = { flex: 1 };
+
 function RetainedExplorer({ active }: { active: boolean }) {
   const container = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
+  const dockStyle = useMemo(
+    () => ({ width: resolveExplorerSidebarWidth({ requestedWidth: 900, containerWidth: width }) }),
+    [width],
+  );
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
       const measured = readRenderedContainerSize({
@@ -31,17 +38,12 @@ function RetainedExplorer({ active }: { active: boolean }) {
     <RetainedPanel active={active}>
       <div
         ref={container}
-        style={{ flex: 1, display: "flex" }}
+        style={containerStyle}
         data-testid="measured-container"
         data-width={width}
       >
-        <div style={{ flex: 1 }} />
-        <div
-          data-testid="explorer-dock"
-          style={{
-            width: resolveExplorerSidebarWidth({ requestedWidth: 900, containerWidth: width }),
-          }}
-        />
+        <div style={contentStyle} />
+        <div data-testid="explorer-dock" style={dockStyle} />
       </div>
     </RetainedPanel>
   );

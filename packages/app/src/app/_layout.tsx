@@ -64,7 +64,11 @@ import { WorkspaceShortcutTargetsSubscriber } from "@/components/workspace-short
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { HostChooserModal, useHostChooser } from "@/hosts/host-chooser";
 import { HostConfirmationSheet } from "@/hosts/host-confirmation-sheet";
-import { getIsElectronRuntime, HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
+import {
+  getIsElectronRuntime,
+  HEADER_INNER_HEIGHT,
+  useIsCompactFormFactor,
+} from "@/constants/layout";
 import {
   canDesktopAppSidebarShare,
   resolveDesktopAppChromeLayout,
@@ -111,6 +115,7 @@ import { useKeyboardShortcuts } from "@/keyboard/use-shortcuts";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { useCompactWebViewportZoomLock } from "@/hooks/use-compact-web-viewport-zoom-lock";
 import { useOpenProject } from "@/hooks/use-open-project";
+import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useOpenAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelsProvider, useIsMobilePanelActive } from "@/mobile-panels/provider";
@@ -209,6 +214,7 @@ function LegacyFavoriteProfileMigrationBootstrap({
 
 function HostSessionManager() {
   const hosts = useHosts();
+  const projectHostId = getDesktopHost()?.projectWindow?.serverId;
 
   if (hosts.length === 0) {
     return null;
@@ -216,11 +222,33 @@ function HostSessionManager() {
 
   return (
     <>
+      {projectHostId ? (
+        <ProjectWindowPluginHost projectHostId={projectHostId} hosts={hosts} />
+      ) : null}
       {hosts.map((daemon) => (
         <ManagedDaemonSession key={daemon.serverId} daemon={daemon} />
       ))}
     </>
   );
+}
+
+function ProjectWindowPluginHost({
+  projectHostId,
+  hosts,
+}: {
+  projectHostId: string;
+  hosts: HostProfile[];
+}) {
+  const localHostId = useLocalDaemonServerId();
+  const needsLocalHost =
+    localHostId !== null &&
+    localHostId !== projectHostId &&
+    hosts.some((host) => host.serverId === localHostId);
+
+  useEffect(() => {
+    if (needsLocalHost) return getHostRuntimeStore().acquireConnectionDemand(localHostId);
+  }, [localHostId, needsLocalHost]);
+  return null;
 }
 
 export function useEarliestOnlineHostServerId(): string | null {
@@ -281,6 +309,16 @@ function HostRuntimeBootstrapProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const store = getHostRuntimeStore();
     return bindHostRuntimeAppState(store, AppState);
+  }, []);
+
+  useEffect(() => {
+    if (process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY !== "1") return;
+    const store = getHostRuntimeStore();
+    const online = () => {
+      if (store.isHostRegistryLoaded()) void store.refreshManagedHosts();
+    };
+    window.addEventListener("online", online);
+    return () => window.removeEventListener("online", online);
   }, []);
 
   // The desktop app reports a locked session, which Chromium misses when the app started locked.

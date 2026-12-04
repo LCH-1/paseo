@@ -652,11 +652,8 @@ function readStoredHost(entry: unknown): StoredHostRead | null {
   const now = new Date().toISOString();
   const label = normalizeHostLabel(record.label, serverId);
   const preferredConnectionId =
-    record.preferredConnectionId !== null &&
-    record.preferredConnectionId !== undefined &&
-    connections.some((connection) => connection.id === record.preferredConnectionId)
-      ? record.preferredConnectionId
-      : (connections[0]?.id ?? null);
+    connections.find((connection) => connection.id === record.preferredConnectionId)?.id ??
+    connections[0].id;
 
   return {
     profile: {

@@ -79,8 +79,6 @@ export async function reloadAgent(
 
     const result = await client.refreshAgent(agent.id);
 
-    await client.close();
-
     return {
       type: "single",
       data: {
@@ -91,8 +89,6 @@ export async function reloadAgent(
       schema: reloadSchema,
     };
   } catch (err) {
-    await client.close().catch(() => {});
-
     if (err && typeof err === "object" && "code" in err) {
       throw err;
     }
@@ -103,5 +99,7 @@ export async function reloadAgent(
       message: `Failed to reload agent: ${message}`,
     };
     throw error;
+  } finally {
+    await client.close().catch(() => undefined);
   }
 }

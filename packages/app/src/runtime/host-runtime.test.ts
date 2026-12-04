@@ -3710,6 +3710,56 @@ describe("HostRuntimeStore", () => {
     }
   });
 
+  it("loads usable profiles and connections and retains unrecognized rows through a settings save", async () => {
+    const key = "@paseo:daemon-registry";
+    const extra = { type: "next-transport", address: "example.invalid" };
+    const healthy = makeHost({ serverId: "healthy" });
+    const partial = {
+      ...makeHost({ serverId: "partial" }),
+      connections: [...healthy.connections, extra],
+    };
+    const invalid = { serverId: "damaged", connections: [{ type: "directSocket", path: "" }] };
+    const future = { ...makeHost({ serverId: "future" }), newerProperty: { version: 2 } };
+    const storage = createMemoryHostRuntimeStorage({
+      [key]: JSON.stringify([invalid, healthy, future, partial]),
+      "@paseo:e2e": "1",
+    });
+    const store = createAppearanceStore(storage);
+    try {
+      await store.boot();
+      expect(store.getHosts().map((host) => host.serverId)).toEqual(["healthy", "partial"]);
+      const restoredConnections = store.getHosts()[0].connections;
+      expect(store.getHosts()[1].connections).toEqual(restoredConnections);
+      await store.setHostColor("partial", "teal");
+      const saved = JSON.parse((await storage.getItem(key))!);
+      expect(saved).toContainEqual(invalid);
+      expect(saved).toContainEqual(future);
+      expect(saved.find((entry: HostProfile) => entry.serverId === "partial")).toMatchObject({
+        connections: [...restoredConnections, extra],
+        appearance: { color: "teal" },
+      });
+      expect(await storage.getItem(key + ":unrecognized")).toBeNull();
+    } finally {
+      store.syncHosts([]);
+    }
+  });
+
+  it("preserves an unrecognized registry document before a replacement save", async () => {
+    const key = "@paseo:daemon-registry";
+    const future = JSON.stringify({ version: 3, hostProfiles: [] });
+    const storage = createMemoryHostRuntimeStorage({ [key]: future, "@paseo:e2e": "1" });
+    const store = createAppearanceStore(storage);
+    try {
+      await store.boot();
+      expect(store.getHosts()).toEqual([]);
+      expect(await storage.getItem(key)).toBe(future);
+      await store.setHostColor("unavailable", "teal");
+      expect(await storage.getItem(key + ":unrecognized")).toBe(future);
+    } finally {
+      store.syncHosts([]);
+    }
+  });
+
   it("exposes the default appearance for a host stored before the field existed", async () => {
     const storage = createMemoryHostRuntimeStorage();
     await storage.setItem(
@@ -4010,7 +4060,9 @@ describe("HostRuntimeStore", () => {
     await fakeClient.waitForFetches(1);
     await vi.waitFor(() => {
       const snapshot = store.getSnapshot(host.serverId);
-      expect(snapshot?.agentDirectoryStatus, snapshot?.agentDirectoryError ?? undefined).toBe("ready");
+      expect(snapshot?.agentDirectoryStatus, snapshot?.agentDirectoryError ?? undefined).toBe(
+        "ready",
+      );
     });
 
     expect(fakeClient.fetchAgentsCalls).toHaveLength(1);
@@ -6390,6 +6442,108 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     );
 
     store.syncHosts([]);
+  });
+
+  it("skips probing the phone's loopback when the private relay web app starts", async () => {
+    vi.stubEnv("EXPO_PUBLIC_SAME_ORIGIN_RELAY", "1");
+    try {
+      const connectToDaemon = vi.fn();
+      const store = new HostRuntimeStore({
+        deps: {
+          connectToDaemon,
+          readInitialConnectionHint: () => null,
+          createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+          getClientId: async () => "cid_test_runtime",
+        },
+        storage: createMemoryHostRuntimeStorage(),
+      });
+      await store.boot();
+      expect(store.isHostRegistryLoaded()).toBe(true);
+      expect(connectToDaemon).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("loads managed host identities without probing them first and preserves saved profiles on reopen", async () => {
+    vi.stubEnv("EXPO_PUBLIC_SAME_ORIGIN_RELAY", "1");
+    vi.stubGlobal("location", new URL("https://private.invalid:8444"));
+    const entry = (serverId: string, byte: number) => ({
+      label: "Managed " + serverId,
+      offer: {
+        v: 2,
+        serverId,
+        daemonPublicKeyB64: Buffer.alloc(32, byte).toString("base64"),
+        relay: { endpoint: "relay.paseo.sh:443" },
+      },
+    });
+    const first = entry("srv_first", 1);
+    const second = entry("srv_second", 2);
+    const pending = createDeferred<Response>();
+    const fetchManifest = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockReturnValueOnce(pending.promise);
+    vi.stubGlobal("fetch", fetchManifest);
+    const storage = createMemoryHostRuntimeStorage();
+    const deps = makeDeps({ "relay:wss:relay.paseo.sh:443": new Error("offline") }, []);
+    const store = new HostRuntimeStore({ storage, deps });
+    const reopened = new HostRuntimeStore({ storage, deps });
+    try {
+      await store.boot();
+      expect(store.getHosts()).toEqual([]);
+      expect(store.isHostRegistryLoaded()).toBe(true);
+      expect(fetchManifest).toHaveBeenCalledWith(
+        "/_paseo/managed-hosts",
+        expect.objectContaining({
+          method: "POST",
+          cache: "no-store",
+          credentials: "same-origin",
+          mode: "same-origin",
+          redirect: "error",
+          headers: { "Content-Type": "application/json", "X-Paseo-Managed": "1" },
+          body: "{}",
+        }),
+      );
+      const firstRequest = store.refreshManagedHosts();
+      expect(store.refreshManagedHosts()).toBe(firstRequest);
+      pending.resolve(Response.json({ hosts: [first, second, first, { invalid: true }] }));
+      await firstRequest;
+      expect(store.getHosts().map(({ serverId }) => serverId)).toEqual(["srv_first", "srv_second"]);
+      expect(store.getHosts()[1]?.label).toBe(second.label);
+      await store.refreshManagedHosts();
+      expect(fetchManifest).toHaveBeenCalledTimes(2);
+      await store.renameHost("srv_first", "Custom name");
+      await store.setHostPassword("srv_first", "test-password");
+      await store.upsertDirectConnection({ serverId: "srv_manual", endpoint: "manual-host:6767" });
+      const before = store.getHosts();
+      fetchManifest.mockResolvedValueOnce(
+        Response.json({
+          hosts: [
+            entry("srv_first", 3), // Same id, different key.
+            entry("srv_wrong", 2), // Same key, different id.
+            entry("srv_new", 4),
+          ],
+        }),
+      );
+      await reopened.boot();
+      await reopened.refreshManagedHosts();
+      expect(reopened.getHosts().slice(0, before.length)).toEqual(before);
+      expect(reopened.getHosts().map(({ serverId }) => serverId)).toEqual([
+        "srv_first",
+        "srv_second",
+        "srv_manual",
+        "srv_new",
+      ]);
+      expect(JSON.parse((await storage.getItem("@paseo:daemon-registry")) ?? "[]")).toEqual(
+        reopened.getHosts(),
+      );
+    } finally {
+      store.syncHosts([]);
+      reopened.syncHosts([]);
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("does not infer window.location.host when no explicit hint is present", async () => {

@@ -21,6 +21,10 @@ interface DesktopWindowOwnerPort<TAgentTarget> {
   }): Promise<OwnedDesktopWindow<TAgentTarget>>;
   windows(): OwnedDesktopWindow<TAgentTarget>[];
   focusedWindow(): OwnedDesktopWindow<TAgentTarget> | null;
+  findProjectWindow?(target: TAgentTarget): Promise<{
+    window: OwnedDesktopWindow<TAgentTarget>;
+    target: TAgentTarget;
+  } | null>;
   agentRoute(target: TAgentTarget): string;
   deliverAgent(webContentsId: number, target: TAgentTarget): TAgentTarget | null;
 }
@@ -75,9 +79,13 @@ export function createDesktopWindowOwner<TAgentTarget>(
         sourceWindowId: input.sourceWindowId,
       }),
     async openOrFocusAgent(target) {
+      const project = await port.findProjectWindow?.(target);
       const windows = port.windows();
       const window =
-        port.focusedWindow() ?? windows.find((candidate) => candidate.isVisible()) ?? windows[0];
+        (project && !project.window.isDestroyed() ? project.window : null) ??
+        port.focusedWindow() ??
+        windows.find((candidate) => candidate.isVisible()) ??
+        windows[0];
       if (!window || window.isDestroyed()) {
         if (!agentWindowCreation) {
           agentWindowCreation = owner
@@ -95,7 +103,10 @@ export function createDesktopWindowOwner<TAgentTarget>(
       if (window.isMinimized()) window.restore();
       window.show();
       window.focus();
-      const deliverable = port.deliverAgent(window.webContentsId, target);
+      const deliverable = port.deliverAgent(
+        window.webContentsId,
+        window === project?.window ? project.target : target,
+      );
       if (deliverable) window.sendAgent(deliverable);
     },
     async restoreWhenActivated() {

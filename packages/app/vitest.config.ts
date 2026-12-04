@@ -193,6 +193,9 @@ export default defineConfig({
     },
     // Bundle the CJS dependencies of the excluded gesture-handler package for the browser.
     include: [
+      "react",
+      "react-dom/client",
+      "react-native",
       "react/jsx-runtime",
       "react/compiler-runtime",
       "expo-router/react-navigation",

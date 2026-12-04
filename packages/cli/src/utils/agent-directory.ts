@@ -24,7 +24,8 @@ export async function fetchAllAgents(
   client: AgentDirectoryClient,
   options: Omit<FetchAgentsOptions, "page" | "sort" | "subscribe"> = {},
 ): Promise<AgentSnapshotPayload[]> {
-  const agents: AgentSnapshotPayload[] = [];
+  const agents = new Map<string, AgentSnapshotPayload>();
+  const seenCursors = new Set<string>();
   let cursor: string | undefined;
   // createdAt never changes, so agents cannot move past the cursor while the pages are read.
   do {
@@ -33,10 +34,14 @@ export async function fetchAllAgents(
       sort: [{ key: "created_at", direction: "desc" }],
       page: { limit: 200, ...(cursor ? { cursor } : {}) },
     });
-    agents.push(...payload.entries.map((entry) => entry.agent));
+    for (const { agent } of payload.entries) agents.set(agent.id, agent);
     cursor = payload.pageInfo.nextCursor ?? undefined;
+    if (cursor) {
+      if (seenCursors.has(cursor)) throw new Error("Agent listing repeated a page cursor");
+      seenCursors.add(cursor);
+    }
   } while (cursor);
-  return agents;
+  return [...agents.values()];
 }
 
 /**
@@ -53,6 +58,16 @@ export async function resolveAgentEntry(
     return null;
   }
 
+  // COMPAT(fullAgentIdExact): daemons before v0.16.0 resolve a full agent ID
+  // that matches no agent to an agent titled with it, so archive, detach and
+  // reload accept their answer only when it is that ID. Remove after 2027-05-15.
+  if (FULL_AGENT_UUID_PATTERN.test(trimmed)) {
+    const agentId = trimmed.toLowerCase();
+    const fetchResult = await client.fetchAgent({ agentId });
+    return fetchResult?.agent.id === agentId && !fetchResult.agent.internal
+      ? fetchResult.agent
+      : null;
+  }
   const agents = await fetchAllAgents(client, { filter: { includeArchived: true } });
   const listedId = resolveAgentId(agentIdArg, agents);
   if (listedId) {
@@ -62,14 +77,6 @@ export async function resolveAgentEntry(
     }
   }
 
-  // COMPAT(fullAgentIdExact): daemons before v0.16.0 resolve a full agent ID
-  // that matches no agent to an agent titled with it, so archive, detach and
-  // reload accept their answer only when it is that ID. Remove after 2027-05-15.
-  if (FULL_AGENT_UUID_PATTERN.test(trimmed)) {
-    const agentId = trimmed.toLowerCase();
-    const fetchResult = await client.fetchAgent({ agentId });
-    return fetchResult?.agent.id === agentId ? fetchResult.agent : null;
-  }
   const fetchResult = await client.fetchAgent({ agentId: trimmed });
   return fetchResult?.agent ?? null;
 }

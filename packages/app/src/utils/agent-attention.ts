@@ -39,7 +39,7 @@ export function pickAttentionAgent(agents: Agent[]): string | null {
       continue;
     }
 
-    if (agent.parentAgentId) {
+    if (agent.parentAgentId || agent.archivedAt) {
       continue;
     }
 

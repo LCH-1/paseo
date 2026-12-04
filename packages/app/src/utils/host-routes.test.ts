@@ -100,6 +100,7 @@ describe("workspace route parsing", () => {
       kind: "agent",
       agentId: "agent-1",
     });
+    expect(parseWorkspaceOpenIntent("conversation")).toEqual({ kind: "conversation" });
     expect(parseWorkspaceOpenIntent("terminal:term-1")).toEqual({
       kind: "terminal",
       terminalId: "term-1",

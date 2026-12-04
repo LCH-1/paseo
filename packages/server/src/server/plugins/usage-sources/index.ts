@@ -92,6 +92,12 @@ type RenewalReason = "forced" | Exclude<HostGroupState, "fresh">;
  */
 type FetchMode = "cached" | "forced" | "renewed";
 
+interface CachedUsageReport {
+  at: number;
+  entry: UsageReportEntry;
+  retryAt?: number;
+}
+
 interface RunningFetch {
   request: Promise<UsageReportEntry>;
   /** Fetches are numbered as they start, so a forced query can tell which began after it. */
@@ -170,7 +176,7 @@ export class UsageSourceRegistry {
   private readonly defaults = new Map<UsageSource, HostDiscovery>();
   private readonly discovering = new Map<HostGroup, RunningHostDiscovery>();
   private readonly byAgent = new Map<string, AgentReports>();
-  private readonly cache = new Map<string, { at: number; entry: UsageReportEntry }>();
+  private readonly cache = new Map<string, CachedUsageReport>();
   private readonly successful = new Map<string, NonNullable<UsageReportEntry["lastSuccessful"]>>();
   private readonly pending = new Map<string, RunningFetch>();
   private fetchSeq = 0;
@@ -431,6 +437,7 @@ export class UsageSourceRegistry {
           reason === "forced" || (windowEnding && answered[index] === true),
           startedAfter,
           report,
+          reason === "forced",
         ),
       );
       if (sources.length > 0)
@@ -477,12 +484,15 @@ export class UsageSourceRegistry {
     every: boolean,
     startedAfter: number,
     report: SourceCallReport,
+    forced: boolean,
   ): Promise<UsageReportEntry>[] {
     const found = this.defaults.get(source);
     if (!found || this.sources.get(source.id) !== source) return [];
     return [...found.reports.keys()].flatMap((id) => {
       const known = this.known.get(id);
       if (!known || (!every && !this.hostReportDue(id))) return [];
+      const retryAt = this.cache.get(cacheIdentity(id, known))?.retryAt;
+      if (!forced && retryAt !== undefined && retryAt > this.now()) return [];
       return [this.fetchId(id, known, "forced", false, startedAfter, report)];
     });
   }
@@ -517,9 +527,9 @@ export class UsageSourceRegistry {
       // A report about to reach the vendor again must use the login its store holds now, so a
       // report is fetched only by a renewal of its group.
       for (const id of found.reports.keys()) {
-        const age = this.fetchAge(id);
-        if (age === undefined || age >= this.ttlMs) return "expired";
-        if (age >= renewAt) state = "due";
+        const report = this.hostReportState(id, renewAt);
+        if (report === "expired") return "expired";
+        if (report === "due") state = "due";
       }
     }
     return state;
@@ -540,24 +550,37 @@ export class UsageSourceRegistry {
   /** Whether any of a group's reports is due; see `hostReportDue`. */
   private hostReportEnding(sources: UsageSource[]): boolean {
     return sources.some((source) =>
-      [...(this.defaults.get(source)?.reports.keys() ?? [])].some((id) => this.hostReportDue(id)),
+      [...(this.defaults.get(source)?.reports.keys() ?? [])].some((id) => {
+        const known = this.known.get(id);
+        const retryAt = known && this.cache.get(cacheIdentity(id, known))?.retryAt;
+        return retryAt === undefined && this.hostReportDue(id);
+      }),
     );
   }
 
   /** Whether a report is in its window's last part, or has nothing cached: named anew, or over. */
   private hostReportDue(id: string): boolean {
-    const age = this.fetchAge(id);
-    return age === undefined || age >= this.ttlMs - this.hostRenewAhead();
+    return this.hostReportState(id, this.ttlMs - this.hostRenewAhead()) !== "fresh";
   }
 
-  /** How long ago a report was fetched: 0 while a fetch runs, undefined when nothing is cached. */
-  private fetchAge(id: string): number | undefined {
+  private hostReportState(id: string, renewAt: number): HostGroupState {
     const known = this.known.get(id);
-    if (!known) return undefined;
+    if (!known) return "expired";
     const cacheKey = cacheIdentity(id, known);
-    if (this.pending.has(cacheKey)) return 0;
-    const cached = this.cache.get(cacheKey);
-    return cached === undefined ? undefined : this.now() - cached.at;
+    if (this.pending.has(cacheKey)) return "fresh";
+    return this.cacheState(this.cache.get(cacheKey), this.now(), renewAt);
+  }
+
+  private cacheState(
+    cached: CachedUsageReport | undefined,
+    now: number,
+    renewAt: number,
+  ): HostGroupState {
+    if (!cached) return "expired";
+    if (cached.retryAt !== undefined) return now < cached.retryAt ? "fresh" : "expired";
+    const age = now - cached.at;
+    if (age >= this.ttlMs) return "expired";
+    return age >= renewAt ? "due" : "fresh";
   }
 
   /**
@@ -866,13 +889,9 @@ export class UsageSourceRegistry {
     const shared =
       running && (mode === "cached" || running.seq > startedAfter) ? running : undefined;
     if (mode === "renewed" && shared) return shared.request.then(present);
-    if (mode !== "forced" && cached && this.now() - cached.at < this.ttlMs) {
-      if (
-        renewAhead &&
-        !running &&
-        this.now() - cached.at >= this.ttlMs - this.renewAheadMs &&
-        !this.renewedByHostGroup(cacheKey)
-      )
+    const state = this.cacheState(cached, this.now(), this.ttlMs - this.renewAheadMs);
+    if (mode !== "forced" && cached && state !== "expired") {
+      if (renewAhead && !running && state === "due" && !this.renewedByHostGroup(cacheKey))
         void this.fetchId(id, known, "forced", false, -1, this.noteBackgroundSlowCall);
       return Promise.resolve(present(cached.entry));
     }
@@ -943,9 +962,15 @@ export class UsageSourceRegistry {
   private writeCache(id: string, entry: UsageReportEntry): void {
     const at = this.now();
     for (const [cachedId, cached] of this.cache) {
-      if (at - cached.at >= this.ttlMs) this.cache.delete(cachedId);
+      if (this.cacheState(cached, at, this.ttlMs) === "expired") this.cache.delete(cachedId);
     }
-    this.cache.set(id, { at, entry });
+    const reports = entry.loginErrors?.map((login) => login.report) ?? [entry.report];
+    const retryAt = Math.min(
+      ...reports.flatMap((report) =>
+        report.status === "error" && report.retryAt ? [Date.parse(report.retryAt)] : [],
+      ),
+    );
+    this.cache.set(id, { at, entry, retryAt: Number.isFinite(retryAt) ? retryAt : undefined });
   }
 
   private async fetchBeforeDeadline(source: UsageSource, input: unknown): Promise<UsageReport> {

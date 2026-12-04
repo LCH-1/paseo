@@ -197,6 +197,7 @@ function runWorker(argv: string[]): void {
   // The conpty failure signal is process-scoped, not request-scoped. Serializing
   // creates keeps an async spawn failure attributable to exactly one request.
   let createTerminalQueue: Promise<void> = Promise.resolve();
+  const creatingTokens = new Set<string>();
 
   // node-pty completes its Windows conpty spawn asynchronously on a separate
   // conout worker thread. When that spawn fails (bad cwd, missing command, etc.)
@@ -444,8 +445,8 @@ function runWorker(argv: string[]): void {
     await persistRecord();
   }
 
-  function enqueueCreateTerminalRequest(message: TerminalCreateRequest): Promise<void> {
-    const nextRequest = createTerminalQueue.then(() => handleCreateTerminalRequest(message));
+  function inCreationQueue(operation: () => Promise<void>): Promise<void> {
+    const nextRequest = createTerminalQueue.then(operation);
     createTerminalQueue = nextRequest.catch(() => {});
     return nextRequest;
   }
@@ -462,8 +463,8 @@ function runWorker(argv: string[]): void {
         throw new Error("workspaceId is required");
       }
       const session = await manager.createTerminal({ ...message.options, workspaceId });
-      if (request.errorReported) {
-        session.kill();
+      if (request.errorReported || !creatingTokens.has(message.options.activityToken)) {
+        await session.killAndWait();
         return;
       }
       sessionsById.set(session.id, session);
@@ -481,6 +482,7 @@ function runWorker(argv: string[]): void {
       const state = terminalMetadata(session);
       sendToController({
         type: "terminalCreated",
+        activityToken: message.options.activityToken,
         terminal: toTerminalInfo(session),
         state,
       });
@@ -533,7 +535,29 @@ function runWorker(argv: string[]): void {
   async function handleRequest(message: TerminalWorkerRequest): Promise<void> {
     switch (message.type) {
       case "createTerminal": {
-        await enqueueCreateTerminalRequest(message);
+        const token = message.options.activityToken;
+        creatingTokens.add(token);
+        try {
+          await inCreationQueue(async () => {
+            if (creatingTokens.has(token)) await handleCreateTerminalRequest(message);
+          });
+        } finally {
+          creatingTokens.delete(token);
+        }
+        return;
+      }
+
+      case "cancelTerminalCreation": {
+        creatingTokens.delete(message.activityToken);
+        await inCreationQueue(async () => {
+          if (
+            manager.validateTerminalActivityToken(message.terminalId, message.activityToken) ===
+            "valid"
+          ) {
+            await manager.killTerminalAndWait(message.terminalId);
+          }
+        });
+        sendToController({ type: "response", requestId: message.requestId, ok: true });
         return;
       }
 

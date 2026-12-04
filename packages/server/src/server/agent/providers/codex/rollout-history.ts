@@ -713,6 +713,18 @@ interface DatedDirectory {
   key: string;
 }
 
+/** A directory snapshot shared only by the parent, forks and subagents of one history read. */
+export function createCodexRolloutDirectoryReader(): typeof readDirectoryIfPresent {
+  const directories = new Map<string, Promise<Dirent[]>>();
+  return (directory: string): Promise<Dirent[]> => {
+    const known = directories.get(directory);
+    if (known) return known;
+    const reading = readDirectoryIfPresent(directory);
+    directories.set(directory, reading);
+    return reading;
+  };
+}
+
 /**
  * Rollout files under `sessions/YYYY/MM/DD` from the local day before `sinceMs` on (all of them
  * without a time), then `archived_sessions`. Codex names a rollout by the local time its id was
@@ -721,6 +733,7 @@ interface DatedDirectory {
 async function listRolloutFiles(
   codexHome: string,
   sinceMs: number | null,
+  readDirectory: typeof readDirectoryIfPresent,
 ): Promise<RolloutFileName[]> {
   const since = sinceMs === null ? "" : localDayKey(new Date(sinceMs - 86_400_000));
   const sessions = path.join(codexHome, "sessions");
@@ -729,7 +742,7 @@ async function listRolloutFiles(
   for (const keyLength of [4, 6, 8]) {
     const next: DatedDirectory[] = [];
     for (const directory of directories) {
-      for (const entry of await readDirectoryIfPresent(directory.path)) {
+      for (const entry of await readDirectory(directory.path)) {
         const key = `${directory.key}${entry.name}`;
         if (entry.isDirectory() && key >= since.slice(0, keyLength)) {
           next.push({ path: path.join(directory.path, entry.name), key });
@@ -741,7 +754,7 @@ async function listRolloutFiles(
   directories.push({ path: path.join(codexHome, "archived_sessions"), key: "" });
   const files: RolloutFileName[] = [];
   for (const directory of directories) {
-    for (const entry of await readDirectoryIfPresent(directory.path)) {
+    for (const entry of await readDirectory(directory.path)) {
       const parsed = entry.isFile() ? parseRolloutFileName(directory.path, entry.name) : null;
       if (parsed) files.push(parsed);
     }
@@ -759,9 +772,13 @@ function selectRolloutFile(rolloutId: string, candidates: RolloutFileName[]): Ro
 }
 
 /** The rollout a thread reads from. After `thread/revert` only Codex's database knows which. */
-async function resolveThreadRollout(codexHome: string, threadId: string): Promise<RolloutFile> {
+async function resolveThreadRollout(
+  codexHome: string,
+  threadId: string,
+  readDirectory: typeof readDirectoryIfPresent,
+): Promise<RolloutFile> {
   if (!UUID.test(threadId)) throw new CodexRolloutUnavailableError(threadId, "not a thread id");
-  const owned = (await listRolloutFiles(codexHome, uuidV7Millis(threadId))).filter(
+  const owned = (await listRolloutFiles(codexHome, uuidV7Millis(threadId), readDirectory)).filter(
     (file) => file.threadId === threadId,
   );
   if (owned.some((file) => file.rolloutId !== threadId)) {
@@ -773,8 +790,12 @@ async function resolveThreadRollout(codexHome: string, threadId: string): Promis
   return selectRolloutFile(threadId, active.length > 0 ? active : owned);
 }
 
-async function resolveRolloutById(codexHome: string, rolloutId: string): Promise<RolloutFile> {
-  const files = (await listRolloutFiles(codexHome, uuidV7Millis(rolloutId))).filter(
+async function resolveRolloutById(
+  codexHome: string,
+  rolloutId: string,
+  readDirectory: typeof readDirectoryIfPresent,
+): Promise<RolloutFile> {
+  const files = (await listRolloutFiles(codexHome, uuidV7Millis(rolloutId), readDirectory)).filter(
     (file) => file.rolloutId === rolloutId,
   );
   return selectRolloutFile(rolloutId, files);
@@ -811,6 +832,7 @@ export interface CodexRolloutReadOptions {
   threadId: string;
   slicer: CodexHistorySlicer;
   projections?: CodexRolloutProjectionCache;
+  readDirectory?: typeof readDirectoryIfPresent;
 }
 
 async function loadProjection(
@@ -828,7 +850,8 @@ async function loadProjection(
 async function resolveLineage(options: CodexRolloutReadOptions): Promise<LineageSegment[]> {
   const segments: LineageSegment[] = [];
   const seen = new Set<string>();
-  let file = await resolveThreadRollout(options.codexHome, options.threadId);
+  const readDirectory = options.readDirectory ?? createCodexRolloutDirectoryReader();
+  let file = await resolveThreadRollout(options.codexHome, options.threadId, readDirectory);
   let end: HistoryPosition | null = null;
   for (;;) {
     if (seen.has(file.rolloutId)) throw new CodexRolloutUnavailableError(file.rolloutId, "cycle");
@@ -848,7 +871,7 @@ async function resolveLineage(options: CodexRolloutReadOptions): Promise<Lineage
     });
     if (!base) break;
     end = base;
-    file = await resolveRolloutById(options.codexHome, base.rolloutId);
+    file = await resolveRolloutById(options.codexHome, base.rolloutId, readDirectory);
   }
   return segments.toReversed();
 }

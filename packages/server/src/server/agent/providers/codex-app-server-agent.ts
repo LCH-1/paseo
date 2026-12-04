@@ -126,6 +126,7 @@ import {
   CodexHistorySlicer,
   CodexRolloutUnavailableError,
   codexRolloutUnchanged,
+  createCodexRolloutDirectoryReader,
   readCodexThreadFromRollouts,
   type CodexRolloutProjectionCache,
   type CodexRolloutStamp,
@@ -2434,11 +2435,11 @@ async function threadItemToTimelineEntries(
 
 type CodexThreadReadRequest = (threadId: string) => Promise<unknown>;
 const CODEX_PAGED_HISTORY = Symbol("codex-paged-history");
-type CodexPagedHistory = {
-  [CODEX_PAGED_HISTORY]: (
-    options: { readLatestTurn: boolean },
-  ) => ReturnType<typeof readCodexThreadHistory>;
-};
+interface CodexPagedHistory {
+  [CODEX_PAGED_HISTORY]: (options: {
+    readLatestTurn: boolean;
+  }) => ReturnType<typeof readCodexThreadHistory>;
+}
 
 function isCodexPagedHistory(value: unknown): value is CodexPagedHistory {
   return typeof value === "object" && value !== null && CODEX_PAGED_HISTORY in value;
@@ -2635,7 +2636,9 @@ async function loadCodexThreadHistoryTimeline(params: {
   };
 }
 
-function* iterCodexHistoryRows(turns: readonly CodexThreadHistoryTurn[]): Iterable<CodexHistoryRow> {
+function* iterCodexHistoryRows(
+  turns: readonly CodexThreadHistoryTurn[],
+): Iterable<CodexHistoryRow> {
   for (const { record, items } of turns) {
     for (const item of items) {
       yield {
@@ -2694,7 +2697,11 @@ async function readCodexThread(
 ): Promise<unknown> {
   if (!paginated) {
     try {
-      const response = await client.request("thread/read", { threadId, includeTurns: true }, timeoutMs);
+      const response = await client.request(
+        "thread/read",
+        { threadId, includeTurns: true },
+        timeoutMs,
+      );
       if (!codexResumeAnswerPaginated(response)) return response;
     } catch (error) {
       if (!(error instanceof CodexAppServerResponseTooLargeError)) throw error;
@@ -4448,23 +4455,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       const initialized = toObjectRecord(
         await client.request("initialize", buildCodexAppServerInitializeParams()),
       );
-      this.threadRollbackAvailable = codexServerHasThreadRollback(initialized?.userAgent);
-      const userAgent = typeof initialized?.userAgent === "string" ? initialized.userAgent : null;
-      this.supportsInstructionSnapshots =
-        userAgent !== null && codexVersionAtLeast(userAgent, [0, 121, 0]);
-      if (!this.currentThreadId && this.config.pluginAppendSystemPrompt?.length &&
-          !this.supportsInstructionSnapshots) {
-        throw new Error("Update Codex to 0.121.0 or newer to apply agent instruction updates.");
-      }
-      this.preferPagedHistoryRequests =
-        userAgent !== null &&
-        codexVersionAtLeast(userAgent, [0, 145, 0]) &&
-        !codexVersionAtLeast(userAgent, [0, 167, 0]);
-      this.supportsUnadvertisedFlex = typeof initialized?.userAgent === "string" &&
-        codexVersionAtLeast(initialized.userAgent, CODEX_UNADVERTISED_FLEX_MIN_VERSION);
-      this.resumeHoldsWholePaginatedThread = codexServerResumesWholePaginatedThread(
-        initialized?.userAgent,
-      );
+      this.configureAppServerFeatures(initialized?.userAgent);
       client.notify("initialized", {});
       phases.end("initializeMs");
 
@@ -4522,6 +4513,27 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
       throw error;
     }
+  }
+
+  private configureAppServerFeatures(rawUserAgent: unknown): void {
+    const userAgent = typeof rawUserAgent === "string" ? rawUserAgent : null;
+    this.threadRollbackAvailable = codexServerHasThreadRollback(rawUserAgent);
+    this.supportsInstructionSnapshots =
+      userAgent !== null && codexVersionAtLeast(userAgent, [0, 121, 0]);
+    if (
+      !this.currentThreadId &&
+      this.config.pluginAppendSystemPrompt?.length &&
+      !this.supportsInstructionSnapshots
+    ) {
+      throw new Error("Update Codex to 0.121.0 or newer to apply agent instruction updates.");
+    }
+    this.preferPagedHistoryRequests =
+      userAgent !== null &&
+      codexVersionAtLeast(userAgent, [0, 145, 0]) &&
+      !codexVersionAtLeast(userAgent, [0, 167, 0]);
+    this.supportsUnadvertisedFlex =
+      userAgent !== null && codexVersionAtLeast(userAgent, CODEX_UNADVERTISED_FLEX_MIN_VERSION);
+    this.resumeHoldsWholePaginatedThread = codexServerResumesWholePaginatedThread(rawUserAgent);
   }
 
   /**
@@ -4587,7 +4599,11 @@ export class CodexAppServerAgentSession implements AgentSession {
       answer !== null && !rootTurnStarted() && this.resumeAnswerStartsAtFirstTurn(answer, index)
         ? answer
         : null;
-    const threadReads = await this.loadPersistedHistory(this.client, resumedRoot, resumed?.response);
+    const threadReads = await this.loadPersistedHistory(
+      this.client,
+      resumedRoot,
+      resumed?.response,
+    );
     if (this.timelineHeld) this.dropHistoryReplay();
     return { source: "read", indexMiss, rootFromResume: resumedRoot !== null, threadReads };
   }
@@ -5092,6 +5108,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     const startedAt = performance.now();
     const slicer = new CodexHistorySlicer(() => !this.closed);
     const projections: CodexRolloutProjectionCache = new Map();
+    const readDirectory = createCodexRolloutDirectoryReader();
     const reads: CodexHistoryReadCounts = { live: 0, rollout: 0, appServer: 0, rolloutBytes: 0 };
     const rolloutStamps = new Map<string, CodexRolloutStamp>();
     const fallback: { client: CodexAppServerClient | null } = { client: null };
@@ -5116,6 +5133,7 @@ export class CodexAppServerAgentSession implements AgentSession {
           threadId: threadIdToRead,
           slicer,
           projections,
+          readDirectory,
         });
         reads.rollout += 1;
         reads.rolloutBytes += read.rolloutBytes;
@@ -5301,12 +5319,15 @@ export class CodexAppServerAgentSession implements AgentSession {
     const root: CodexRootHistoryRead = {
       threadId,
       subAgentRoutes,
-      index: history.shape === null ? null : {
-        rootShape: history.shape,
-        firstTurnId: history.firstTurnId,
-        latestTurnId: history.latestTurnId,
-        userMessageTurns,
-      },
+      index:
+        history.shape === null
+          ? null
+          : {
+              rootShape: history.shape,
+              firstTurnId: history.firstTurnId,
+              latestTurnId: history.latestTurnId,
+              userMessageTurns,
+            },
     };
     if (subAgents) this.rememberHistoryIndex(root, subAgents);
     return root;
@@ -5447,6 +5468,18 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
       replayed.push({ route: next.route, state, timeline });
     }
+    await this.emitRestoredSubAgentHistories(replayed, slicer);
+    return { registrations, complete };
+  }
+
+  private async emitRestoredSubAgentHistories(
+    replayed: readonly {
+      route: PersistedSubAgentRoute;
+      state: CodexSubAgentCallState;
+      timeline: readonly PersistedTimelineEntry[];
+    }[],
+    slicer: CodexHistorySlicer,
+  ): Promise<void> {
     // Settle nested cards before emitting the parent timelines that contain them.
     for (const { route, state } of replayed) {
       if (route.legacyCollaboration) route.entry.item = state.toolCall;
@@ -5458,7 +5491,6 @@ export class CodexAppServerAgentSession implements AgentSession {
         this.emitProviderSubagentTimeline(route.childThreadId, entry.item, entry.timestamp);
       }
     }
-    return { registrations, complete };
   }
 
   /** Resolves to the thread/resume answer when this call resumed the thread, otherwise null. */
@@ -6667,7 +6699,11 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
     });
     let timer: NodeJS.Timeout | undefined;
-    const interruptRequest = client.request("turn/interrupt", { threadId, turnId }, INTERRUPT_TIMEOUT_MS);
+    const interruptRequest = client.request(
+      "turn/interrupt",
+      { threadId, turnId },
+      INTERRUPT_TIMEOUT_MS,
+    );
     this.trackInterruptedTurnCleanup(
       interruptRequest.then(
         () => this.endInterruptedTurnProcesses(client, threadId, turnId),
@@ -8156,6 +8192,19 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (parsed.status !== "interrupted" && this.currentTurnId) {
       this.terminalProcessIdsByTurnId.delete(this.currentTurnId);
     }
+    this.reportRootTurnCompletion(parsed);
+    this.activeForegroundTurnId = null;
+    this.activeClientMessageId = null;
+    this.currentTurnId = null;
+    this.pendingForegroundTurnIdentification?.resolve(null);
+    this.pendingForegroundTurnIdentification = null;
+    this.pendingSubAgentNotificationsByThreadId.clear();
+    this.resetTurnTrackingState();
+  }
+
+  private reportRootTurnCompletion(
+    parsed: Extract<ParsedCodexNotification, { kind: "turn_completed" }>,
+  ): void {
     if (parsed.status === "failed") {
       const error = parsed.errorMessage ?? "Codex turn failed";
       this.settleStreamRetry({ status: "failed", error });
@@ -8175,13 +8224,6 @@ export class CodexAppServerAgentSession implements AgentSession {
         usage: this.latestUsage,
       });
     }
-    this.activeForegroundTurnId = null;
-    this.activeClientMessageId = null;
-    this.currentTurnId = null;
-    this.pendingForegroundTurnIdentification?.resolve(null);
-    this.pendingForegroundTurnIdentification = null;
-    this.pendingSubAgentNotificationsByThreadId.clear();
-    this.resetTurnTrackingState();
   }
 
   private rootTurnKey(turnId: string): string {

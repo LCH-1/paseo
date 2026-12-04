@@ -1,7 +1,8 @@
 import { createInterface } from "node:readline/promises";
 import { isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
 import type { Command } from "commander";
-import { connectToDaemon, resolveAgentId } from "../../utils/client.js";
+import { connectToDaemon } from "../../utils/client.js";
+import { resolveAgentEntry } from "../../utils/agent-directory.js";
 import type {
   CommandOptions,
   SingleResult,
@@ -87,29 +88,7 @@ export async function runArchiveCommandWithDeps(
   const client = await deps.connectToDaemon({ target: options.daemonTarget });
 
   try {
-    const agents = [];
-    let cursor: string | undefined;
-    do {
-      const page = await client.fetchAgents({
-        filter: { includeArchived: true },
-        page: { limit: 200, ...(cursor ? { cursor } : {}) },
-      });
-      agents.push(...page.entries.map((entry) => entry.agent));
-      cursor = page.pageInfo.nextCursor ?? undefined;
-    } while (cursor);
-    const prefix = query.toLowerCase();
-    if (!agents.some((agent) => agent.id === query)) {
-      const matches = agents.filter((agent) => agent.id.toLowerCase().startsWith(prefix));
-      if (matches.length > 1) {
-        throw {
-          code: "AMBIGUOUS_AGENT_ID",
-          message: "Multiple agents match this ID prefix",
-          details: "Use the full ID of the agent to archive",
-        } satisfies CommandError;
-      }
-    }
-    const resolvedAgentId = resolveAgentId(query, agents);
-    const agent = agents.find((candidate) => candidate.id === resolvedAgentId);
+    const agent = await resolveAgentEntry(client, query);
     if (!agent) {
       const error: CommandError = {
         code: "AGENT_NOT_FOUND",
@@ -140,34 +119,7 @@ export async function runArchiveCommandWithDeps(
       throw error;
     }
 
-    if (!isDelegatedAgent(agent)) {
-      if (options.yes) {
-        if (query !== agentId) {
-          throw {
-            code: "FULL_AGENT_ID_REQUIRED",
-            message: "Archiving an independent agent with --yes requires its full ID",
-          } satisfies CommandError;
-        }
-      } else {
-        const structured =
-          options.json === true ||
-          Boolean(options.outputSchema) ||
-          ["json", "yaml"].includes(options.format?.trim().toLowerCase() ?? "");
-        if (structured || !deps.isInteractive()) {
-          throw {
-            code: "ARCHIVE_CONFIRMATION_REQUIRED",
-            message: "Archiving an independent agent requires confirmation",
-            details: "Confirm in an interactive terminal or pass its full agent ID with --yes",
-          } satisfies CommandError;
-        }
-        if (!(await deps.confirm(`Archive the independent agent ${agentId}? [y/N] `))) {
-          throw {
-            code: "ARCHIVE_CANCELLED",
-            message: "Archive cancelled",
-          } satisfies CommandError;
-        }
-      }
-    }
+    if (!isDelegatedAgent(agent)) await confirmIndependentArchive(query, agentId, options, deps);
 
     const result = await client.archiveAgent(agentId);
 
@@ -194,5 +146,37 @@ export async function runArchiveCommandWithDeps(
     throw error;
   } finally {
     await client.close().catch(() => {});
+  }
+}
+
+async function confirmIndependentArchive(
+  query: string,
+  agentId: string,
+  options: AgentArchiveOptions,
+  deps: { isInteractive: () => boolean; confirm: (message: string) => Promise<boolean> },
+): Promise<void> {
+  if (options.yes) {
+    if (query === agentId) return;
+    throw {
+      code: "FULL_AGENT_ID_REQUIRED",
+      message: "Archiving an independent agent with --yes requires its full ID",
+    } satisfies CommandError;
+  }
+  const structured =
+    options.json === true ||
+    Boolean(options.outputSchema) ||
+    ["json", "yaml"].includes(options.format?.trim().toLowerCase() ?? "");
+  if (structured || !deps.isInteractive()) {
+    throw {
+      code: "ARCHIVE_CONFIRMATION_REQUIRED",
+      message: "Archiving an independent agent requires confirmation",
+      details: "Confirm in an interactive terminal or pass its full agent ID with --yes",
+    } satisfies CommandError;
+  }
+  if (!(await deps.confirm(`Archive the independent agent ${agentId}? [y/N] `))) {
+    throw {
+      code: "ARCHIVE_CANCELLED",
+      message: "Archive cancelled",
+    } satisfies CommandError;
   }
 }

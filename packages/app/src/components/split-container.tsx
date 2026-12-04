@@ -66,9 +66,19 @@ import {
   type WindowChromeCorners,
 } from "@/utils/desktop-window";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
-import { computeTabDropPreview, type TabDropPreview } from "@/components/split-container-tab-drop-preview";
-import { SplitDropZone, resolveSplitDropPosition, type SplitDropZoneHover } from "@/components/split-drop-zone";
-import { deriveWorkspacePaneState, getWorkspacePaneDescriptors } from "@/screens/workspace/workspace-pane-state";
+import {
+  computeTabDropPreview,
+  type TabDropPreview,
+} from "@/components/split-container-tab-drop-preview";
+import {
+  SplitDropZone,
+  resolveSplitDropPosition,
+  type SplitDropZoneHover,
+} from "@/components/split-drop-zone";
+import {
+  deriveWorkspacePaneState,
+  getWorkspacePaneDescriptors,
+} from "@/screens/workspace/workspace-pane-state";
 import type { WorkspacePaneContentModel } from "@/screens/workspace/workspace-pane-content";
 import { WorkspacePanelHost } from "@/screens/workspace/workspace-panel-host";
 import {
@@ -78,7 +88,6 @@ import {
 } from "@/screens/workspace/workspace-desktop-tabs-row";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import {
-  collectAllPanes,
   createDefaultLayout,
   findPaneById,
   selectExplorerSidebarPaneId,
@@ -610,7 +619,13 @@ export function SplitContainer({
   );
 
   const applyPaneDropEnd = useCallback(
-    ({ activeData, overData }: { activeData: WorkspaceTabDragData; overData: SplitPaneDropData }) => {
+    ({
+      activeData,
+      overData,
+    }: {
+      activeData: WorkspaceTabDragData;
+      overData: SplitPaneDropData;
+    }) => {
       if (dropPreview?.paneId !== overData.paneId) return;
       if (dropPreview.position === "center") {
         if (activeData.paneId !== overData.paneId) {
@@ -1298,6 +1313,17 @@ const SplitPaneView = memo(function SplitPaneView({
     paneId,
     createNewTab,
   });
+  const showTrailing = isFocused && !focusModeEnabled;
+  const tabRowTrailing = useMemo(
+    () =>
+      showTrailing ? (
+        <View style={styles.paneTrailing}>
+          <View style={styles.paneTrailingDragSpace} />
+          {paneTrailing}
+        </View>
+      ) : null,
+    [showTrailing, paneTrailing],
+  );
   return (
     <RenderProfile id={`SplitPaneView:${pane.id}`}>
       <View
@@ -1311,14 +1337,7 @@ const SplitPaneView = memo(function SplitPaneView({
           <View style={styles.paneTabsRow}>
             <View style={styles.paneTabsFill}>
               <WorkspaceDesktopTabsRow
-                trailing={
-                  isFocused && !focusModeEnabled ? (
-                    <View style={styles.paneTrailing}>
-                      <View style={styles.paneTrailingDragSpace} />
-                      {paneTrailing}
-                    </View>
-                  ) : null
-                }
+                trailing={tabRowTrailing}
                 paneId={pane.id}
                 isFocused={isFocused && isWorkspaceFocused}
                 tabs={desktopTabRowItems}

@@ -8,6 +8,7 @@ import { useSyncExternalStore, useMemo } from "react";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import equal from "fast-deep-equal/es6";
+import { fetchManagedRelayHosts, mergeManagedRelayHosts } from "./managed-relay-hosts";
 import {
   DaemonClient,
   DaemonAuthenticationError,
@@ -1861,6 +1862,7 @@ export class HostRuntimeStore {
   private hostRegistryLoaded = false;
   private hosts: HostProfile[] = [];
   private unreadableHosts: UnreadableHostEntries = { hosts: [], connectionsByServerId: new Map() };
+  private unrecognizedRegistry: string | null = null;
   private localPluginServerId: string | null = null;
   private hostAppearanceMutationTail: Promise<void> = Promise.resolve();
   private hostRegistryStatus: HostRegistryStatus = "loading";
@@ -1875,6 +1877,8 @@ export class HostRuntimeStore {
   private configuredOverrideBootstrapInFlight: Promise<void> | null = null;
   private bootPromise: Promise<void> | null = null;
   private registryLoad: Promise<void> | null = null;
+  private managedHostRefresh: Promise<void> | null = null;
+  private nextManagedHostRefreshAt = 0;
   private readonly hostConfirmations = new HostConfirmations();
   private storage: HostRuntimeStorage;
   private replicaCache: ReplicaCache;
@@ -1975,7 +1979,7 @@ export class HostRuntimeStore {
 
     if (override) {
       this.bootstrapConfiguredOverride(override);
-    } else {
+    } else if (process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY !== "1") {
       await this.bootstrapDefaultLocalhost();
     }
   }
@@ -2008,6 +2012,10 @@ export class HostRuntimeStore {
       projectIconCache.setHosts(profiles.map((profile) => profile.serverId));
       await projectIconCache.restore();
       this.setHostsAndSync(profiles);
+      if (process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY === "1") {
+        const refresh = this.refreshManagedHosts();
+        if (profiles.length === 0) await refresh;
+      }
       for (const profile of profiles) {
         void this.directorySyncByServer
           .get(profile.serverId)
@@ -2033,6 +2041,38 @@ export class HostRuntimeStore {
     }
     this.hostRegistryLoaded = true;
     this.emitHostList();
+  }
+
+  refreshManagedHosts(): Promise<void> {
+    if (process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY !== "1") return Promise.resolve();
+    if (this.managedHostRefresh) return this.managedHostRefresh;
+    if (Date.now() < this.nextManagedHostRefreshAt) return Promise.resolve();
+    this.managedHostRefresh = this.loadManagedHosts().finally(() => {
+      this.managedHostRefresh = null;
+    });
+    return this.managedHostRefresh;
+  }
+
+  private async loadManagedHosts(): Promise<void> {
+    const managed = await fetchManagedRelayHosts();
+    this.nextManagedHostRefreshAt = managed.length ? Date.now() + 60_000 : 0;
+    const next = mergeManagedRelayHosts(
+      this.hosts,
+      managed.filter(
+        ({ offer }) =>
+          !this.unreadableHosts.hosts.some(
+            (row) =>
+              row && typeof row === "object" && Reflect.get(row, "serverId") === offer.serverId,
+          ),
+      ),
+    );
+    if (next === this.hosts) return;
+    this.setHostsAndSync(next);
+    try {
+      await this.persistHosts();
+    } catch {
+      console.warn("[HostRuntime] Could not save managed hosts");
+    }
   }
 
   private async bootstrapDefaultLocalhost(): Promise<void> {
@@ -2144,6 +2184,7 @@ export class HostRuntimeStore {
     }
 
     rekeyMap(this.controllers, oldServerId, newServerId);
+    rekeyMap(this.unreadableHosts.connectionsByServerId, oldServerId, newServerId);
     rekeyMap(this.lastConnectionStatusByServer, oldServerId, newServerId);
     rekeyMap(this.lastOnlineEpochByServer, oldServerId, newServerId);
     rekeyMap(this.connectionStatusStartedAtByServer, oldServerId, newServerId);
@@ -2597,6 +2638,10 @@ export class HostRuntimeStore {
   }
 
   private async persistHosts(hosts = this.hosts): Promise<void> {
+    if (this.unrecognizedRegistry !== null) {
+      await this.storage.setItem(`${REGISTRY_STORAGE_KEY}:unrecognized`, this.unrecognizedRegistry);
+      this.unrecognizedRegistry = null;
+    }
     await this.storage.setItem(
       REGISTRY_STORAGE_KEY,
       JSON.stringify(writeHostRegistry(hosts, this.unreadableHosts)),
@@ -2604,8 +2649,8 @@ export class HostRuntimeStore {
   }
 
   /**
-   * Reads the stored registry without removing it. A value that isn't a JSON array is copied to
-   * `<key>:unreadable` first, because the next save overwrites the key.
+   * Reads the stored registry without removing it. Invalid JSON is backed up immediately.
+   * A newer document format is backed up before a save replaces the current value.
    */
   private async readStoredRegistry(): Promise<unknown[] | null> {
     const raw = await this.storage.getItem(REGISTRY_STORAGE_KEY);
@@ -2613,10 +2658,10 @@ export class HostRuntimeStore {
     try {
       const value: unknown = JSON.parse(raw);
       if (Array.isArray(value)) return value;
+      this.unrecognizedRegistry = raw;
     } catch {
-      // Not JSON: copied aside below.
+      await this.storage.setItem(`${REGISTRY_STORAGE_KEY}:unreadable`, raw);
     }
-    await this.storage.setItem(`${REGISTRY_STORAGE_KEY}:unreadable`, raw);
     return null;
   }
 
@@ -3046,6 +3091,9 @@ export class HostRuntimeStore {
     }
 
     this.ensureConnectedAll({ verify: true });
+    if (this.hostRegistryLoaded && process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY === "1") {
+      void this.refreshManagedHosts();
+    }
   }
 
   runProbeCycleNow(serverId?: string): Promise<void> {

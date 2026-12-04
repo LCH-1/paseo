@@ -700,6 +700,45 @@ describe("ReplicaCache", () => {
     expect(await cache.readWorkspace(SERVER_ID, "workspace-1")).toBeUndefined();
   });
 
+  it.each(["open", "readAll"] as const)(
+    "retries a transient %s failure and keeps the pending timeline",
+    async (method) => {
+      const storage = new MemoryStorage();
+      const attempts = vi.spyOn(storage, method).mockRejectedValueOnce(new Error("transient"));
+      const cache = createCache(storage);
+      const value = timeline("Recovered");
+      cache.commitTimeline(SERVER_ID, "agent-1", value);
+      await cache.flush();
+      expect(storage.writes).toBe(0);
+      await cache.flush();
+      expect(attempts).toHaveBeenCalledTimes(2);
+      expect(storage.writes).toBe(1);
+      expect(await cache.readTimeline(SERVER_ID, "agent-1")).toEqual(value);
+    },
+  );
+
+  it("backs off scheduled writes and returns to normal batching after recovery", async () => {
+    vi.useFakeTimers();
+    try {
+      const storage = new MemoryStorage();
+      const cache = createCache(storage);
+      storage.persistentWriteFailure = new Error("unavailable");
+      cache.commitTimeline(SERVER_ID, "agent-1", timeline("Pending"));
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(storage.writes).toBe(3);
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(storage.writes).toBe(3);
+      storage.persistentWriteFailure = null;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(storage.writes).toBe(4);
+      cache.commitTimeline(SERVER_ID, "agent-1", timeline("Next"));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(storage.writes).toBe(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("gives up a read instead of retrying while the store keeps rejecting writes", async () => {
     const storage = new MemoryStorage();
     const cache = createCache(storage);

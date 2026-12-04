@@ -1,19 +1,26 @@
-import React, { type ComponentProps } from "react";
+import React, { useMemo, type ComponentProps } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { WorkspaceTabPresentation } from "./workspace-tab-presentation";
 import { useCompletionTimeAgo } from "@/hooks/use-time-ago";
 
 function AgentTabCompletionAge({ completedAt }: { completedAt: number }) {
-  const date = new Date(completedAt);
+  const { date, dataSet, localTime } = useMemo(() => {
+    const instant = new Date(completedAt);
+    return {
+      date: instant,
+      dataSet: { completedAt: instant.toISOString() },
+      localTime: instant.toLocaleString(),
+    };
+  }, [completedAt]);
   const label = useCompletionTimeAgo(date);
   return (
     <Text
       testID="agent-tab-completion-age"
       style={styles.completionAge}
       selectable={false}
-      accessibilityLabel={`작업 완료 ${date.toLocaleString()}, ${label} 경과`}
-      dataSet={{ completedAt: date.toISOString() }}
+      accessibilityLabel={`작업 완료 ${localTime}, ${label} 경과`}
+      dataSet={dataSet}
     >
       {label}
     </Text>
@@ -73,6 +80,14 @@ export function WorkspaceTabTitle({
     );
   }
 
+  let completionAge = null;
+  if (titleLines.completedAt != null) {
+    completionAge = measurement ? (
+      <Text style={styles.completionAge}>00m</Text>
+    ) : (
+      <AgentTabCompletionAge completedAt={titleLines.completedAt} />
+    );
+  }
   return (
     <View style={measurement ? styles.measurementLines : styles.lines} onLayout={onLayout}>
       <View style={styles.primaryRow}>
@@ -91,13 +106,7 @@ export function WorkspaceTabTitle({
         >
           {titleLines.primaryLabel}
         </Text>
-        {titleLines.completedAt != null ? (
-          measurement ? (
-            <Text style={styles.completionAge}>00m</Text>
-          ) : (
-            <AgentTabCompletionAge completedAt={titleLines.completedAt} />
-          )
-        ) : null}
+        {completionAge}
       </View>
       <Text
         testID={measurement ? undefined : "agent-tab-title-line-secondary"}

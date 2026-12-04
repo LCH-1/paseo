@@ -44,8 +44,13 @@ export class TerminalStreamRouter {
     registrations.add(registration);
     this.slots.set(slot, registrations);
     return () => {
-      registrations.delete(registration);
-      if (registrations.size === 0) this.slots.delete(slot);
+      if (
+        registrations.delete(registration) &&
+        registrations.size === 0 &&
+        this.slots.get(slot) === registrations
+      ) {
+        this.slots.delete(slot);
+      }
     };
   }
 

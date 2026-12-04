@@ -1,9 +1,21 @@
-import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
-import { createContext, runInContext } from "node:vm";
-import ts from "typescript";
+/**
+ * @vitest-environment jsdom
+ */
+import { createElement } from "react";
+import { act, cleanup, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MermaidIframeRuntime } from "../iframe-runtime.web";
 import { mermaidRuntimeHtml } from "./html.gen";
-import { MermaidRuntimeRequestDriver } from "./request-driver";
+import { loadMermaidRuntimeHtml } from "./load-html";
+
+vi.mock("./load-html", () => ({ loadMermaidRuntimeHtml: vi.fn() }));
+
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+});
+
+const request = { revision: 1, source: "flowchart TD\nA --> B", colorScheme: "dark" as const };
 
 describe("Mermaid runtime document", () => {
   it("ships a closed network policy", () => {
@@ -14,60 +26,50 @@ describe("Mermaid runtime document", () => {
     expect(mermaidRuntimeHtml).toContain("frame-src 'none'");
   });
 
-  it("loads the large runtime document only when an iframe is rendered", () => {
-    const source = ts.transpileModule(
-      readFileSync(new URL("../iframe-runtime.web.tsx", import.meta.url), "utf8"),
-      {
-        compilerOptions: {
-          module: ts.ModuleKind.CommonJS,
-          target: ts.ScriptTarget.ES2022,
-          jsx: ts.JsxEmit.ReactJSX,
-        },
-      },
-    ).outputText;
-    let runtimeLoads = 0;
-    let runtimeLoaded = false;
-    const exports: Record<string, unknown> = {};
-    const context = createContext({
-      exports,
-      require(id: string) {
-        if (id === "react") {
-          return {
-            useRef: () => ({ current: null }),
-            useCallback: (callback: unknown) => callback,
-            useEffect: () => {},
-          };
-        }
-        if (id === "react/jsx-runtime") {
-          return { jsx: (type: string, props: unknown) => ({ type, props }) };
-        }
-        if (id === "./runtime/messages") return {};
-        if (id === "./runtime/request-driver") {
-          return { MermaidRuntimeRequestDriver };
-        }
-        if (id === "./runtime/html.gen") {
-          if (!runtimeLoaded) runtimeLoads++;
-          runtimeLoaded = true;
-          return { mermaidRuntimeHtml };
-        }
-        throw new Error(`Unexpected iframe dependency: ${id}`);
-      },
-    });
-    runInContext(source, context);
-    expect(runtimeLoads).toBe(0);
+  it("loads the document on a render request and retains the sandbox after rendering", async () => {
+    const props = { onRendered: vi.fn(), onRenderFailed: vi.fn() };
+    vi.mocked(loadMermaidRuntimeHtml).mockResolvedValue("<html></html>");
+    const view = render(createElement(MermaidIframeRuntime, { ...props, request: null }));
+    expect(loadMermaidRuntimeHtml).not.toHaveBeenCalled();
+    expect(view.container.querySelector("iframe")).toBeNull();
 
-    const render = exports.MermaidIframeRuntime as (props: {
-      request: null;
-      onRendered: () => void;
-      onRenderFailed: () => void;
-    }) => { type: string; props: { srcDoc: string; sandbox: string } };
-    const props = { request: null, onRendered() {}, onRenderFailed() {} };
-    const frame = render(props);
-    expect(frame.type).toBe("iframe");
-    expect(frame.props.srcDoc).toBe(mermaidRuntimeHtml);
-    expect(frame.props.sandbox).toBe("allow-scripts");
-    expect(runtimeLoads).toBe(1);
-    render(props);
-    expect(runtimeLoads).toBe(1);
+    await act(async () => {
+      view.rerender(createElement(MermaidIframeRuntime, { ...props, request }));
+    });
+    const frame = view.container.querySelector("iframe");
+    expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame?.srcdoc).toBe("<html></html>");
+    view.rerender(createElement(MermaidIframeRuntime, { ...props, request: null }));
+    expect(view.container.querySelector("iframe")).toBe(frame);
+    expect(loadMermaidRuntimeHtml).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a chunk load failure so the original source stays visible", async () => {
+    const onRenderFailed = vi.fn();
+    vi.mocked(loadMermaidRuntimeHtml).mockRejectedValue(new Error("offline"));
+    const view = render(
+      createElement(MermaidIframeRuntime, { request, onRendered: vi.fn(), onRenderFailed }),
+    );
+    await act(async () => {});
+    expect(onRenderFailed).toHaveBeenCalledWith(request.revision);
+    expect(view.container.querySelector("iframe")).toBeNull();
+  });
+
+  it("ignores a stale chunk rejection after the diagram unmounts", async () => {
+    const onRenderFailed = vi.fn();
+    let rejectLoad!: (error: Error) => void;
+    vi.mocked(loadMermaidRuntimeHtml).mockReturnValue(
+      new Promise((_, reject) => {
+        rejectLoad = reject;
+      }),
+    );
+    const view = render(
+      createElement(MermaidIframeRuntime, { request, onRendered: vi.fn(), onRenderFailed }),
+    );
+    view.unmount();
+    await act(async () => {
+      rejectLoad(new Error("offline"));
+    });
+    expect(onRenderFailed).not.toHaveBeenCalled();
   });
 });

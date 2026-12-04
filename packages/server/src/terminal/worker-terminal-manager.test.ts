@@ -164,6 +164,9 @@ function createTerminalState(): WorkerTerminalState {
   return { rows: 1, cols: 1, hasOutput: false };
 }
 
+type CreatedEvent = Extract<TerminalWorkerToParentMessage, { type: "terminalCreated" }>;
+type FakeCreatedEvent = Omit<CreatedEvent, "activityToken"> & { activityToken?: string };
+
 class FakeTerminalWorker extends EventEmitter {
   connected = true;
   readonly workerPid = 1;
@@ -180,7 +183,28 @@ class FakeTerminalWorker extends EventEmitter {
     this.emit("close");
   }
 
-  emitWorkerMessage(message: TerminalWorkerToParentMessage): void {
+  async createMirror(manager: DaemonTerminalManager, event: FakeCreatedEvent): Promise<void> {
+    const { id, cwd, workspaceId } = event.terminal;
+    if (!workspaceId) throw new Error("Mirror fixture requires a workspaceId");
+    const created = manager.createTerminal({ id, cwd, workspaceId });
+    const request = this.sentMessages.at(-1);
+    if (request?.type !== "createTerminal") throw new Error("Expected fixture create request");
+    this.emitWorkerMessage(event);
+    this.emitWorkerMessage({ type: "response", requestId: request.requestId, ok: true });
+    await created;
+  }
+
+  emitWorkerMessage(
+    message: Exclude<TerminalWorkerToParentMessage, CreatedEvent> | FakeCreatedEvent,
+  ): void {
+    if (message.type === "terminalCreated" && message.activityToken === undefined) {
+      const id = message.terminal.id;
+      const matching = this.sentMessages.findLast(
+        (item) => item.type === "createTerminal" && item.options.id === id,
+      );
+      if (matching?.type !== "createTerminal") throw new Error("Missing fixture create request");
+      message = { ...message, activityToken: matching.options.activityToken };
+    }
     this.emit("message", message);
   }
 }
@@ -658,7 +682,7 @@ it("does not surface fire-and-forget send timeouts as unhandled rejections", asy
     worker,
   });
 
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-1",
@@ -1038,7 +1062,7 @@ it("lists terminals locally without waiting on the worker", async () => {
     worker,
   });
 
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-root",
@@ -1049,7 +1073,7 @@ it("lists terminals locally without waiting on the worker", async () => {
     },
     state: createTerminalState(),
   });
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-subdir",
@@ -1079,7 +1103,7 @@ it("includes only stamped terminals in workspace-scoped local reads", async () =
     worker,
   });
 
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-legacy",
@@ -1090,7 +1114,7 @@ it("includes only stamped terminals in workspace-scoped local reads", async () =
     },
     state: createTerminalState(),
   });
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-owned",
@@ -1101,7 +1125,7 @@ it("includes only stamped terminals in workspace-scoped local reads", async () =
     },
     state: createTerminalState(),
   });
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-sibling",
@@ -1141,7 +1165,7 @@ it("surfaces worker activity changes via getActivity, onActivityChange, and term
     worker,
   });
 
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-a",
@@ -1203,7 +1227,7 @@ it("sets terminal activity through a worker request", async () => {
     requestTimeoutMs: 50,
     worker,
   });
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-a",
@@ -1236,7 +1260,7 @@ it("clears terminal attention through a worker request", async () => {
     requestTimeoutMs: 50,
     worker,
   });
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-a",
@@ -1329,7 +1353,7 @@ it("produces one terminals-changed snapshot per title change", async () => {
     worker,
   });
 
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-a",
@@ -1366,7 +1390,7 @@ it("produces one terminals-changed snapshot and one contribution event per activ
     worker,
   });
 
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-a",
@@ -1417,7 +1441,7 @@ it("removes a killed worker terminal from terminalExit without duplicate snapsho
   });
   const workingActivity = { state: "working" as const, changedAt: 1000 };
 
-  worker.emitWorkerMessage({
+  await worker.createMirror(manager, {
     type: "terminalCreated",
     terminal: {
       id: "terminal-a",
@@ -1678,19 +1702,19 @@ it.each([1, 4])(
     expect(manager.getTerminal(old.terminalId)).toBeUndefined();
     const workers = await workerRecords(paseoHome);
     expect(workers).toHaveLength(1);
-    expect(workers[0]!.protocolVersion).toBe(6);
+    expect(workers[0]!.protocolVersion).toBe(TERMINAL_WORKER_PROTOCOL_VERSION);
   },
 );
 
 it("leaves a worker from a newer Paseo running, reports it incompatible, and closes it on a kill stop", async () => {
   const paseoHome = createTemporaryHome();
-  const newer = await leaveWorkerWithTerminal(paseoHome, 7);
+  const newer = await leaveWorkerWithTerminal(paseoHome, TERMINAL_WORKER_PROTOCOL_VERSION + 1);
 
   manager = await startRealWorkerManager({ paseoHome });
 
   const unavailable = manager.getUnavailableError?.();
   expect(unavailable).toBeInstanceOf(TerminalWorkerIncompatibleError);
-  expect(unavailable?.message).toContain("worker protocol 7");
+  expect(unavailable?.message).toContain(`worker protocol ${TERMINAL_WORKER_PROTOCOL_VERSION + 1}`);
   await expect(manager.getTerminals(newer.cwd)).rejects.toBeInstanceOf(
     TerminalWorkerIncompatibleError,
   );
@@ -2367,7 +2391,7 @@ it.each([true, false])(
     const live = (enabled ? off : on) + "MODE-LIVE";
     const worker = new FakeTerminalWorker();
     manager = createWorkerTerminalManager({ worker, requestTimeoutMs: 1000 });
-    worker.emitWorkerMessage({
+    await worker.createMirror(manager, {
       type: "terminalCreated",
       terminal: {
         id: "mode-terminal",
@@ -2921,3 +2945,55 @@ it.skipIf(!isPlatform("win32"))(
   },
   30000,
 );
+
+it("cancels a timed-out creation and ignores its late event while the same ID is being retried", async () => {
+  const worker = new FakeTerminalWorker();
+  manager = createWorkerTerminalManager({ worker, requestTimeoutMs: 20 });
+  const terminal = { id: "retry", name: "retry", cwd: tmpdir(), workspaceId: "ws", activity: null };
+  await expect(manager.createTerminal(terminal)).rejects.toThrow("timed out");
+  worker.emit("message", { type: "terminalCreated", terminal, state: createTerminalState() });
+  expect(manager.getTerminal(terminal.id)).toBeUndefined();
+  const [first, cancel] = worker.sentMessages;
+  if (first?.type !== "createTerminal" || cancel?.type !== "cancelTerminalCreation")
+    throw Error("missing create or cancel");
+  expect(cancel.activityToken).toBe(first.options.activityToken);
+  const retry = manager.createTerminal(terminal);
+  const second = worker.sentMessages.at(-1);
+  if (second?.type !== "createTerminal") throw Error("missing retry");
+  expect(second.options.activityToken).not.toBe(cancel.activityToken);
+  worker.emitWorkerMessage({
+    type: "terminalCreated",
+    terminal,
+    activityToken: first.options.activityToken,
+    state: createTerminalState(),
+  });
+  worker.emitWorkerMessage({ type: "response", requestId: cancel.requestId, ok: true });
+  worker.emitWorkerMessage({ type: "response", requestId: first.requestId, ok: true });
+  expect(manager.getTerminal(terminal.id)).toBeUndefined();
+  worker.emitWorkerMessage({
+    type: "terminalCreated",
+    terminal,
+    activityToken: second.options.activityToken,
+    state: createTerminalState(),
+  });
+  worker.emitWorkerMessage({ type: "response", requestId: second.requestId, ok: true });
+  expect(await retry).toBe(manager.getTerminal(terminal.id));
+  expect(manager.validateTerminalActivityToken(terminal.id, second.options.activityToken)).toBe(
+    "valid",
+  );
+});
+
+it("returns the already published terminal when only its acknowledgement is late", async () => {
+  const worker = new FakeTerminalWorker();
+  manager = createWorkerTerminalManager({ worker, requestTimeoutMs: 20 });
+  const terminal = { id: "ack", name: "ack", cwd: tmpdir(), workspaceId: "ws", activity: null };
+  const created = manager.createTerminal(terminal);
+  const request = worker.sentMessages[0];
+  if (request?.type !== "createTerminal") throw Error("missing create");
+  worker.emitWorkerMessage({ type: "terminalCreated", terminal, state: createTerminalState() });
+  expect(await created).toBe(manager.getTerminal(terminal.id));
+  expect(manager.validateTerminalActivityToken(terminal.id, request.options.activityToken)).toBe(
+    "valid",
+  );
+  expect(worker.sentMessages).toHaveLength(1);
+});

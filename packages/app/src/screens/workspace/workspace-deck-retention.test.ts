@@ -35,16 +35,36 @@ describe("reconcileRetainedWorkspaceSelections", () => {
       currentEntries: [retained("A", null)],
       activeSelection: workspace("B"),
       now: 2,
-      maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({ isNative: true }),
+      maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({
+        isNative: true,
+        isCompact: false,
+      }),
     });
 
     expect(retainedWorkspaceIds(entries)).toEqual(["B"]);
   });
 
   it("retains the desktop deck limit on web", () => {
-    expect(resolveWorkspaceDeckRetentionLimit({ isNative: false })).toBe(
+    expect(resolveWorkspaceDeckRetentionLimit({ isNative: false, isCompact: false })).toBe(
       WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES,
     );
+  });
+
+  it("releases inactive workspace screens when switching to a compact web layout", () => {
+    const entries = reconcileRetainedWorkspaceSelections({
+      currentEntries: [retained("A", null), retained("B", 1)],
+      activeSelection: workspace("A"),
+      now: 2,
+      maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({
+        isNative: false,
+        isCompact: true,
+      }),
+    });
+
+    expect(retainedWorkspaceIds(entries)).toEqual(["A"]);
+    expect(
+      getNextWorkspaceDeckExpirationDelay({ entries, activeSelection: workspace("A"), now: 2 }),
+    ).toBeNull();
   });
 
   it("retains inactive workspaces for ten minutes across app-wide routes", () => {

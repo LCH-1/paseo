@@ -71,6 +71,8 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
   getPendingOpenProject: () =>
     ipcRenderer.invoke("paseo:get-pending-open-project") as Promise<string | null>,
   agentNavigation: {
+    reportProjectMatch: (requestId: string, workspaceId: string | null) =>
+      ipcRenderer.invoke("paseo:agent-navigation:project-match", requestId, workspaceId),
     ready: () =>
       ipcRenderer.invoke("paseo:agent-navigation:ready") as Promise<{
         serverId: string;

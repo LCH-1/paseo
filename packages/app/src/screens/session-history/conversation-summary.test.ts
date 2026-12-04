@@ -116,6 +116,21 @@ describe("history conversation metadata", () => {
     }));
     expect(rows.sort(compareLastResponse).map((row) => row.agent.id)).toEqual(["1", "2", "0"]);
   });
+
+  it("takes the latest preview across out-of-order rows and keeps the last row at the same time", () => {
+    expect(
+      summarizeStream([
+        { kind: "assistant_message", id: "r", timestamp: new Date(response), text: "response" },
+        { kind: "assistant_message", id: "old", timestamp: new Date(request), text: "older" },
+        { kind: "user_message", id: "u", timestamp: new Date(response), text: "same\n time" },
+      ]),
+    ).toEqual({
+      lastRequestAt: Date.parse(response),
+      lastResponseAt: Date.parse(response),
+      previewAt: Date.parse(response),
+      preview: "same time",
+    });
+  });
   it("stops paging if a server repeats its cursor", async () => {
     await expect(
       fetchConversationSummary(client(page([], true), page([], true)), "a"),
@@ -127,5 +142,13 @@ describe("history conversation metadata", () => {
     const c = client();
     await expect(fetchConversationSummary(c, "a", controller.signal)).rejects.toThrow("cancelled");
     expect(c.fetchAgentTimeline).not.toHaveBeenCalled();
+  });
+  it("ignores a final page received after the history screen closed", async () => {
+    const controller = new AbortController();
+    const c = client(page([{ type: "assistant_message", text: "answer", at: response }]));
+    const pending = fetchConversationSummary(c, "a", controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toThrow("cancelled");
+    expect(c.fetchAgentTimeline).toHaveBeenCalledTimes(1);
   });
 });

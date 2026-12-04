@@ -398,7 +398,7 @@ describe("terminals across daemon restarts", { timeout: 240_000 }, () => {
     await client.close();
   });
 
-  test("daemon.update.request restarts the daemon and keeps the terminal", async () => {
+  test("daemon.update.request leaves the pinned daemon and its terminal running", async () => {
     // Fake npm only: `ls` reports this checkout as the global install at the daemon's
     // version, `install -g` does nothing, and anything else fails so real npm never runs.
     const fakeBin = mkdtempSync(path.join(tmpdir(), "tw-npm-"));
@@ -432,17 +432,18 @@ if (has("-g", "ls", "@getpaseo/cli", "--json", "--depth=0", "--long")) {
     chmodSync(npmScript, 0o755);
     writeFileSync(path.join(fakeBin, "npm.cmd"), `@"${process.execPath}" "${fakeNpm}" %*\r\n`);
     const harness = await startSupervisor({ pathPrefix: fakeBin });
-    let client = await connect(harness);
+    const client = await connect(harness);
     const workspaceId = await createWorkspace(client, harness);
     const terminal = await createMarkedTerminal(client, harness, workspaceId, "MARKER-UPDATE");
     const daemonPid = await daemonWorkerPid(client);
 
-    const update = await client.updateDaemon();
-    expect(update).toMatchObject({ success: true });
-    await client.close();
-    client = await waitForReplacement(harness, daemonPid);
-    await expectKept(client, terminal, "MARKER-UPDATE", "update");
-    await client.close();
+    try {
+      await expect(client.updateDaemon()).rejects.toMatchObject({ code: "updates_disabled" });
+      expect(await daemonWorkerPid(client)).toBe(daemonPid);
+      await expectKept(client, terminal, "MARKER-UPDATE", "update");
+    } finally {
+      await client.close();
+    }
   });
 
   test.skipIf(!POSIX)(

@@ -7,6 +7,7 @@ import {
   navigateToLastWorkspace,
   navigateToWorkspace,
   parseActiveWorkspaceSelection,
+  revealPreferredWorkspaceConversation,
   type NavigateToLastWorkspaceDeps,
   type NavigateToWorkspaceDeps,
 } from "./navigation";
@@ -38,6 +39,7 @@ function createFakeDeps(overrides: Partial<NavigateToWorkspaceDeps> = {}) {
     getSessionWorkspaces: () => null,
     getSessionAgents: () => [],
     isWorkspaceLayoutHydrated: () => true,
+    isConversationDataHydrated: () => true,
     getWorkspaceLayout: () => undefined,
     hasWorkspaceDraftInput: () => false,
     openTab: ({ workspaceKey, target, pin = false }) => {
@@ -159,10 +161,7 @@ describe("workspace navigation", () => {
     ]);
   });
 
-  function createWorkspaceWithConversation(
-    focusedTarget: WorkspaceTabTarget,
-    archived = false,
-  ) {
+  function createWorkspaceWithConversation(focusedTarget: WorkspaceTabTarget, archived = false) {
     const workspace = { id: "workspace-a" } as WorkspaceDescriptor;
     const agent = {
       id: "restored-agent",
@@ -220,6 +219,75 @@ describe("workspace navigation", () => {
     ]);
   });
 
+  it("reopens the latest active root conversation after its workspace layout was removed", () => {
+    const { input, overrides } = createWorkspaceWithConversation({ kind: "new_tab" });
+    const [agent] = Array.from(overrides.getSessionAgents());
+    const { deps, openedTabs } = createFakeDeps({
+      ...overrides,
+      getWorkspaceLayout: () => undefined,
+      getSessionAgents: () => [
+        { ...agent, id: "older", lastActivityAt: new Date("2026-11-20T00:00:00Z") },
+        {
+          ...agent,
+          id: "child",
+          parentAgentId: agent.id,
+          lastActivityAt: new Date("2026-11-22T00:00:00Z"),
+        },
+        { ...agent, id: "archived", archivedAt: new Date("2026-11-22T00:00:00Z") },
+        agent,
+      ],
+    });
+    navigateToWorkspace(input, deps);
+    expect(openedTabs).toEqual([
+      {
+        workspaceKey: "server-1:workspace-a",
+        target: { kind: "agent", agentId: agent.id },
+        pin: false,
+      },
+    ]);
+  });
+
+  it("reopens the conversation when the only tab is an empty launcher", () => {
+    const { input, overrides } = createWorkspaceWithConversation({ kind: "new_tab" });
+    const layout = overrides.getWorkspaceLayout();
+    if (layout.root.kind !== "pane") throw new Error("Expected a single pane");
+    const pane = layout.root.pane;
+    pane.tabIds = pane.focusedTabId ? [pane.focusedTabId] : [];
+    const { deps, openedTabs } = createFakeDeps(overrides);
+
+    navigateToWorkspace(input, deps);
+    expect(openedTabs[0]?.target).toEqual({ kind: "agent", agentId: "restored-agent" });
+  });
+
+  it("carries sidebar navigation through layout and conversation hydration", () => {
+    const { input, overrides } = createWorkspaceWithConversation({ kind: "new_tab" });
+    let layoutHydrated = false;
+    let directoryHydrated = false;
+    const { deps, navigations, openedTabs } = createFakeDeps({
+      ...overrides,
+      isWorkspaceLayoutHydrated: () => layoutHydrated,
+      isConversationDataHydrated: () => directoryHydrated,
+      getSessionAgents: () => (directoryHydrated ? overrides.getSessionAgents() : []),
+    });
+    navigateToWorkspace(input, deps);
+    expect(navigations).toEqual(["/h/server-1/workspace/workspace-a?open=conversation"]);
+    expect(openedTabs).toEqual([]);
+
+    layoutHydrated = true;
+    expect(revealPreferredWorkspaceConversation(input, deps)).toBe(false);
+    expect(openedTabs).toEqual([]);
+
+    directoryHydrated = true;
+    expect(revealPreferredWorkspaceConversation(input, deps)).toBe(true);
+    expect(openedTabs).toEqual([
+      {
+        workspaceKey: "server-1:workspace-a",
+        target: { kind: "agent", agentId: "restored-agent" },
+        pin: false,
+      },
+    ]);
+  });
+
   it("keeps a draft with unsent input focused", () => {
     const { input, overrides } = createWorkspaceWithConversation({
       kind: "draft",
@@ -227,8 +295,7 @@ describe("workspace navigation", () => {
     });
     const { deps, openedTabs } = createFakeDeps({
       ...overrides,
-      hasWorkspaceDraftInput: (serverId, draftId) =>
-        serverId === "server-1" && draftId === "typed",
+      hasWorkspaceDraftInput: (serverId, draftId) => serverId === "server-1" && draftId === "typed",
     });
     navigateToWorkspace(input, deps);
     expect(openedTabs).toEqual([]);
@@ -245,13 +312,28 @@ describe("workspace navigation", () => {
   });
 
   it("keeps an archived conversation closed from an empty tab", () => {
-    const { input, overrides } = createWorkspaceWithConversation(
-      { kind: "new_tab" },
-      true
-    );
+    const { input, overrides } = createWorkspaceWithConversation({ kind: "new_tab" }, true);
     const { deps, openedTabs } = createFakeDeps(overrides);
     navigateToWorkspace(input, deps);
     expect(openedTabs).toEqual([]);
+  });
+
+  it("does not reopen an archived agent with stale attention ahead of the existing conversation", () => {
+    const { input, overrides } = createWorkspaceWithConversation({ kind: "new_tab" });
+    const [active] = overrides.getSessionAgents();
+    const archived: Agent = {
+      ...active,
+      id: "archived",
+      archivedAt: new Date(),
+      requiresAttention: true,
+      attentionReason: "permission",
+    };
+    const { deps, openedTabs } = createFakeDeps({
+      ...overrides,
+      getSessionAgents: () => [archived, active],
+    });
+    navigateToWorkspace(input, deps);
+    expect(openedTabs.map(({ target }) => target)).toEqual([{ kind: "agent", agentId: active.id }]);
   });
 
   it("defers an agent tab until a missing workspace is recovered", () => {

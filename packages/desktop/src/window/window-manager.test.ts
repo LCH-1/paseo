@@ -160,6 +160,31 @@ describe("multi-window session persistence", () => {
     expect(h.saved().windows[0].route).toBe("/h/host/workspace/first");
   });
 
+  it("coalesces placement lookups across a resize burst and preserves the last normal size when minimized", () => {
+    vi.useFakeTimers();
+    const getDesktop = vi.fn(() => "desktop");
+    const h = sessionHarness({ getVirtualDesktop: getDesktop });
+    const windows = Array.from({ length: 5 }, (_, index) => {
+      const win = new SessionTestWindow();
+      h.manager.track(win, h.entry(String(index)));
+      return win;
+    });
+    vi.advanceTimersByTime(400);
+    getDesktop.mockClear();
+    const moving = windows[0];
+    for (let i = 1; i <= 100; i++) {
+      moving.bounds.width = 1000 + i;
+      moving.emit("resize");
+    }
+    moving.isMinimized.mockReturnValue(true);
+    moving.bounds.width = 1;
+    expect(getDesktop).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(400);
+    expect(getDesktop).toHaveBeenCalledTimes(5);
+    expect(h.saved().windows[0].state.width).toBe(1100);
+    h.manager.beginQuit();
+  });
+
   it("removes a manually closed sibling but retains the final window for next startup", () => {
     vi.useFakeTimers();
     const h = sessionHarness();

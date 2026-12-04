@@ -11,6 +11,7 @@ import { sidebarHostProjectKey } from "./host-project-groups";
 import { useSidebarWorkspaceReveal } from "./use-sidebar-workspace-reveal";
 import { useAutoRevealedSidebarGroup } from "./use-limited-sidebar-group";
 import { followSidebarWorkspace } from "./sidebar-workspace-scroll";
+import { useSidebarWorkspaceSelection } from "./sidebar-workspace-selection";
 
 vi.mock("./sidebar-workspace-scroll", () => ({ followSidebarWorkspace: vi.fn(() => vi.fn()) }));
 
@@ -49,6 +50,7 @@ function reveal() {
 }
 beforeEach(() => {
   useSidebarRevealStore.setState({ request: null });
+  useSidebarWorkspaceSelection.setState({ scope: null, anchor: null, keys: [] });
   useSidebarCollapsedSectionsStore.setState({
     collapsedProjectKeys: new Set([collapseKey, "other"]),
     collapsedWorkspaceGroupKeys: new Set(["host:host-a", "host:host-b"]),
@@ -62,6 +64,38 @@ afterEach(() => {
 });
 
 describe("sidebar workspace reveal", () => {
+  it("clears stale sidebar selection when an open tab activates another row in the same project", () => {
+    const other = "host-a:workspace-b";
+    useSidebarWorkspaceSelection.setState({ scope: "project-a", anchor: other, keys: [other] });
+    const view = renderHook(() => useSidebarWorkspaceReveal({ ...input, groupMode: "project" }));
+
+    reveal();
+
+    expect(useSidebarWorkspaceSelection.getState()).toEqual({
+      scope: null,
+      anchor: null,
+      keys: [],
+    });
+
+    // A subsequent Ctrl-click must survive ordinary sidebar refreshes.
+    const next = { scope: "project-a", anchor: other, keys: [workspace.workspaceKey, other] };
+    act(() => useSidebarWorkspaceSelection.setState(next));
+    view.rerender();
+    expect(useSidebarWorkspaceSelection.getState()).toEqual(next);
+
+    reveal();
+    expect(useSidebarWorkspaceSelection.getState().keys).toEqual([]);
+  });
+
+  it("keeps the range anchor after navigation from a plain sidebar click", () => {
+    const key = workspace.workspaceKey;
+    const clicked = { scope: "project-a", anchor: key, keys: [key] };
+    useSidebarWorkspaceSelection.setState(clicked);
+    renderHook(() => useSidebarWorkspaceReveal(input));
+    reveal();
+    expect(useSidebarWorkspaceSelection.getState()).toEqual(clicked);
+  });
+
   it("opens only the selected host and project and preserves manual collapse until another activation", () => {
     const view = renderHook(() => useSidebarWorkspaceReveal(input));
     reveal();

@@ -83,7 +83,7 @@ import {
 import {
   ClaudeHistoryLoadAbandonedError,
   ClaudeHistorySlicer,
-  readClaudeJsonlFile,
+  readClaudeJsonlFileIfPresent,
   readClaudeSidechainHistory,
   type ClaudeSidechainHistory,
 } from "./history-reader.js";
@@ -407,7 +407,7 @@ interface ClaudeRewindTurnAnchor {
 /** A transcript the session has not read yet. The read starts the first time something needs it. */
 interface PendingClaudeHistoryLoad {
   sessionId: string;
-  promise: Promise<void> | null;
+  promise: Promise<boolean> | null;
 }
 
 /** What asked for the transcript; logged with the load so its cost can be attributed. */
@@ -1805,7 +1805,9 @@ export class ClaudeAgentClient implements AgentClient {
       config.providerOptions?.fast_mode === true && !claudeModelSupportsFastMode(modelId);
     return {
       ...resolveClaudeThinkingForModelSwitch(config.thinkingOptionId, modelId),
-      ...(dropsFastMode ? { providerOptions: { ...config.providerOptions, fast_mode: false } } : {}),
+      ...(dropsFastMode
+        ? { providerOptions: { ...config.providerOptions, fast_mode: false } }
+        : {}),
     };
   }
 
@@ -3319,7 +3321,9 @@ class ClaudeAgentSession implements AgentSession {
       this.pushEvent({ type: "options_changed", provider: "claude", patch: { ultracode: false } });
       this.queryRestartNeeded = true;
     }
-    if (!(await this.withQueryControl(() => this.applyEffortToRunningQuery(previousThinkingOptionId)))) {
+    if (
+      !(await this.withQueryControl(() => this.applyEffortToRunningQuery(previousThinkingOptionId)))
+    ) {
       this.queryRestartNeeded = true;
       this.replaceStalePrewarmedQuery();
     }
@@ -3384,7 +3388,7 @@ class ClaudeAgentSession implements AgentSession {
     const ultracodeChanged = providerOptions.ultracode !== this.config.providerOptions.ultracode;
     if (ultracodeChanged) this.assertUltracodeChangeSupported(providerOptions.ultracode);
     await this.withQueryControl(async () => {
-      const activeQuery = this.query ?? await this.queryLaunch;
+      const activeQuery = this.query ?? (await this.queryLaunch);
       if (fastModeChanged || ultracodeChanged) {
         await activeQuery?.applyFlagSettings({
           ...(fastModeChanged ? { fastMode: providerOptions.fast_mode === true } : {}),
@@ -3904,11 +3908,13 @@ class ClaudeAgentSession implements AgentSession {
       if (this.closed) return;
       await this.useReboundConversationSession(sessionId);
     })();
-    const ready = rebind.catch((error: unknown) => {
-      this.logger.warn({ err: error, sessionId }, "Failed to rebind Claude session");
-    }).finally(() => {
-      if (this.historyRebind === ready) this.historyRebind = null;
-    });
+    const ready = rebind
+      .catch((error: unknown) => {
+        this.logger.warn({ err: error, sessionId }, "Failed to rebind Claude session");
+      })
+      .finally(() => {
+        if (this.historyRebind === ready) this.historyRebind = null;
+      });
     this.historyRebind = ready;
     return rebind;
   }
@@ -3931,7 +3937,12 @@ class ClaudeAgentSession implements AgentSession {
     this.historyLoad = history;
     this.deferredSubagentReplay = null;
     history.promise = this.loadPersistedHistory(history, "rewind");
-    await history.promise;
+    try {
+      const complete = await history.promise;
+      if (this.historyLoad === history && complete) this.historyLoad = null;
+    } finally {
+      history.promise = null;
+    }
     if (this.closed) return;
     if (oldSessionId && oldSessionId !== sessionId) {
       this.dispatchEvents([
@@ -5150,7 +5161,9 @@ class ClaudeAgentSession implements AgentSession {
         await this.routeSdkMessageFromPump(message);
         if (!ownsQuery()) return true;
         if (backgroundWork && this.runtimeSafety.isCurrentInventory(backgroundWork)) {
-          this.dispatchEvents([{ type: "background_work", provider: "claude", items: backgroundWork }]);
+          this.dispatchEvents([
+            { type: "background_work", provider: "claude", items: backgroundWork },
+          ]);
         }
         return false;
       } finally {
@@ -6452,8 +6465,25 @@ class ClaudeAgentSession implements AgentSession {
       }
       const load = this.historyLoad;
       if (!load) break;
-      load.promise ??= this.loadPersistedHistory(load, reason, options);
-      await load.promise;
+      const operation = (load.promise ??= this.loadPersistedHistory(load, reason, options));
+      let complete: boolean;
+      try {
+        complete = await operation;
+      } catch (error) {
+        if (this.historyLoad !== load) continue;
+        if (load.promise === operation) load.promise = null;
+        // A live turn can still consume frames. Explicit history and rewind callers
+        // must see the read error instead of treating the transcript as successfully empty.
+        if (reason !== "turn") throw error;
+        break;
+      }
+      if (this.historyLoad !== load) continue;
+      if (complete) this.historyLoad = null;
+      else {
+        // Retry on the next request, without spinning or clearing another caller's later retry.
+        if (load.promise === operation) load.promise = null;
+        break;
+      }
     }
     if (!options?.deferSubagentReplay) {
       await this.completeDeferredSubagentReplay({ rethrow: false });
@@ -6485,7 +6515,7 @@ class ClaudeAgentSession implements AgentSession {
     load: PendingClaudeHistoryLoad,
     reason: ClaudeHistoryLoadReason,
     options?: ClaudeHistoryLoadOptions,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const { sessionId } = load;
     const startedAt = performance.now();
     const slicer = new ClaudeHistorySlicer(() => this.historyLoad === load);
@@ -6494,14 +6524,14 @@ class ClaudeAgentSession implements AgentSession {
     try {
       historyPath = await this.resolveHistoryPath(sessionId);
       const transcript = historyPath
-        ? await readClaudeTranscriptIfPresent(historyPath, slicer)
+        ? await readClaudeJsonlFileIfPresent(historyPath, slicer)
         : null;
       if (!historyPath || !transcript) {
         this.logger.info(
           { sessionId, cwd: this.config.cwd, historyPath },
           "No Claude transcript to load history from",
         );
-        return;
+        return false;
       }
       // Claude appends the rows of a prompt this session already sent while the transcript is
       // read. They belong to the live turn, which Claude streams; replayed as history as well,
@@ -6544,23 +6574,22 @@ class ClaudeAgentSession implements AgentSession {
         },
         "Loaded Claude history from transcript",
       );
+      return true;
     } catch (error) {
       if (error instanceof ClaudeHistoryLoadAbandonedError) {
         this.logger.debug(
           { sessionId, historyPath, reason },
           "Abandoned superseded Claude history load",
         );
-        return;
+        return true;
       }
       this.logger.warn(
         { err: error, sessionId, historyPath },
         "Failed to load Claude history from transcript",
       );
+      throw error;
     } finally {
-      if (this.historyLoad === load) {
-        this.historyLoad = null;
-        this.replayingHistory = false;
-      }
+      if (this.historyLoad === load) this.replayingHistory = false;
     }
   }
 
@@ -6659,24 +6688,28 @@ class ClaudeAgentSession implements AgentSession {
       observe: async (observeSlicer) => {
         // Replay produces the same observations the live task protocol produces, then folds
         // them with the same function, so identity and status are derived once for both paths.
-        const { observations: subagentObservations, restored } = await observeResolvedReplaySubagents(resolved, {
-          convertEntry,
-          pause: () => (observeSlicer.due ? observeSlicer.pause() : undefined),
-        });
-        const workflowObservations = await observeSlicer.drain(
-          observeReplayWorkflowsSteps({
-            workflows,
-            parentEntries,
-            entriesByRunId: new Map(
-              [...sidechains.workflowFilesByRunId].map(([runId, files]) => [
-                runId,
-                (files.flat() as ClaudeHistoryEntry[]).filter(
-                  (entry) => entry.type !== "user" || isToolResultUserEntry(entry),
-                ),
-              ]),
-            ),
+        const { observations: subagentObservations, restored } =
+          await observeResolvedReplaySubagents(resolved, {
             convertEntry,
-          }, workflowLinks),
+            pause: () => (observeSlicer.due ? observeSlicer.pause() : undefined),
+          });
+        const workflowObservations = await observeSlicer.drain(
+          observeReplayWorkflowsSteps(
+            {
+              workflows,
+              parentEntries,
+              entriesByRunId: new Map(
+                [...sidechains.workflowFilesByRunId].map(([runId, files]) => [
+                  runId,
+                  (files.flat() as ClaudeHistoryEntry[]).filter(
+                    (entry) => entry.type !== "user" || isToolResultUserEntry(entry),
+                  ),
+                ]),
+              ),
+              convertEntry,
+            },
+            workflowLinks,
+          ),
         );
         // One at a time with pauses: folding the 480,000 observations of a large workflow in
         // one go held the daemon for a tenth of a second.
@@ -7544,20 +7577,6 @@ function recordsBeforeLiveTurn(
     (entry) => entry.type === "user" && typeof entry.uuid === "string" && live.has(entry.uuid),
   );
   return firstLiveRow < 0 ? records : records.slice(0, firstLiveRow);
-}
-
-/** The parsed transcript, or null when no transcript exists at the resolved path. */
-async function readClaudeTranscriptIfPresent(
-  historyPath: string,
-  slicer: ClaudeHistorySlicer,
-): Promise<{ records: ClaudeHistoryEntry[]; bytes: number } | null> {
-  try {
-    return await readClaudeJsonlFile(historyPath, slicer);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code;
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw error;
-  }
 }
 
 /** The parent's card for a subagent, labeled with its type and task. */

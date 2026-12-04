@@ -1,4 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -251,6 +253,27 @@ describe("Codex closed-thread history", () => {
       ROLLOUT_FIXTURE_THREADS.child,
       ROLLOUT_FIXTURE_THREADS.grandchild,
     ]);
+  });
+
+  test("enumerates rollout directories once for parent and subagents and renews them on the next read", async () => {
+    const listing = vi.spyOn(fs, "readdir");
+    syncBuiltinESMExports();
+    try {
+      for (let index = 0; index < 2; index++) {
+        listing.mockClear();
+        const history = await readHistory(ROLLOUT_FIXTURE_THREADS.root, codexHome);
+        expect(history.appServers).toBe(0);
+        expect(history.subAgentRoutes).toHaveLength(2);
+        const directories = listing.mock.calls
+          .map(([directory]) => String(directory))
+          .filter((directory) => directory.startsWith(codexHome + path.sep));
+        expect(directories.length).toBeGreaterThan(1);
+        expect(new Set(directories).size).toBe(directories.length);
+      }
+    } finally {
+      listing.mockRestore();
+      syncBuiltinESMExports();
+    }
   });
 
   test("asks app-server for a thread whose rollout it cannot read", async () => {

@@ -16,6 +16,7 @@ import { configuredClaudeProviders } from "./server/claude-provider-config.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { hashAccountKey, type UsageScope } from "@getpaseo/plugin/server/usage";
+import { paceClaudeRequests } from "./server/request-pacer.js";
 
 /** Where the sources read logins and reach the vendor. The defaults are this host's own. */
 interface ClaudeUsagePorts {
@@ -27,6 +28,7 @@ export default function contribute(
   server: Pick<PluginServerContext, "handle" | "registerUsageSource">,
   { lookup = {}, fetchApi = fetch }: ClaudeUsagePorts = {},
 ) {
+  const pacedFetch = paceClaudeRequests(fetchApi);
   server.handle(
     defineRpc({
       name: "claude.profiles.read.request",
@@ -79,7 +81,7 @@ export default function contribute(
     providers: ["claude", "pi", "omp"],
     input: inputSchema,
     discover: sharedDiscover,
-    fetch: (input: UsageInput) => fetchUsage(input, fetchApi, sourceLookup),
+    fetch: (input: UsageInput) => fetchUsage(input, pacedFetch, sourceLookup),
   });
   // COMPAT(windowsUsageIdentity): preserve existing cards and pinning. The engine,
   // credential reads, profile cache and fetch cache are shared with `claude`.
@@ -106,7 +108,7 @@ export default function contribute(
     fetch: async (input) => {
       if (!(await compatibilityEnabled(lookup)))
         throw Error("Windows usage compatibility is disabled");
-      return fetchUsage(inputSchema.parse(input), fetchApi, sourceLookup);
+      return fetchUsage(inputSchema.parse(input), pacedFetch, sourceLookup);
     },
   });
   return () => {};

@@ -8,8 +8,9 @@ import {
   type ReactElement,
 } from "react";
 import { Pressable, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
+import { router } from "expo-router";
 import { useTranslation } from "react-i18next";
-import { Pencil, Plus } from "lucide-react-native";
+import { History, Pencil, Plus } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
 import { Shortcut } from "@/components/ui/shortcut";
@@ -19,6 +20,7 @@ import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
 import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
 import { definePanel, type PanelIconProps } from "@/panels/panel-registry";
+import { useSessionStore } from "@/stores/session-store";
 import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
 import {
   useWorkspaceTabLaunchCatalog,
@@ -130,8 +132,35 @@ function useNewTabDescriptor() {
 }
 
 const NewTabPanel = memo(function NewTabPanel(): ReactElement {
-  const { host, serverId, tabId } = usePaneContext();
+  const { host, serverId, workspaceId, tabId } = usePaneContext();
   const { isInteractive, focusPane } = usePaneFocus();
+  const { t } = useTranslation();
+  const workspaceName = useSessionStore((state) => {
+    const workspace = state.sessions[serverId]?.workspaces.get(workspaceId);
+    return workspace?.title?.trim() || workspace?.name?.trim() || null;
+  });
+  const openWorkspaceHistory = useCallback(() => {
+    if (!workspaceName) return;
+    router.push({
+      pathname: "/sessions",
+      params: {
+        historyServerId: serverId,
+        historyWorkspaceId: workspaceId,
+        historySearch: workspaceName,
+      },
+    });
+  }, [serverId, workspaceId, workspaceName]);
+  const historyItem = useMemo<WorkspaceTabLaunchItem>(
+    () => ({
+      id: "workspace-history",
+      label: t("sessions.title"),
+      Icon: History,
+      disabled: false,
+      panelKind: "new_tab",
+      launch: openWorkspaceHistory,
+    }),
+    [openWorkspaceHistory, t],
+  );
   const containerRef = useRef<View | null>(null);
   const groups = useWorkspaceTabLaunchCatalog({
     serverId,
@@ -262,6 +291,9 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
               {group.items.map((item) => (
                 <LauncherRow key={item.id} item={item} />
               ))}
+              {group.id === "tabs" && host === "main" && workspaceName ? (
+                <LauncherRow item={historyItem} />
+              ) : null}
             </View>
           ))}
         </View>

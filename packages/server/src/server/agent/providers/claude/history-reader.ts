@@ -110,13 +110,30 @@ export interface ClaudeSidechainHistory {
   transcriptBytes: number;
 }
 
+function isMissingPath(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+export async function readClaudeJsonlFileIfPresent(
+  filePath: string,
+  slicer: ClaudeHistorySlicer,
+): Promise<ClaudeJsonlFile | null> {
+  try {
+    return await readClaudeJsonlFile(filePath, slicer);
+  } catch (error) {
+    if (isMissingPath(error)) return null;
+    throw error;
+  }
+}
+
 const CLAUDE_SUBAGENT_META_FILE = /^agent-(.+)\.meta\.json$/;
 
 async function readDirectoryIfPresent(directory: string): Promise<Dirent[] | null> {
   try {
     return await readdir(directory, { withFileTypes: true });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
+    if (isMissingPath(error)) return null;
     throw error;
   }
 }
@@ -159,7 +176,8 @@ export async function readClaudeSidechainHistory(
   while (pending.length > 0) {
     const next = pending.pop();
     if (!next) continue;
-    const entries = next.entries ?? (await readdir(next.directory, { withFileTypes: true }));
+    const entries = next.entries ?? (await readDirectoryIfPresent(next.directory));
+    if (!entries) continue;
     for (const entry of entries) {
       const entryPath = path.join(next.directory, entry.name);
       if (entry.isDirectory()) {
@@ -168,7 +186,8 @@ export async function readClaudeSidechainHistory(
       }
       if (!entry.isFile()) continue;
       if (entry.name.endsWith(".jsonl")) {
-        const file = await readClaudeJsonlFile(entryPath, slicer);
+        const file = await readClaudeJsonlFileIfPresent(entryPath, slicer);
+        if (!file) continue;
         history.transcriptFiles += 1;
         history.transcriptBytes += file.bytes;
         recordSidechainFile(history, sidechainDirectory, entryPath, file.records);

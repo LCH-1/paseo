@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useSessionStore, type SessionState } from "@/stores/session-store";
+import { useSessionStore, type Agent, type SessionState } from "@/stores/session-store";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { StreamItem } from "@/types/stream";
 import { hasActiveMessageSubmission } from "@/composer/submission/model";
@@ -16,6 +16,30 @@ type TimelineClient = Pick<DaemonClient, "fetchAgentTimeline">;
 // keeps only the most recently asked ones. A dropped key costs one repeated lookup.
 const HISTORY_REQUEST_LIMIT = 256;
 const historyRequests = new WeakMap<TimelineClient, Map<string, Promise<HistoryCompletion>>>();
+const streamCompletions = new WeakMap<StreamItem[], WeakMap<StreamItem[], number | null>>();
+
+function getStreamCompletedAt(tail: StreamItem[], head: StreamItem[]): number | null {
+  let byHead = streamCompletions.get(tail);
+  const previous = byHead?.get(head);
+  if (previous !== undefined) return previous;
+  if (!byHead) {
+    byHead = new WeakMap();
+    streamCompletions.set(tail, byHead);
+  }
+  const timings = deriveStreamTurnTiming({
+    isTurnActive: false,
+    activeTurnStartedAt: null,
+    tail,
+    head,
+  });
+  let latest: number | null = null;
+  for (const timing of timings.byItemId.values()) {
+    const time = timing.completedAt.getTime();
+    if (latest === null || time > latest) latest = time;
+  }
+  byHead.set(head, latest);
+  return latest;
+}
 
 export function fetchAgentTabCompletedAt(
   client: TimelineClient,
@@ -82,7 +106,8 @@ export function fetchAgentTabCompletedAt(
 
 export function useAgentTabCompletedAt(serverId: string, agentId: string | null): number | null {
   const [history, setHistory] = useState<{ key: string; value: HistoryCompletion } | null>(null);
-  const historyKey = JSON.stringify([serverId, agentId]);
+  const generation = useSessionStore((state) => state.sessions[serverId]?.clientGeneration ?? 0);
+  const historyKey = JSON.stringify([serverId, agentId, generation]);
   const completedAt = useSessionStore((state) =>
     agentId
       ? selectAgentTabCompletedAt(
@@ -99,32 +124,37 @@ export function useAgentTabCompletedAt(serverId: string, agentId: string | null)
       : undefined,
   );
   const client = useSessionStore((state) => state.sessions[serverId]?.client);
-  const generation = useSessionStore((state) => state.sessions[serverId]?.clientGeneration ?? 0);
   const lastUserAt = agent?.lastUserMessageAt?.getTime() ?? null;
   const pendingSubmission = useSessionStore((state) =>
     agentId
       ? hasActiveMessageSubmission(state.sessions[serverId]?.messageSubmissions.get(agentId))
       : false,
   );
-  const eligible =
-    !!agent &&
-    (agent.status === "idle" || agent.status === "closed") &&
-    agent.turn.phase === "idle" &&
-    agent.pendingPermissions.length === 0 &&
-    agent.attentionReason !== "error" &&
-    agent.attentionReason !== "permission" &&
-    !pendingSubmission;
+  const eligible = canShowCompletion(agent, pendingSubmission);
   useEffect(() => {
     if (!agentId || !client || completedAt !== null || !eligible) return;
     let cancelled = false;
-    void fetchAgentTabCompletedAt(client, agentId, lastUserAt, generation).then((value) => {
+    void (async () => {
+      const value = await fetchAgentTabCompletedAt(client, agentId, lastUserAt, generation);
       if (!cancelled) setHistory({ key: historyKey, value });
-    });
+    })();
     return () => {
       cancelled = true;
     };
   }, [agentId, client, completedAt, eligible, generation, historyKey, lastUserAt]);
   return completedAt;
+}
+
+function canShowCompletion(agent: Agent | undefined, pendingSubmission: boolean): agent is Agent {
+  return (
+    !!agent &&
+    !pendingSubmission &&
+    (agent.status === "idle" || agent.status === "closed") &&
+    agent.turn.phase === "idle" &&
+    agent.pendingPermissions.length === 0 &&
+    agent.attentionReason !== "error" &&
+    agent.attentionReason !== "permission"
+  );
 }
 
 export function selectAgentTabCompletedAt(
@@ -137,36 +167,18 @@ export function selectAgentTabCompletedAt(
   agentId: string,
   history: HistoryCompletion | null = null,
 ): number | null {
-  const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+  if (!session) return null;
+  const agent = session.agents.get(agentId) ?? session.agentDetails.get(agentId);
   if (
-    !agent ||
-    !session ||
-    (agent.status !== "idle" && agent.status !== "closed") ||
-    agent.turn.phase !== "idle" ||
-    agent.pendingPermissions.length > 0 ||
-    agent.attentionReason === "error" ||
-    agent.attentionReason === "permission" ||
-    hasActiveMessageSubmission(session.messageSubmissions.get(agentId))
+    !canShowCompletion(agent, hasActiveMessageSubmission(session.messageSubmissions.get(agentId)))
   )
     return null;
-  const timings = deriveStreamTurnTiming({
-    isTurnActive: false,
-    activeTurnStartedAt: null,
-    tail: session.agentStreamTail.get(agentId) ?? EMPTY_ITEMS,
-    head: session.agentStreamHead.get(agentId) ?? EMPTY_ITEMS,
-  });
-  let completedAt: number | null = null;
-  for (const timing of timings.byItemId.values()) {
-    const time = timing.completedAt.getTime();
-    if (completedAt === null || time > completedAt) completedAt = time;
-  }
-  if (completedAt === null && history?.lastUserAt === (agent.lastUserMessageAt?.getTime() ?? null))
-    completedAt = history?.completedAt ?? null;
-  if (
-    completedAt !== null &&
-    agent.lastUserMessageAt &&
-    completedAt < agent.lastUserMessageAt.getTime()
-  )
-    return null;
-  return completedAt;
+  const streamed = getStreamCompletedAt(
+    session.agentStreamTail.get(agentId) ?? EMPTY_ITEMS,
+    session.agentStreamHead.get(agentId) ?? EMPTY_ITEMS,
+  );
+  const lastUserAt = agent.lastUserMessageAt?.getTime() ?? null;
+  if (streamed !== null && (lastUserAt === null || streamed >= lastUserAt)) return streamed;
+  if (!history || history.lastUserAt !== lastUserAt || history.completedAt === null) return null;
+  return lastUserAt === null || history.completedAt >= lastUserAt ? history.completedAt : null;
 }

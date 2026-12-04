@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { useQueries, type UseQueryResult } from "@tanstack/react-query";
+import type { UseQueryResult } from "@tanstack/react-query";
+import { useFetchQueries } from "@/data/query";
 import equal from "fast-deep-equal";
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
 import { useSessionStore, type Agent, type SessionState } from "@/stores/session-store";
@@ -234,8 +235,8 @@ export function createHistoryRowsBuilder(): (
 export function useHistoryConversations(agents: AggregatedAgent[]) {
   const selectLive = useMemo(() => createHistoryLiveSelector(agents), [agents]);
   const live = useSessionStore(selectLive);
-  const queries = useQueries({
-    queries: agents.map((agent, index) => {
+  const queries = useFetchQueries<FetchedConversation, ConversationSummary>(
+    agents.map((agent, index) => {
       const conversation = live[index];
       const client = getHostRuntimeStore().getClient(agent.serverId);
       const isRunning = conversation.turnPhase === "open";
@@ -256,7 +257,10 @@ export function useHistoryConversations(agents: AggregatedAgent[]) {
           conversation.turnPhase,
         ],
         enabled: !!client,
-        staleTime: 30_000,
+        dataShape: "value",
+        // The key identifies a turn or a settled revision. A running turn catches up
+        // on its activity timer, so reopening a quiet list can reuse its summary.
+        immutableWhen: (fetched) => fetched.activityAt >= activityAt,
         refetchInterval: (query: { state: FetchedConversationState }) =>
           isRunning && awaitsRefresh(query.state, activityAt)
             ? RUNNING_CONVERSATION_REFRESH_MS
@@ -275,7 +279,7 @@ export function useHistoryConversations(agents: AggregatedAgent[]) {
         },
       };
     }),
-  });
+  );
   const [buildRows] = useState(createHistoryRowsBuilder);
   const rows = buildRows(agents, live, queries);
   // Only a row without a summary yet counts as loading. A running row refreshing in the

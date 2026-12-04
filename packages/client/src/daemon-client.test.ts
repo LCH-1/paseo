@@ -1326,6 +1326,48 @@ test("sends typed browser automation execute responses", async () => {
   });
 });
 
+test("disposing a connecting client settles every caller waiting for the handshake", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const waiting = Promise.allSettled([client.connect(), client.connect()]);
+  await client.close();
+  for (const result of await waiting) {
+    expect(result).toMatchObject({
+      status: "rejected",
+      reason: { message: "Daemon client closed" },
+    });
+  }
+  expect(client.getConnectionState().status).toBe("disposed");
+});
+
+test("a synchronous transport failure does not poison the next connection attempt", async () => {
+  const mock = createMockTransport();
+  const transportFactory = vi
+    .fn(() => mock.transport)
+    .mockImplementationOnce(() => {
+      throw new Error("Transport setup failed");
+    });
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory,
+  });
+  clients.push(client);
+  await expect(client.connect()).rejects.toThrow("Transport setup failed");
+  const retry = client.connect();
+  mock.triggerOpen();
+  await retry;
+  expect(transportFactory).toHaveBeenCalledTimes(2);
+});
+
 test("does not reconnect after close when ensureConnected is called", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
@@ -8098,7 +8140,7 @@ test.each([
           icon: readFileSync(
             new URL("../../../plugins/claude-usage-source/icon.svg", import.meta.url),
             "utf8",
-          ),
+          ).replace(/\r\n/g, "\n"),
           account: {},
           fetchedAt: "2026-09-30T00:00:00.000Z",
           report,

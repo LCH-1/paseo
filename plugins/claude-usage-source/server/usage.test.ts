@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchUsage, discover, profilesForProviders } from "./usage.js";
+import { paceClaudeRequests } from "./request-pacer.js";
 import { configuredClaudeProviders } from "./claude-provider-config.js";
 import { inputSchema, type UsageInput } from "../shared/input.js";
 import { hashAccountKey, type UsageReport } from "@getpaseo/plugin/server/usage";
@@ -1209,18 +1210,72 @@ it("says when a rate-limited login can retry and does not call the API before th
     );
   };
 
-  await expect(fetchUsage(input, api, lookup)).rejects.toThrow(
-    "Rate limited by Claude. Try again in 38m.",
-  );
+  const retryAt = new Date(now + 2_240_000).toISOString();
+  await expect(fetchUsage(input, api, lookup)).resolves.toEqual({
+    status: "error",
+    error: "Rate limited by Claude. Try again in 38m.",
+    retryAt,
+  });
   now += 30 * 60_000;
-  await expect(fetchUsage(input, api, lookup)).rejects.toThrow(
-    "Rate limited by Claude. Try again in 8m.",
-  );
+  await expect(fetchUsage(input, api, lookup)).resolves.toMatchObject({
+    error: "Rate limited by Claude. Try again in 8m.",
+    retryAt,
+  });
   expect(usageCalls).toBe(1);
 
   now += 8 * 60_000;
   expect((await fetchUsage(input, api, lookup)).status).toBe("available");
   expect(usageCalls).toBe(2);
+});
+
+it("spaces Claude request starts across accounts", async () => {
+  let now = 0;
+  const calls: number[] = [];
+  const api = paceClaudeRequests(
+    async () => {
+      calls.push(now);
+      return jsonResponse({});
+    },
+    () => now,
+    async (delay) => {
+      now += Math.ceil(delay);
+    },
+  );
+  await Promise.all([api("https://example.test/one"), api("https://example.test/two")]);
+  expect(calls).toEqual([0, 2_000]);
+});
+
+it("shares concurrent usage reads and backs off repeated 429s for each token", async () => {
+  let now = Date.parse("2026-10-05T21:00:00Z");
+  const initial = now;
+  const first = { ...tokenLookup("paced-one"), now: () => now };
+  const second = { ...tokenLookup("paced-two"), now: () => now };
+  let calls = 0;
+  let limit = true;
+  const api: typeof fetch = async () => {
+    calls++;
+    return limit
+      ? jsonResponse({}, 429, { "Retry-After": "30" })
+      : jsonResponse(makeClaudeResponse());
+  };
+  const read = (lookup: typeof first) =>
+    fetchUsage(credentialInput(lookup.claudeHome), api, lookup);
+  const [a, duplicate, b] = await Promise.all([read(first), read(first), read(second)]);
+  expect(a).toEqual(duplicate);
+  expect(calls).toBe(2);
+  expect(a).toMatchObject({ retryAt: new Date(initial + 600_000).toISOString() });
+  expect(b).toMatchObject({ retryAt: new Date(initial + 600_000).toISOString() });
+  await read(first);
+  expect(calls).toBe(2);
+  now = initial + 600_000;
+  const limited = await read(first);
+  expect(limited).toMatchObject({ retryAt: new Date(now + 1_200_000).toISOString() });
+  now += 1_200_000;
+  limit = false;
+  expect((await read(first)).status).toBe("available");
+  now += 2_000;
+  limit = true;
+  expect(await read(first)).toMatchObject({ retryAt: new Date(now + 600_000).toISOString() });
 });
 
 it("re-reads a refreshed login at the original locator", async () => {

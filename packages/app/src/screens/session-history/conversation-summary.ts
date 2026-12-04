@@ -48,8 +48,12 @@ function messageSummary(kind: string, timestamp: number, text: string): Conversa
     lastRequestAt: kind === "user_message" ? timestamp : null,
     lastResponseAt: kind === "assistant_message" ? timestamp : null,
     previewAt: timestamp,
-    preview: text.replace(/\s+/g, " ").trim().slice(0, 240),
+    preview: previewText(text),
   };
+}
+
+function previewText(text: string): string {
+  return text.replace(/\s+/g, " ").trim().slice(0, 240);
 }
 
 const streamSummaries = new WeakMap<readonly StreamItem[], ConversationSummary>();
@@ -57,14 +61,21 @@ export function summarizeStream(items: readonly StreamItem[] | undefined): Conve
   if (!items) return EMPTY_CONVERSATION;
   const cached = streamSummaries.get(items);
   if (cached) return cached;
-  let result = EMPTY_CONVERSATION;
+  const summary = { ...EMPTY_CONVERSATION };
+  let latestText = "";
   for (const item of items) {
-    if (item.kind === "user_message" || item.kind === "assistant_message")
-      result = mergeConversationSummaries(
-        result,
-        messageSummary(item.kind, item.timestamp.getTime(), item.text),
-      );
+    if (item.kind !== "user_message" && item.kind !== "assistant_message") continue;
+    const timestamp = item.timestamp.getTime();
+    if (!Number.isFinite(timestamp)) continue;
+    const field = item.kind === "user_message" ? "lastRequestAt" : "lastResponseAt";
+    if (summary[field] === null || timestamp > summary[field]) summary[field] = timestamp;
+    if (summary.previewAt === null || timestamp >= summary.previewAt) {
+      summary.previewAt = timestamp;
+      latestText = item.text;
+    }
   }
+  summary.preview = previewText(latestText);
+  const result = summary.previewAt === null ? EMPTY_CONVERSATION : summary;
   streamSummaries.set(items, result);
   return result;
 }
@@ -77,7 +88,8 @@ export async function fetchConversationSummary(
   let result = EMPTY_CONVERSATION;
   let cursor: { epoch: string; seq: number } | undefined;
   const visited = new Set<string>();
-  while (!signal?.aborted) {
+  if (signal?.aborted) throw new Error("History conversation lookup cancelled");
+  for (;;) {
     const page = await client.fetchAgentTimeline(agentId, {
       direction: cursor ? "before" : "tail",
       ...(cursor ? { cursor } : {}),
@@ -85,6 +97,7 @@ export async function fetchConversationSummary(
       projection: "canonical",
       mergeWindow: true,
     });
+    if (signal?.aborted) throw new Error("History conversation lookup cancelled");
     if (page.agent?.lastUserMessageAt)
       result = mergeConversationSummaries(result, {
         ...EMPTY_CONVERSATION,
@@ -103,7 +116,6 @@ export async function fetchConversationSummary(
     visited.add(key);
     cursor = page.startCursor;
   }
-  throw new Error("History conversation lookup cancelled");
 }
 
 export function compareLastResponse(

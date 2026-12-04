@@ -15,6 +15,7 @@ import {
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { getOrCreateCliClientId } from "./client-id.js";
 import { resolveCliVersion } from "../version.js";
+import type { CommandError } from "../output/index.js";
 
 export interface ConnectOptions {
   target: DaemonTarget;
@@ -252,10 +253,11 @@ export function resolveAgentId(idOrName: string, agents: AgentLike[]): string | 
     return null;
   }
 
-  const query = idOrName.toLowerCase();
+  const query = idOrName.trim().toLowerCase();
+  if (!query) return null;
 
   // A complete agent UUID is an exact identity, never a name search fallback.
-  if (FULL_AGENT_UUID_PATTERN.test(idOrName)) {
+  if (FULL_AGENT_UUID_PATTERN.test(query)) {
     return agents.find((a) => a.id.toLowerCase() === query)?.id ?? null;
   }
 
@@ -267,27 +269,27 @@ export function resolveAgentId(idOrName: string, agents: AgentLike[]): string | 
 
   // Try ID prefix match
   const prefixMatches = agents.filter((a) => a.id.toLowerCase().startsWith(query));
-  if (prefixMatches.length === 1 && prefixMatches[0]) {
-    return prefixMatches[0].id;
-  }
+  if (prefixMatches.length > 0) return uniqueAgentId(idOrName, prefixMatches);
 
   // Try title/name match (case-insensitive)
   const titleMatches = agents.filter((a) => a.title?.toLowerCase() === query);
-  if (titleMatches.length === 1 && titleMatches[0]) {
-    return titleMatches[0].id;
-  }
+  if (titleMatches.length > 0) return uniqueAgentId(idOrName, titleMatches);
 
   // Try partial title match
   const partialTitleMatches = agents.filter((a) => a.title?.toLowerCase().includes(query));
-  if (partialTitleMatches.length === 1 && partialTitleMatches[0]) {
-    return partialTitleMatches[0].id;
-  }
+  return uniqueAgentId(idOrName, partialTitleMatches);
+}
 
-  // If we have multiple prefix matches and no unique title match, return first prefix match
-  const firstPrefixMatch = prefixMatches[0];
-  if (firstPrefixMatch) {
-    return firstPrefixMatch.id;
+function uniqueAgentId(query: string, matches: AgentLike[]): string | null {
+  if (matches.length > 1) {
+    throw {
+      code: "AMBIGUOUS_AGENT_ID",
+      message: `Multiple agents match "${query}". Use a full ID.`,
+      details: matches
+        .slice(0, 5)
+        .map((agent) => agent.id)
+        .join(", "),
+    } satisfies CommandError;
   }
-
-  return null;
+  return matches[0]?.id ?? null;
 }

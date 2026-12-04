@@ -543,6 +543,8 @@ export function createWorkerTerminalManager(
   function handleWorkerEvent(message: TerminalWorkerToParentMessage): void {
     switch (message.type) {
       case "terminalCreated": {
+        const expectedToken = terminalActivityTokenById.get(message.terminal.id);
+        if (!expectedToken || message.activityToken !== expectedToken) return;
         const session = registerRecord({
           info: asRequiredWorkerTerminalInfo(message.terminal),
           state: message.state,
@@ -824,7 +826,11 @@ export function createWorkerTerminalManager(
       options: WorkerCreateTerminalOptions & { workspaceId: string },
     ): Promise<TerminalSession> {
       const terminalId = options.id ?? randomUUID();
+      if (recordsById.has(terminalId) || pendingCreationsById.has(terminalId)) {
+        throw new Error(`Terminal ID already in use: ${terminalId}`);
+      }
       const activityToken = createActivityToken();
+      const owner = worker;
       const terminalActivityUrl = managerOptions.getTerminalActivityUrl?.() ?? null;
       terminalActivityTokenById.set(terminalId, activityToken);
       const creation = { session: null as TerminalSession | null };
@@ -847,7 +853,12 @@ export function createWorkerTerminalManager(
         }
         return creation.session;
       } catch (error) {
-        terminalActivityTokenById.delete(terminalId);
+        if (creation.session && owner === worker && !workerDisconnected && owner.connected)
+          return creation.session;
+        if (terminalActivityTokenById.get(terminalId) === activityToken) {
+          terminalActivityTokenById.delete(terminalId);
+          sendBestEffortRequest({ type: "cancelTerminalCreation", terminalId, activityToken });
+        }
         throw error;
       } finally {
         pendingCreationsById.delete(terminalId);

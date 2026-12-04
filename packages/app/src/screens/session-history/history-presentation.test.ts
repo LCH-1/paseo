@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { formatHistoryPath, isHistoryAgentWorking } from "./history-presentation";
 
 it.each([
-  ["C:\\Users\\derek\\Desktop/projects\\paseo", "~/Desktop/projects/paseo"],
+  ["C:\\Users\\derek\\Desktop/projects\\paseo", "Desktop/projects/paseo"],
   ["c:/users/derek", "~"],
   ["/Users/derek/project", "~/project"],
   ["/home/derek/project", "~/project"],

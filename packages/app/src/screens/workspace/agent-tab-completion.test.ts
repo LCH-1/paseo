@@ -204,4 +204,36 @@ describe("agent tab completion", () => {
     ]);
     expect(selectAgentTabCompletedAt(session, "a")).toBe(next.getTime());
   });
+
+  it("uses restored completion for the current prompt when only the previous turn is in memory", () => {
+    const session = fixture();
+    const nextPrompt = end.getTime() + 500;
+    const nextCompletion = nextPrompt + 300;
+    session.agents.get("a")!.lastUserMessageAt = new Date(nextPrompt);
+    expect(
+      selectAgentTabCompletedAt(session, "a", {
+        lastUserAt: nextPrompt,
+        completedAt: nextCompletion,
+      }),
+    ).toBe(nextCompletion);
+  });
+
+  it("does not rescan idle tab timelines on unrelated session changes", () => {
+    const session = fixture();
+    const completedTime = end.getTime();
+    const lastItem = session.agentStreamTail.get("a")!.at(-1)!;
+    lastItem.timestamp = new Date(completedTime);
+    const readTime = vi.spyOn(lastItem.timestamp, "getTime");
+    expect(selectAgentTabCompletedAt(session, "a")).toBe(completedTime);
+    readTime.mockClear();
+    expect(selectAgentTabCompletedAt({ ...session, messageSubmissions: new Map() }, "a")).toBe(
+      completedTime,
+    );
+    expect(readTime).not.toHaveBeenCalled();
+    const changed = new Date(completedTime + 500);
+    session.agentStreamHead.set("a", [
+      { kind: "assistant_message", id: "later", text: "more", timestamp: changed },
+    ]);
+    expect(selectAgentTabCompletedAt(session, "a")).toBe(changed.getTime());
+  });
 });

@@ -45,7 +45,7 @@ export interface WorkerCreateTerminalOptions {
 // `shutdown`. A daemon drives a worker of its own version, drains one a version older (no new
 // terminals; it exits after its last terminal), shuts down anything older, and leaves a newer
 // worker running untouched. See docs/terminal-worker.md.
-export const TERMINAL_WORKER_PROTOCOL_VERSION = 6;
+export const TERMINAL_WORKER_PROTOCOL_VERSION = 7;
 
 // Test-only: the protocol version a worker reports, so tests can stand up older and newer
 // workers from one build.
@@ -63,6 +63,9 @@ export function classifyTerminalWorkerProtocol(
   if (reported === current) return "current";
   // Protocols 1 through 4 were unreleased; they have no draining adapter.
   if (reported === current - 1 && reported >= 5) return "previous";
+  // v5 and v6 share the event shapes used by draining terminals. A v7 daemon
+  // must preserve both generations when the user skips a release.
+  if (current === 7 && reported === 5) return "previous";
   return reported < current ? "obsolete" : "newer";
 }
 
@@ -94,7 +97,13 @@ export type TerminalWorkerRequest =
   | {
       type: "createTerminal";
       requestId: string;
-      options: WorkerCreateTerminalOptions;
+      options: WorkerCreateTerminalOptions & { activityToken: string };
+    }
+  | {
+      type: "cancelTerminalCreation";
+      requestId: string;
+      terminalId: string;
+      activityToken: string;
     }
   | {
       type: "registerCwdEnv";
@@ -172,6 +181,7 @@ export type TerminalWorkerEvent =
   | { type: "terminalReplay"; requestId: string; event: TerminalReplayEvent }
   | {
       type: "terminalCreated";
+      activityToken: string;
       terminal: WorkerTerminalInfo;
       state: WorkerTerminalState;
     }

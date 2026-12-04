@@ -1,5 +1,7 @@
 import { Command } from "commander";
 import { connectToDaemon } from "../../utils/client.js";
+import { fetchAllAgents } from "../../utils/agent-directory.js";
+import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { isSameOrDescendantPath } from "../../utils/paths.js";
 import type {
   CommandOptions,
@@ -54,19 +56,15 @@ export async function runStopCommand(
   const client = await connectToDaemon({ target: options.daemonTarget });
 
   try {
-    const fetchPayload = await client.fetchAgents({ filter: { includeArchived: true } });
-    let agents = fetchPayload.entries.map((entry) => entry.agent);
+    let agents: AgentSnapshotPayload[] = [];
     const stoppedIds: string[] = [];
 
-    if (options.all) {
-      // Stop all agents (not archived)
-      agents = agents.filter((a) => !a.archivedAt);
-    } else if (options.cwd) {
-      // Stop agents in directory
-      agents = agents.filter((a) => {
-        if (a.archivedAt) return false;
-        return isSameOrDescendantPath(options.cwd!, a.cwd);
-      });
+    if (options.all || options.cwd) {
+      const directory = options.all ? undefined : options.cwd;
+      agents = (await fetchAllAgents(client, { filter: { includeArchived: true } })).filter(
+        (agent) =>
+          !agent.archivedAt && (!directory || isSameOrDescendantPath(directory, agent.cwd)),
+      );
     } else if (id) {
       // Stop specific agent
       const fetchResult = await client.fetchAgent({ agentId: id });

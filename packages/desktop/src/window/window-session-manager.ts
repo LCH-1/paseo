@@ -45,31 +45,41 @@ export function createWindowSessionManager(input: {
     timer = null;
   }
 
+  function captureBounds(win: SessionWindow, entry: SavedDesktopWindow) {
+    if (!win.isDestroyed() && !win.isMinimized() && !win.isFullScreen()) {
+      entry.state = { ...win.getNormalBounds(), isMaximized: win.isMaximized() };
+    }
+  }
+
+  function captureRoute(contents: WindowSessionContents, entry: SavedDesktopWindow) {
+    if (contents.isDestroyed()) return;
+    const url = contents.getURL();
+    if (!url) return;
+    const parsed = new URL(url);
+    if (
+      parsed.protocol !== origin.protocol ||
+      parsed.hostname !== origin.hostname ||
+      parsed.port !== origin.port
+    )
+      return;
+    const route = parsed.pathname + parsed.search + parsed.hash;
+    if (isWindowSessionRoute(route)) entry.route = route;
+  }
+
   function capture() {
-    for (const item of active.values()) {
-      const win = item.window;
+    for (const { window: win, entry } of active.values()) {
       if (win.isDestroyed()) continue;
-      if (!win.isMinimized() && !win.isFullScreen()) {
-        const bounds = win.getNormalBounds();
-        item.entry.state = { ...bounds, isMaximized: win.isMaximized() };
-        if (input.getMonitor) {
-          item.entry.placement = { ...item.entry.placement, monitor: input.getMonitor(bounds) };
-        }
+      captureBounds(win, entry);
+      const { x, y, width, height } = entry.state;
+      if (input.getMonitor && x !== undefined && y !== undefined) {
+        entry.placement = {
+          ...entry.placement,
+          monitor: input.getMonitor({ x, y, width, height }),
+        };
       }
       const desktopId = input.getVirtualDesktop?.(win);
-      if (desktopId) item.entry.placement = { ...item.entry.placement, desktopId };
-      if (win.webContents.isDestroyed()) continue;
-      const url = win.webContents.getURL();
-      if (!url) continue;
-      const parsed = new URL(url);
-      if (
-        parsed.protocol !== origin.protocol ||
-        parsed.hostname !== origin.hostname ||
-        parsed.port !== origin.port
-      )
-        continue;
-      const route = parsed.pathname + parsed.search + parsed.hash;
-      if (isWindowSessionRoute(route)) item.entry.route = route;
+      if (desktopId) entry.placement = { ...entry.placement, desktopId };
+      captureRoute(win.webContents, entry);
     }
   }
 
@@ -93,7 +103,6 @@ export function createWindowSessionManager(input: {
 
   function schedule() {
     if (quitting) return;
-    capture();
     clearTimer();
     timer = setTimeout(persist, 400);
   }
@@ -144,11 +153,23 @@ export function createWindowSessionManager(input: {
       // Electron's webContents getter throws after the native window is closed.
       const contents = window.webContents;
       pendingRestores.delete(entry.id);
-      active.set(entry.id, { window, entry: structuredClone(entry) });
+      const saved = structuredClone(entry);
+      active.set(entry.id, { window, entry: saved });
       observeVirtualDesktopChanges();
+      // Retain the last normal bounds even if the window is minimized before the debounced save.
+      const onBoundsChanged = () => {
+        if (quitting) return;
+        captureBounds(window, saved);
+        schedule();
+      };
+      const onNavigated = () => {
+        if (quitting) return;
+        captureRoute(contents, saved);
+        schedule();
+      };
       for (const event of ["move", "resize", "maximize", "unmaximize", "restore"])
-        window.on(event, schedule);
-      for (const event of ["did-navigate", "did-navigate-in-page"]) contents.on(event, schedule);
+        window.on(event, onBoundsChanged);
+      for (const event of ["did-navigate", "did-navigate-in-page"]) contents.on(event, onNavigated);
       window.on("close", persist);
       window.on("closed", () => {
         active.delete(entry.id);
@@ -157,7 +178,7 @@ export function createWindowSessionManager(input: {
           placementTimer = null;
         }
         for (const event of ["did-navigate", "did-navigate-in-page"])
-          contents.removeListener(event, schedule);
+          contents.removeListener(event, onNavigated);
         if (!quitting) persist();
       });
       schedule();
