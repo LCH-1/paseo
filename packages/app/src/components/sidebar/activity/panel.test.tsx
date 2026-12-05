@@ -16,7 +16,8 @@ const state = vi.hoisted(() => ({
   toastError: vi.fn(),
   refetch: vi.fn(),
 }));
-vi.mock("@/desktop/host", () => ({
+vi.mock("@/desktop/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/desktop/host")>()),
   getDesktopHost: () => (state.native ? { window: { openProject: state.openProject } } : null),
 }));
 vi.mock("@/contexts/toast-context", () => ({ useToast: () => ({ error: state.toastError }) }));
@@ -28,7 +29,10 @@ vi.mock("@/hooks/use-projects", () => ({
     refetch: state.refetch,
   }),
 }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("react-i18next", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react-i18next")>()),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 vi.mock("@/hooks/use-aggregated-agents", () => ({
   useAggregatedAgents: () => ({ agents: state.agents, isInitialLoad: false }),
 }));
@@ -66,9 +70,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each(["running", "unreviewed"])(
-  "keeps the clicked %s row through the second click after it leaves the filter",
-  (view) => {
+it.each([
+  { view: "running", familyRunning: false },
+  { view: "running", familyRunning: true },
+  { view: "unreviewed", familyRunning: false },
+])(
+  "keeps a clicked $view row through the second click (family running: $familyRunning)",
+  ({ view, familyRunning }) => {
     vi.useFakeTimers();
     const working = view === "running";
     state.agents = [
@@ -79,13 +87,15 @@ it.each(["running", "unreviewed"])(
         workspaceId: "workspace",
         title: "Agent",
         cwd: "/repo",
-        provider: "codex",
+        provider: familyRunning ? "claude" : "codex",
         status: "idle",
-        turn: working
-          ? { phase: "open", turnId: "turn", startedAt: null, cancellationRequestId: null }
-          : { phase: "idle", cancellationRequestId: null },
-        requiresAttention: !working,
-        attentionReason: working ? null : "finished",
+        familyRunning,
+        turn:
+          working && !familyRunning
+            ? { phase: "open", turnId: "turn", startedAt: null, cancellationRequestId: null }
+            : { phase: "idle", cancellationRequestId: null },
+        requiresAttention: !working || familyRunning,
+        attentionReason: !working || familyRunning ? "finished" : null,
         attentionTimestamp: null,
         pendingPermissionCount: 0,
         archivedAt: null,
@@ -102,7 +112,10 @@ it.each(["running", "unreviewed"])(
     const screen = render(element());
     fireEvent.click(screen.getByRole("tab", { name: `sidebar.activity.${view} 1` }));
     const row = screen.getByTestId("sidebar-activity-session-host-agent");
-    expect(screen.getByRole("img", { name: "Codex" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: familyRunning ? "Claude" : "Codex" })).toBeTruthy();
+    expect(screen.getByTestId("sidebar-activity-completed-at").textContent).toContain(
+      working ? "inProgress" : "completedAt",
+    );
     fireEvent.click(row);
     state.agents = [];
     screen.rerender(element());

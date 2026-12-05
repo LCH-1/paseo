@@ -1,4 +1,5 @@
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
+import { isAgentRunning } from "@getpaseo/protocol/agent-state-bucket";
 import { deriveSidebarStateBucket } from "@/utils/sidebar-agent-state";
 import type { ConversationSummary } from "@/screens/session-history/conversation-summary";
 import { describeCompletionTimeAgo } from "@/utils/time";
@@ -9,6 +10,17 @@ export type SidebarActivityView = "all" | "running" | "unreviewed" | "projects";
 export interface SidebarActivitySessions {
   running: AggregatedAgent[];
   unreviewed: AggregatedAgent[];
+}
+
+export function isActivitySessionRunning(
+  agent: Pick<AggregatedAgent, "turn" | "status" | "familyRunning" | "backgroundWork">,
+): boolean {
+  return (
+    agent.status !== "error" &&
+    (agent.turn.phase === "open" ||
+      agent.familyRunning === true ||
+      isAgentRunning({ status: null, backgroundWork: agent.backgroundWork }))
+  );
 }
 
 export function activitySessionTiming(input: { isRunning: boolean; summary: ConversationSummary }) {
@@ -46,7 +58,7 @@ export function buildSidebarActivitySessions(input: {
   for (const agent of input.agents) {
     if (agent.archivedAt || !visibleHosts.has(agent.serverId)) continue;
     let status = agent.status;
-    if (agent.turn.phase === "open") status = "running";
+    if (isActivitySessionRunning(agent)) status = "running";
     else if (status === "running") status = "idle";
     const bucket = deriveSidebarStateBucket({ ...agent, status });
     if (bucket === "running") groups.running.push(agent);

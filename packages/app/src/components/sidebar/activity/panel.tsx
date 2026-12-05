@@ -37,6 +37,7 @@ import {
   activitySessionTiming,
   buildSidebarActivitySessions,
   describeActivityAge,
+  isActivitySessionRunning,
   type SidebarActivityView,
 } from "./model";
 
@@ -74,7 +75,10 @@ export function SidebarActivityPanel({
   const hostFilters = useSidebarViewStore((state) => state.hostFilters);
   const hosts = useHosts();
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
-  const { agents, isInitialLoad } = useAggregatedAgents({ demand: active });
+  const { agents, isInitialLoad } = useAggregatedAgents({
+    demand: active,
+    includeFamilyActivity: true,
+  });
   const groups = useMemo(
     () => buildSidebarActivitySessions({ agents, serverIds, hostFilters }),
     [agents, serverIds, hostFilters],
@@ -459,7 +463,7 @@ const ActivitySessionRow = memo(function ActivitySessionRow({
   let tabName = title;
   if (typeof tabTitle === "string") tabName = tabTitle;
   else if (tabTitle) tabName = `${tabTitle.primaryLabel}-${tabTitle.secondaryLabel}`;
-  const isRunning = agent.turn.phase === "open";
+  const isRunning = isActivitySessionRunning(agent);
   const timing = activitySessionTiming({ isRunning, summary: row.summary });
   let unknownTime = "-";
   if (row.isLoading) unknownTime = t("sidebar.activity.loadingDetails");

@@ -77,6 +77,20 @@ describe("running agent families", () => {
     startedAt: null,
     cancellationRequestId: null,
   };
+  it("uses the running count from a Claude host before its child list arrives", () => {
+    const descriptors = new Map();
+    const agent = makeAgent({
+      id: "claude",
+      provider: "claude",
+      backgroundWork: { count: 2, runningCount: 1 },
+    });
+    const active = new Map([[agent.id, agent]]);
+    const finished = new Map([
+      [agent.id, { ...agent, backgroundWork: { count: 2, runningCount: 0 } }],
+    ]);
+    expect(getRunningAgentFamilies(active, descriptors, SERVER_ID).has(agent.id)).toBe(true);
+    expect(getRunningAgentFamilies(finished, descriptors, SERVER_ID).has(agent.id)).toBe(false);
+  });
   it("keeps idle parents running for native tasks, including nested provider children", () => {
     const agents = new Map([
       ["parent", makeAgent({ id: "parent" })],
@@ -101,6 +115,7 @@ describe("running agent families", () => {
     const descriptors = useProviderSubagentStore.getState().descriptors;
     const running = getRunningAgentFamilies(agents, descriptors, SERVER_ID);
     expect(running.has("parent")).toBe(true);
+    expect(getRunningAgentFamilies(undefined, descriptors, SERVER_ID).has("parent")).toBe(true);
     expect(running.has("sibling")).toBe(false);
     expect(getRunningAgentFamilies(agents, descriptors, SERVER_ID)).toBe(running);
     expect(getRunningAgentFamilies(agents, descriptors, "other-host").size).toBe(0);

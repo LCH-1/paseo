@@ -1,4 +1,5 @@
 import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
+import { isAgentRunning } from "@getpaseo/protocol/agent-state-bucket";
 import type { Agent } from "@/stores/session-store";
 
 const EMPTY_AGENTS: ReadonlyMap<string, Agent> = new Map();
@@ -43,10 +44,19 @@ export function getRunningAgentFamilies(
       current = parent;
     }
   };
-  for (const agent of directory.values()) if (agent.turn.phase === "open") addFamily(agent.id);
+  for (const agent of directory.values()) {
+    if (
+      agent.turn.phase === "open" ||
+      isAgentRunning({ status: null, backgroundWork: agent.backgroundWork })
+    ) {
+      addFamily(agent.id);
+    }
+  }
   const prefix = `${serverId}\0`;
   for (const [key, child] of descriptors) {
-    if (key.startsWith(prefix) && child.status === "running") addFamily(child.parentAgentId);
+    if (!key.startsWith(prefix) || child.status !== "running") continue;
+    if (directory.has(child.parentAgentId)) addFamily(child.parentAgentId);
+    else running.add(child.parentAgentId);
   }
   byServer.set(serverId, running);
   return running;
