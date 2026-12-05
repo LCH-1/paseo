@@ -2,6 +2,7 @@ import { useMemo, useRef } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useSessionStore } from "@/stores/session-store";
+import { useProviderSubagentStore } from "@/subagents/provider-store";
 import {
   areSidebarWorkspaceSessionsEqual,
   buildSidebarWorkspaceEntries,
@@ -23,10 +24,15 @@ export function useSidebarWorkspaceEntries(
     () => Array.from(new Set(placements.map((placement) => placement.serverId))),
     [placements],
   );
+  const providerSubagents = useProviderSubagentStore((state) =>
+    enabled ? state.descriptors : undefined,
+  );
   const sessions = useStoreWithEqualityFn(
     useSessionStore,
     (state) =>
-      enabled ? selectSidebarWorkspaceSessions(state.sessions, serverIds) : EMPTY_SESSIONS,
+      enabled
+        ? selectSidebarWorkspaceSessions(state.sessions, serverIds, providerSubagents)
+        : EMPTY_SESSIONS,
     areSidebarWorkspaceSessionsEqual,
   );
   const pendingCreateAttempts = useCreateFlowStore((state) =>
