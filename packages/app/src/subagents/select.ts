@@ -30,14 +30,15 @@ export function useAgentFamilyRunning(serverId: string, parentAgentId: string): 
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
   const needsProviderList = useSessionStore((state) => {
     const session = state.sessions[serverId];
-    const agent = session?.agents.get(parentAgentId);
+    const agent = session?.agents.get(parentAgentId) ?? session?.agentDetails.get(parentAgentId);
     return (
       session?.serverInfo?.features?.providerSubagents === true &&
       !!agent &&
       !agent.archivedAt &&
-      agent.turn.phase !== "open" &&
-      !!agent.workspaceId &&
-      session.workspaces.get(agent.workspaceId)?.status === "running"
+      (agent.provider === "claude" ||
+        (agent.turn.phase !== "open" &&
+          !!agent.workspaceId &&
+          session.workspaces.get(agent.workspaceId)?.status === "running"))
     );
   });
   useEffect(() => {

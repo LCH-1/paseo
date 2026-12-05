@@ -95,6 +95,7 @@ describe("running agent families", () => {
     const descriptors = useProviderSubagentStore.getState().descriptors;
     const running = getRunningAgentFamilies(agents, descriptors, SERVER_ID);
     expect(running.has("parent")).toBe(true);
+    expect(getRunningAgentFamilies(undefined, descriptors, SERVER_ID).has("parent")).toBe(true);
     expect(running.has("sibling")).toBe(false);
     expect(getRunningAgentFamilies(agents, descriptors, SERVER_ID)).toBe(running);
     expect(getRunningAgentFamilies(agents, descriptors, "other-host").size).toBe(0);

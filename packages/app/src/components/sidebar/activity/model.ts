@@ -11,6 +11,12 @@ export interface SidebarActivitySessions {
   unreviewed: AggregatedAgent[];
 }
 
+export function isActivitySessionRunning(
+  agent: Pick<AggregatedAgent, "turn" | "status" | "familyRunning">,
+): boolean {
+  return agent.status !== "error" && (agent.turn.phase === "open" || agent.familyRunning === true);
+}
+
 export function activitySessionTiming(input: { isRunning: boolean; summary: ConversationSummary }) {
   const requestedAt = input.summary.lastRequestAt;
   const respondedAt = input.summary.lastResponseAt;
@@ -46,7 +52,7 @@ export function buildSidebarActivitySessions(input: {
   for (const agent of input.agents) {
     if (agent.archivedAt || !visibleHosts.has(agent.serverId)) continue;
     let status = agent.status;
-    if (agent.turn.phase === "open") status = "running";
+    if (isActivitySessionRunning(agent)) status = "running";
     else if (status === "running") status = "idle";
     const bucket = deriveSidebarStateBucket({ ...agent, status });
     if (bucket === "running") groups.running.push(agent);

@@ -46,7 +46,9 @@ export function getRunningAgentFamilies(
   for (const agent of directory.values()) if (agent.turn.phase === "open") addFamily(agent.id);
   const prefix = `${serverId}\0`;
   for (const [key, child] of descriptors) {
-    if (key.startsWith(prefix) && child.status === "running") addFamily(child.parentAgentId);
+    if (!key.startsWith(prefix) || child.status !== "running") continue;
+    if (directory.has(child.parentAgentId)) addFamily(child.parentAgentId);
+    else running.add(child.parentAgentId);
   }
   byServer.set(serverId, running);
   return running;

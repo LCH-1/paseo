@@ -5,10 +5,13 @@ import { useSessionStore } from "@/stores/session-store";
 import type { AgentDirectoryEntry } from "@/types/agent-directory";
 import type { Agent } from "@/stores/session-store";
 import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
+import { getRunningAgentFamilies } from "@/subagents/activity";
+import { useProviderSubagentStore } from "@/subagents/provider-store";
 
 export interface AggregatedAgent extends AgentDirectoryEntry {
   serverId: string;
   serverLabel: string;
+  familyRunning?: boolean;
 }
 
 export interface AggregatedAgentsResult {
@@ -22,11 +25,15 @@ export interface AggregatedAgentsResult {
 export function useAggregatedAgents(options?: {
   includeArchived?: boolean;
   demand?: boolean;
+  includeFamilyActivity?: boolean;
 }): AggregatedAgentsResult {
   const daemons = useHosts();
   const runtime = getHostRuntimeStore();
   const includeArchived = options?.includeArchived ?? false;
   const demand = options?.demand ?? true;
+  const descriptors = useProviderSubagentStore((state) =>
+    options?.includeFamilyActivity ? state.descriptors : null,
+  );
   const serverIds = useMemo(() => daemons.map((daemon) => daemon.serverId), [daemons]);
   useEffect(() => {
     if (!demand) return;
@@ -75,6 +82,7 @@ export function useAggregatedAgents(options?: {
         continue;
       }
       const serverLabel = serverLabelById.get(serverId) ?? serverId;
+      const running = descriptors ? getRunningAgentFamilies(agents, descriptors, serverId) : null;
       for (const agent of agents.values()) {
         if (!includeArchived && agent.archivedAt) {
           continue;
@@ -86,6 +94,7 @@ export function useAggregatedAgents(options?: {
           title: agent.title ?? null,
           status: agent.status,
           turn: agent.turn,
+          familyRunning: running?.has(agent.id),
           lastActivityAt: agent.lastActivityAt,
           lastUserMessageAt: agent.lastUserMessageAt,
           cwd: agent.cwd,
@@ -158,7 +167,7 @@ export function useAggregatedAgents(options?: {
       isInitialLoad,
       isRevalidating,
     };
-  }, [daemons, includeArchived, runtime, runtimeVersion, sessionAgents]);
+  }, [daemons, descriptors, includeArchived, runtime, runtimeVersion, sessionAgents]);
 
   return {
     ...result,
