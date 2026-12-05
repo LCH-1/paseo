@@ -1,4 +1,8 @@
-import type { DaemonClient, FetchAgentsEntry } from "@getpaseo/client/internal/daemon-client";
+import {
+  DaemonConnectionError,
+  type DaemonClient,
+  type FetchAgentsEntry,
+} from "@getpaseo/client/internal/daemon-client";
 import type {
   AgentFeature,
   AgentProvider,
@@ -135,7 +139,7 @@ export function saveSessionDefaults(input: {
 
 export interface SessionSettingsHost {
   label: string;
-  client: DaemonClient | null;
+  getClient: () => Promise<DaemonClient | null>;
 }
 
 interface SessionSettingsRuntime {
@@ -154,7 +158,7 @@ export async function withSessionSettingsHosts<Result>(
   apply: (hosts: SessionSettingsHost[]) => Promise<Result>,
 ): Promise<Result> {
   const releases: (() => void)[] = [];
-  const stopWaiting: (() => void)[] = [];
+  const stopWaiting = new Set<() => void>();
   const { runtime } = input;
   function connectedClient(serverId: string) {
     return runtime.getSnapshot(serverId)?.connectionStatus === "online"
@@ -170,13 +174,15 @@ export async function withSessionSettingsHosts<Result>(
       function finish(client: DaemonClient | null, error?: unknown) {
         if (done) return;
         done = true;
+        stopWaiting.delete(cancel);
         clearTimeout(timer);
         unsubscribe();
         if (error) reject(error);
         else resolve(client);
       }
       const timer = setTimeout(() => finish(null), input.timeoutMs ?? 10_000);
-      stopWaiting.push(() => finish(null));
+      const cancel = () => finish(null);
+      stopWaiting.add(cancel);
       function check() {
         try {
           const client = connectedClient(serverId);
@@ -199,12 +205,10 @@ export async function withSessionSettingsHosts<Result>(
     for (const host of input.hosts) {
       releases.push(runtime.acquireConnectionDemand(host.serverId));
     }
-    const hosts = await Promise.all(
-      input.hosts.map(async (host) => ({
-        label: host.label,
-        client: await waitForClient(host.serverId),
-      })),
-    );
+    const hosts = input.hosts.map((host) => ({
+      label: host.label,
+      getClient: () => waitForClient(host.serverId),
+    }));
     return await apply(hosts);
   } finally {
     for (const stop of stopWaiting) stop();
@@ -263,23 +267,29 @@ async function applySession(input: {
 
 async function loadTargets(client: DaemonClient, provider: AgentProvider) {
   const targets = new Map<string, FetchAgentsEntry["agent"]>();
+  const seen = new Set<string>();
   let cursor: string | undefined;
   do {
     const page = await client.fetchAgents({
       filter: { includeArchived: false },
+      sort: [{ key: "created_at", direction: "desc" }],
       page: { limit: 200, ...(cursor ? { cursor } : {}) },
     });
     for (const entry of page.entries) {
       const matches = entry.agent.provider === provider && !entry.agent.archivedAt;
       if (matches) targets.set(entry.agent.id, entry.agent);
     }
-    cursor = page.pageInfo.nextCursor ?? undefined;
+    if (!page.pageInfo.hasMore) break;
+    const next = page.pageInfo.nextCursor;
+    if (!next || seen.has(next)) throw new Error("Session list did not advance to the next page");
+    seen.add(next);
+    cursor = next;
   } while (cursor);
-  return targets;
+  return [...targets.values()];
 }
 
-export async function applySessionSettings(input: {
-  hosts: SessionSettingsHost[];
+async function applyHostSettings(input: {
+  host: SessionSettingsHost;
   provider: AgentProvider;
   selection: SessionSettingsSelection;
 }): Promise<SessionSettingsResult> {
@@ -290,40 +300,68 @@ export async function applySessionSettings(input: {
     skippedHosts: [],
     notices: [],
   };
-  for (const host of input.hosts) {
-    const client = host.client;
+  const { host, provider, selection } = input;
+  function addFailure(session: string, error: unknown) {
+    result.failures.push({
+      host: host.label,
+      session,
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+  try {
+    const client = await host.getClient();
     if (!client) {
       result.skippedHosts.push(host.label);
-      continue;
+      return result;
     }
+    let targets;
     try {
-      const targets = await loadTargets(client, input.provider);
-      // Updating sessions can change the directory sort order and invalidate page cursors.
-      for (const agent of targets.values()) {
-        try {
-          const notices = await applySession({
-            client,
-            agentId: agent.id,
-            selection: input.selection,
-          });
-          result.applied += 1;
-          result.notices.push(...notices);
-        } catch (error) {
-          result.failed += 1;
-          result.failures.push({
-            host: host.label,
-            session: agent.title ?? agent.id,
-            message: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
+      targets = await loadTargets(client, provider);
     } catch (error) {
-      result.failures.push({
-        host: host.label,
-        session: "",
-        message: error instanceof Error ? error.message : String(error),
-      });
+      if (!(error instanceof DaemonConnectionError) || error.code !== "DAEMON_CONNECTION_LOST")
+        throw error;
+      const recovered = await host.getClient();
+      if (!recovered) throw error;
+      targets = await loadTargets(recovered, provider);
     }
+    // The registry may switch transports while a long batch is in progress.
+    for (const [index, agent] of targets.entries()) {
+      const current = await host.getClient();
+      if (!current) {
+        result.failed += targets.length - index;
+        addFailure("", new DaemonConnectionError("Host disconnected while applying settings"));
+        break;
+      }
+      try {
+        const notices = await applySession({ client: current, agentId: agent.id, selection });
+        result.applied += 1;
+        result.notices.push(...notices);
+      } catch (error) {
+        // A lost response can follow a committed write. Continue without replaying it.
+        result.failed += 1;
+        addFailure(agent.title ?? agent.id, error);
+      }
+    }
+  } catch (error) {
+    addFailure("", error);
   }
   return result;
+}
+
+export async function applySessionSettings(input: {
+  hosts: SessionSettingsHost[];
+  provider: AgentProvider;
+  selection: SessionSettingsSelection;
+}): Promise<SessionSettingsResult> {
+  const { hosts, provider, selection } = input;
+  const results = await Promise.all(
+    hosts.map((host) => applyHostSettings({ host, provider, selection })),
+  );
+  return {
+    applied: results.reduce((count, result) => count + result.applied, 0),
+    failed: results.reduce((count, result) => count + result.failed, 0),
+    failures: results.flatMap((result) => result.failures),
+    skippedHosts: results.flatMap((result) => result.skippedHosts),
+    notices: results.flatMap((result) => result.notices),
+  };
 }

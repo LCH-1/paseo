@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { DaemonClient, DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import type { AgentFeature } from "@getpaseo/protocol/agent-types";
 import {
   AgentSnapshotPayloadSchema,
@@ -44,19 +44,20 @@ describe("create agent preferences", () => {
         return () => listeners.delete(listener);
       },
     };
-    const apply = vi.fn(async (hosts) => {
+    const apply = vi.fn<Parameters<typeof withSessionSettingsHosts>[1]>(async (hosts) => {
       expect(release).not.toHaveBeenCalled();
-      return hosts;
+      const { label, getClient } = hosts[0]!;
+      return { label, client: await getClient() };
     });
     const result = withSessionSettingsHosts(
       { hosts: [{ serverId: "remote", label: "Remote" }], runtime },
       apply,
     );
-    expect(apply).not.toHaveBeenCalled();
+    expect(listeners.size).toBe(1);
     expect(runtime.acquireConnectionDemand).toHaveBeenCalledWith("remote");
     connected = true;
     for (const listener of listeners) listener();
-    expect(await result).toEqual([{ label: "Remote", client }]);
+    expect(await result).toEqual({ label: "Remote", client });
     expect(listeners.size).toBe(0);
     expect(release).toHaveBeenCalledTimes(1);
   });
@@ -117,7 +118,8 @@ describe("create agent preferences", () => {
         apply,
       );
       await vi.advanceTimersByTimeAsync(9999);
-      expect(apply).not.toHaveBeenCalled();
+      expect(client.fetchAgents).toHaveBeenCalledTimes(1);
+      expect(release).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(await result).toMatchObject({ applied: 0, failed: 0, skippedHosts: ["Offline"] });
       expect(client.fetchAgents).toHaveBeenCalledTimes(1);
@@ -153,6 +155,29 @@ describe("create agent preferences", () => {
       ),
     ).rejects.toThrow("apply failed");
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads targets again through the new connection when the first host transport drops", async () => {
+    const first = new DaemonClient({ url: "ws://unused", clientId: "bulk-first-transport" });
+    const second = new DaemonClient({ url: "ws://unused", clientId: "bulk-second-transport" });
+    let current = first;
+    const oldFetch = vi.spyOn(first, "fetchAgents").mockImplementation(async () => {
+      current = second;
+      throw new DaemonConnectionError("Connection lost");
+    });
+    const newFetch = vi.spyOn(second, "fetchAgents").mockResolvedValue({
+      requestId: "replacement",
+      entries: [],
+      pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },
+    });
+    const result = await applySessionSettings({
+      hosts: [{ label: "Remote", getClient: async () => current }],
+      provider: "codex",
+      selection: { ...EMPTY_SESSION_SETTINGS, thinking: "high" },
+    });
+    expect(result).toMatchObject({ applied: 0, failed: 0, failures: [], skippedHosts: [] });
+    expect(oldFetch).toHaveBeenCalledTimes(1);
+    expect(newFetch).toHaveBeenCalledTimes(1);
   });
 
   it("releases earlier connections when acquiring another target fails", async () => {
@@ -480,8 +505,8 @@ describe("create agent preferences", () => {
       });
       const result = await applySessionSettings({
         hosts: [
-          { label: "online", client },
-          { label: "offline", client: null },
+          { label: "online", getClient: async () => client },
+          { label: "offline", getClient: async () => null },
         ],
         provider: "codex",
         selection: { model: "new", mode: "full-access", thinking: "high", speed },
@@ -501,6 +526,7 @@ describe("create agent preferences", () => {
       });
       expect(fetch).toHaveBeenLastCalledWith({
         filter: { includeArchived: false },
+        sort: [{ key: "created_at", direction: "desc" }],
         page: { limit: 200, cursor: "next" },
       });
       expect(calls).toEqual([
@@ -542,7 +568,7 @@ describe("create agent preferences", () => {
       }));
       feature.mockClear();
       const restricted = await applySessionSettings({
-        hosts: [{ label: "mixed account", client }],
+        hosts: [{ label: "mixed account", getClient: async () => client }],
         provider: "codex",
         selection: { ...EMPTY_SESSION_SETTINGS, speed },
       });
