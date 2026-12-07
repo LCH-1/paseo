@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PluginAgentTabTitleContext, PluginAgentTabTitleResult } from "@getpaseo/plugin/client";
+import type {
+  PluginAgentTabTitleContext,
+  PluginAgentTabTitleResult,
+} from "@getpaseo/plugin/client";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
-import { applyAgentTabTitle, resolveAgentTabTitle, selectAgentTabProjectLabel, selectAgentTabSidebarLabel } from "./resolve";
+import {
+  applyAgentTabTitle,
+  resolveAgentTabTitle,
+  selectAgentTabProjectLabel,
+  selectAgentTabSidebarLabel,
+} from "./resolve";
 
 const context: PluginAgentTabTitleContext = {
   serverId: "host-a",
@@ -33,12 +41,19 @@ describe("agent tab title resolution", () => {
     expect(resolved).toEqual(titleLines);
     expect(resolved).not.toBe(titleLines);
     const descriptor = {
-      label: "Saved agent title", tooltip: "Saved agent title", subtitle: "Codex subagent",
-      icon: () => null, statusBucket: "running" as const, titleState: "loading" as const,
+      label: "Saved agent title",
+      tooltip: "Saved agent title",
+      subtitle: "Codex subagent",
+      icon: () => null,
+      statusBucket: "running" as const,
+      titleState: "loading" as const,
     };
     expect(applyAgentTabTitle(descriptor, resolved)).toEqual({
-      ...descriptor, label: "  Payments 🧩  -main", tooltip: "  Payments 🧩  -main",
-      titleState: "ready", titleLines,
+      ...descriptor,
+      label: "  Payments 🧩  -main",
+      tooltip: "  Payments 🧩  -main",
+      titleState: "ready",
+      titleLines,
     });
     expect(descriptor.label).toBe("Saved agent title");
   });
@@ -182,8 +197,9 @@ describe("agent tab sidebar label selection", () => {
     expect(selectAgentTabProjectLabel({ session: cached, context })).toBe("Payments");
     cached.workspaces.set(workspace.id, { ...workspace, projectCustomName: "결제 프로젝트" });
     expect(selectAgentTabProjectLabel({ session: cached, context })).toBe("결제 프로젝트");
-    expect(selectAgentTabSidebarLabel({ session: cached, context, workspaceTitleSource: "title" }))
-      .toBe(workspace.name);
+    expect(
+      selectAgentTabSidebarLabel({ session: cached, context, workspaceTitleSource: "title" }),
+    ).toBe(workspace.name);
     expect(selectAgentTabProjectLabel({ session: undefined, context })).toBeNull();
     cached.agents.set(context.agentId, { workspaceId: "different-workspace" });
     expect(selectAgentTabProjectLabel({ session: cached, context })).toBeNull();
@@ -208,6 +224,37 @@ describe("agent tab sidebar label selection", () => {
       selectAgentTabSidebarLabel({ session: session(), context, workspaceTitleSource: "branch" }),
     ).toBe(workspace.name);
     expect(cached.workspaces.get(workspace.id)?.name).toBe(workspace.name);
+  });
+
+  it("gives separate titles to distinct conversations in one workspace", () => {
+    const cached = session();
+    const pendingId = "agent-unread";
+    const archivedId = "agent-archived";
+    const other = { workspaceId: workspace.id, title: "프론트 최신 커밋 배포해" };
+    const archived = { ...other, archivedAt: new Date(1) };
+    const child = { ...other, parentAgentId: context.agentId };
+    const inputs = {
+      ...cached,
+      agents: new Map([
+        [context.agentId, { workspaceId: workspace.id, title: "이전 배포 기록" }],
+        [pendingId, other],
+        [archivedId, archived],
+        ["agent-child", child],
+      ]),
+    };
+    const label = (agentId: string) =>
+      selectAgentTabSidebarLabel({
+        session: inputs,
+        context: { ...context, agentId },
+        workspaceTitleSource: "title",
+      });
+    expect(label(context.agentId)).toBe("이전 배포 기록 · 결제 기능 개선 🧩");
+    expect(label(pendingId)).toBe("프론트 최신 커밋 배포해 · 결제 기능 개선 🧩");
+    inputs.agents = new Map([
+      [context.agentId, other],
+      [pendingId, other],
+    ]);
+    expect(label(context.agentId)).not.toBe(label(pendingId));
   });
 
   it("uses the validated owning parent for provider subagent tabs", () => {
