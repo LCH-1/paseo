@@ -226,7 +226,7 @@ describe("agent tab sidebar label selection", () => {
     expect(cached.workspaces.get(workspace.id)?.name).toBe(workspace.name);
   });
 
-  it("gives separate titles to distinct conversations in one workspace", () => {
+  it("starts with the sidebar name and distinguishes conversations in the same workspace", () => {
     const cached = session();
     const pendingId = "agent-unread";
     const archivedId = "agent-archived";
@@ -248,8 +248,11 @@ describe("agent tab sidebar label selection", () => {
         context: { ...context, agentId },
         workspaceTitleSource: "title",
       });
-    expect(label(context.agentId)).toBe("이전 배포 기록 · 결제 기능 개선 🧩");
-    expect(label(pendingId)).toBe("프론트 최신 커밋 배포해 · 결제 기능 개선 🧩");
+    expect(label(context.agentId)).toBe(`${workspace.name} · 이전 배포 기록`);
+    expect(label(pendingId)).toBe(`${workspace.name} · 프론트 최신 커밋 배포해`);
+    inputs.workspaces.set(workspace.id, { ...workspace, name: "배포" });
+    expect(label(context.agentId)).toBe("배포 · 이전 배포 기록");
+    expect(label(pendingId)).toBe("배포 · 프론트 최신 커밋 배포해");
     inputs.agents = new Map([
       [context.agentId, other],
       [pendingId, other],

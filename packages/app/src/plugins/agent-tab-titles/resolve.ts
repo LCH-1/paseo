@@ -111,7 +111,7 @@ export function selectAgentTabSidebarLabel(input: {
   const duplicate = [...titles].some(([id, peerTitle]) => id !== agentId && peerTitle === title);
   const conversationLabel =
     title && !duplicate ? title : [agentId.slice(0, 8), title].filter(Boolean).join(" · ");
-  return `${conversationLabel} · ${workspaceLabel.trim()}`;
+  return `${workspaceLabel} · ${conversationLabel}`;
 }
 
 function compareId(left: { id: string }, right: { id: string }): number {
