@@ -226,7 +226,7 @@ describe("agent tab sidebar label selection", () => {
     expect(cached.workspaces.get(workspace.id)?.name).toBe(workspace.name);
   });
 
-  it("starts with the sidebar name and distinguishes conversations in the same workspace", () => {
+  it("shows the exact sidebar name for every conversation in the same workspace", () => {
     const cached = session();
     const pendingId = "agent-unread";
     const archivedId = "agent-archived";
@@ -248,16 +248,17 @@ describe("agent tab sidebar label selection", () => {
         context: { ...context, agentId },
         workspaceTitleSource: "title",
       });
-    expect(label(context.agentId)).toBe(`${workspace.name} · 이전 배포 기록`);
-    expect(label(pendingId)).toBe(`${workspace.name} · 프론트 최신 커밋 배포해`);
+    expect(label(context.agentId)).toBe(workspace.name);
+    expect(label(pendingId)).toBe(workspace.name);
     inputs.workspaces.set(workspace.id, { ...workspace, name: "배포" });
-    expect(label(context.agentId)).toBe("배포 · 이전 배포 기록");
-    expect(label(pendingId)).toBe("배포 · 프론트 최신 커밋 배포해");
+    expect(label(context.agentId)).toBe("배포");
+    expect(label(pendingId)).toBe("배포");
     inputs.agents = new Map([
       [context.agentId, other],
       [pendingId, other],
     ]);
-    expect(label(context.agentId)).not.toBe(label(pendingId));
+    expect(label(context.agentId)).toBe("배포");
+    expect(label(pendingId)).toBe("배포");
   });
 
   it("uses the validated owning parent for provider subagent tabs", () => {

@@ -14,8 +14,7 @@ type TitleInstallation = Pick<
   "id" | "serverId" | "lifetime" | "agentTabTitleResolvers"
 >;
 
-type TitleAgent = Pick<Agent, "workspaceId"> &
-  Partial<Pick<Agent, "title" | "archivedAt" | "parentAgentId">>;
+type TitleAgent = Pick<Agent, "workspaceId">;
 
 interface TitleSession {
   agents: ReadonlyMap<string, TitleAgent>;
@@ -24,29 +23,6 @@ interface TitleSession {
 }
 
 type TitleContext = Omit<PluginAgentTabTitleContext, "sidebarLabel" | "projectLabel">;
-
-const rootTitlesByDirectory = new WeakMap<
-  TitleSession["agents"],
-  Map<string, Map<string, string | undefined>>
->();
-
-function workspaceRootTitles(agents: TitleSession["agents"], workspaceId: string) {
-  let index = rootTitlesByDirectory.get(agents);
-  if (!index) {
-    index = new Map();
-    for (const [id, agent] of agents) {
-      if (!agent.workspaceId || agent.archivedAt || agent.parentAgentId) continue;
-      let titles = index.get(agent.workspaceId);
-      if (!titles) {
-        titles = new Map();
-        index.set(agent.workspaceId, titles);
-      }
-      titles.set(id, agent.title?.trim());
-    }
-    rootTitlesByDirectory.set(agents, index);
-  }
-  return index.get(workspaceId);
-}
 
 export function applyAgentTabTitle(
   descriptor: PanelDescriptor,
@@ -94,24 +70,13 @@ export function selectAgentTabSidebarLabel(input: {
 }): string | null {
   const workspace = selectAgentTabWorkspace(input);
   if (workspace === null) return null;
-  const workspaceLabel = resolveSidebarWorkspacePrimaryLabel({
+  return resolveSidebarWorkspacePrimaryLabel({
     workspace: {
       name: workspace.name,
       currentBranch: workspace.gitRuntime?.currentBranch ?? null,
     },
     workspaceTitleSource: input.workspaceTitleSource,
   });
-  if (!input.session || input.context.subagentId) return workspaceLabel;
-
-  const titles = workspaceRootTitles(input.session.agents, workspace.id);
-  const { agentId } = input.context;
-  if (!titles || titles.size < 2 || !titles.has(agentId)) return workspaceLabel;
-
-  const title = titles.get(agentId);
-  const duplicate = [...titles].some(([id, peerTitle]) => id !== agentId && peerTitle === title);
-  const conversationLabel =
-    title && !duplicate ? title : [agentId.slice(0, 8), title].filter(Boolean).join(" · ");
-  return `${workspaceLabel} · ${conversationLabel}`;
 }
 
 function compareId(left: { id: string }, right: { id: string }): number {
