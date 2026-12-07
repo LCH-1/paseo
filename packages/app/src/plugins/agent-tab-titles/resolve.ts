@@ -1,4 +1,7 @@
-import type { PluginAgentTabTitleContext, PluginAgentTabTitleResult } from "@getpaseo/plugin/client";
+import type {
+  PluginAgentTabTitleContext,
+  PluginAgentTabTitleResult,
+} from "@getpaseo/plugin/client";
 import type { InstalledPlugin } from "../types";
 import type { WorkspaceTitleSource } from "@/hooks/use-settings";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
@@ -11,13 +14,39 @@ type TitleInstallation = Pick<
   "id" | "serverId" | "lifetime" | "agentTabTitleResolvers"
 >;
 
+type TitleAgent = Pick<Agent, "workspaceId"> &
+  Partial<Pick<Agent, "title" | "archivedAt" | "parentAgentId">>;
+
 interface TitleSession {
-  agents: ReadonlyMap<string, Pick<Agent, "workspaceId">>;
-  agentDetails: ReadonlyMap<string, Pick<Agent, "workspaceId">>;
+  agents: ReadonlyMap<string, TitleAgent>;
+  agentDetails: ReadonlyMap<string, TitleAgent>;
   workspaces: Map<string, WorkspaceDescriptor>;
 }
 
 type TitleContext = Omit<PluginAgentTabTitleContext, "sidebarLabel" | "projectLabel">;
+
+const rootTitlesByDirectory = new WeakMap<
+  TitleSession["agents"],
+  Map<string, Map<string, string | undefined>>
+>();
+
+function workspaceRootTitles(agents: TitleSession["agents"], workspaceId: string) {
+  let index = rootTitlesByDirectory.get(agents);
+  if (!index) {
+    index = new Map();
+    for (const [id, agent] of agents) {
+      if (!agent.workspaceId || agent.archivedAt || agent.parentAgentId) continue;
+      let titles = index.get(agent.workspaceId);
+      if (!titles) {
+        titles = new Map();
+        index.set(agent.workspaceId, titles);
+      }
+      titles.set(id, agent.title?.trim());
+    }
+    rootTitlesByDirectory.set(agents, index);
+  }
+  return index.get(workspaceId);
+}
 
 export function applyAgentTabTitle(
   descriptor: PanelDescriptor,
@@ -25,9 +54,10 @@ export function applyAgentTabTitle(
 ): PanelDescriptor {
   if (replacement === null) return descriptor;
   const titleLines = typeof replacement === "string" ? undefined : replacement;
-  const label = typeof replacement === "string"
-    ? replacement
-    : `${replacement.primaryLabel}-${replacement.secondaryLabel}`;
+  const label =
+    typeof replacement === "string"
+      ? replacement
+      : `${replacement.primaryLabel}-${replacement.secondaryLabel}`;
   return { ...descriptor, label, tooltip: label, titleLines, titleState: "ready" };
 }
 
@@ -64,19 +94,45 @@ export function selectAgentTabSidebarLabel(input: {
 }): string | null {
   const workspace = selectAgentTabWorkspace(input);
   if (workspace === null) return null;
-  return resolveSidebarWorkspacePrimaryLabel({
+  const workspaceLabel = resolveSidebarWorkspacePrimaryLabel({
     workspace: {
       name: workspace.name,
       currentBranch: workspace.gitRuntime?.currentBranch ?? null,
     },
     workspaceTitleSource: input.workspaceTitleSource,
   });
+  if (!input.session || input.context.subagentId) return workspaceLabel;
+
+  const titles = workspaceRootTitles(input.session.agents, workspace.id);
+  const { agentId } = input.context;
+  if (!titles || titles.size < 2 || !titles.has(agentId)) return workspaceLabel;
+
+  const title = titles.get(agentId);
+  const duplicate = [...titles].some(([id, peerTitle]) => id !== agentId && peerTitle === title);
+  const conversationLabel =
+    title && !duplicate ? title : [agentId.slice(0, 8), title].filter(Boolean).join(" · ");
+  return `${conversationLabel} · ${workspaceLabel.trim()}`;
 }
 
 function compareId(left: { id: string }, right: { id: string }): number {
   if (left.id < right.id) return -1;
   if (left.id > right.id) return 1;
   return 0;
+}
+
+function readTitleLines(label: unknown): PluginAgentTabTitleResult {
+  if (label === null || typeof label !== "object") return null;
+  const primaryLabel: unknown = Reflect.get(label, "primaryLabel");
+  const secondaryLabel: unknown = Reflect.get(label, "secondaryLabel");
+  if (
+    typeof primaryLabel !== "string" ||
+    primaryLabel.length === 0 ||
+    typeof secondaryLabel !== "string" ||
+    secondaryLabel.length === 0
+  ) {
+    return null;
+  }
+  return { primaryLabel, secondaryLabel };
 }
 
 export function resolveAgentTabTitle(
@@ -107,16 +163,8 @@ export function resolveAgentTabTitle(
           );
           continue;
         }
-        if (label !== null && typeof label === "object") {
-          const primaryLabel: unknown = Reflect.get(label, "primaryLabel");
-          const secondaryLabel: unknown = Reflect.get(label, "secondaryLabel");
-          if (
-            typeof primaryLabel === "string" && primaryLabel.length > 0 &&
-            typeof secondaryLabel === "string" && secondaryLabel.length > 0
-          ) {
-            return { primaryLabel, secondaryLabel };
-          }
-        }
+        const titleLines = readTitleLines(label);
+        if (titleLines) return titleLines;
       } catch (error) {
         console.warn(
           `[Plugins] Agent tab title resolver failed: ${installation.serverId}/${installation.id}/${resolver.id}`,
