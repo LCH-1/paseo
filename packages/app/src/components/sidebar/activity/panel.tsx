@@ -23,15 +23,18 @@ import { useProjects } from "@/hooks/use-projects";
 import type { ProjectHostEntry } from "@/utils/projects";
 import { SidebarProviderIcon } from "../sidebar-provider-icon";
 import { useAggregatedAgents, type AggregatedAgent } from "@/hooks/use-aggregated-agents";
+import { getProjectWindowScope, isProjectWindowWorkspace } from "@/project-window/state";
 import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
 import { markActivitySessionsRead } from "./mark-all-read";
 import { useAgentTabTitle } from "@/plugins/agent-tab-titles/use-title";
+import { useSessionStore } from "@/stores/session-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { density } from "@/styles/density";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { subscribeToRelativeTimeTick } from "@/utils/relative-time-ticker";
 import { shortenPath } from "@/utils/shorten-path";
 import type { RelativeTimeResolution } from "@/utils/time";
+import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import { useHistoryConversations } from "@/screens/session-history/use-history-conversations";
 import {
   activitySessionTiming,
@@ -75,13 +78,35 @@ export function SidebarActivityPanel({
   const hostFilters = useSidebarViewStore((state) => state.hostFilters);
   const hosts = useHosts();
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
+  const scope = getProjectWindowScope();
+  const workspaces = useSessionStore((state) =>
+    scope ? state.sessions[scope.serverId]?.workspaces : undefined,
+  );
   const { agents, isInitialLoad } = useAggregatedAgents({
     demand: active,
     includeFamilyActivity: true,
   });
+  const isInProjectWindow = useCallback(
+    (agent: AggregatedAgent) => {
+      if (!scope) return true;
+      if (agent.serverId !== scope.serverId) return false;
+      const key = resolveWorkspaceMapKeyByIdentity({ workspaces, workspaceId: agent.workspaceId });
+      return isProjectWindowWorkspace(
+        agent.serverId,
+        key ? workspaces?.get(key) : undefined,
+        scope,
+      );
+    },
+    [scope, workspaces],
+  );
   const groups = useMemo(
-    () => buildSidebarActivitySessions({ agents, serverIds, hostFilters }),
-    [agents, serverIds, hostFilters],
+    () =>
+      buildSidebarActivitySessions({
+        agents: scope ? agents.filter(isInProjectWindow) : agents,
+        serverIds: scope ? [scope.serverId] : serverIds,
+        hostFilters: scope ? [] : hostFilters,
+      }),
+    [agents, serverIds, hostFilters, scope, isInProjectWindow],
   );
   const showingAll = view === "all";
   const showingSessions = view === "running" || view === "unreviewed";
@@ -126,6 +151,7 @@ export function SidebarActivityPanel({
             agents={sessions}
             emptyState={emptyState}
             onSessionPress={onSessionPress}
+            isInProjectWindow={isInProjectWindow}
           />
         ) : null}
       </RetainedPanel>
@@ -324,11 +350,13 @@ function ActivitySessionList({
   agents,
   emptyState,
   onSessionPress,
+  isInProjectWindow,
 }: {
   active: boolean;
   agents: AggregatedAgent[];
   emptyState: ReactElement;
   onSessionPress?: () => void;
+  isInProjectWindow: (agent: AggregatedAgent) => boolean;
 }) {
   const { rows } = useHistoryConversations(active ? agents : EMPTY_AGENTS);
   const [pressed, setPressed] = useState<{ row: ActivityRow; index: number } | null>(null);
@@ -352,11 +380,16 @@ function ActivitySessionList({
     releasePressed.current = setTimeout(() => setPressed(null), 600);
   }, []);
   const displayedRows = useMemo(() => {
-    if (!pressed || rows.some((row) => sessionKey(row) === sessionKey(pressed.row))) return rows;
+    if (
+      !pressed ||
+      !isInProjectWindow(pressed.row.agent) ||
+      rows.some((row) => sessionKey(row) === sessionKey(pressed.row))
+    )
+      return rows;
     const next = [...rows];
     next.splice(Math.max(0, Math.min(pressed.index, next.length)), 0, pressed.row);
     return next;
-  }, [rows, pressed]);
+  }, [rows, pressed, isInProjectWindow]);
   const [width, setWidth] = useState(0);
   const onLayout = useCallback((event: LayoutChangeEvent) => {
     const nextWidth = event.nativeEvent.layout.width;
