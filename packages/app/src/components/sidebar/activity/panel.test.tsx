@@ -2,6 +2,7 @@
 import React from "react";
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { DesktopProjectWindowScope } from "@/desktop/host";
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
 import type { UseProjectsResult } from "@/hooks/use-projects";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
@@ -12,13 +13,31 @@ const state = vi.hoisted(() => ({
   projects: [] as UseProjectsResult["projects"],
   hostErrors: [] as UseProjectsResult["hostErrors"],
   native: true,
+  scope: null as DesktopProjectWindowScope | null,
+  sessions: {} as Record<string, { workspaces: Map<string, { id: string; projectId: string }> }>,
+  getClient: vi.fn(),
+  clearAgentAttention: vi.fn(),
   openProject: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   toastError: vi.fn(),
   refetch: vi.fn(),
 }));
 vi.mock("@/desktop/host", () => ({
-  getDesktopHost: () => (state.native ? { window: { openProject: state.openProject } } : null),
+  getDesktopHost: () =>
+    state.native
+      ? { window: { openProject: state.openProject }, projectWindow: state.scope }
+      : null,
 }));
+vi.mock("@/stores/session-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/stores/session-store")>();
+  return {
+    ...actual,
+    useSessionStore: Object.assign(
+      (select: (store: { sessions: typeof state.sessions }) => unknown) =>
+        select({ sessions: state.sessions }),
+      actual.useSessionStore,
+    ),
+  };
+});
 vi.mock("@/contexts/toast-context", () => ({ useToast: () => ({ error: state.toastError }) }));
 vi.mock("@/hooks/use-projects", () => ({
   useProjects: () => ({
@@ -37,7 +56,7 @@ vi.mock("@/runtime/host-runtime", () => ({
     { serverId: "host", label: "Company" },
     { serverId: "gaming", label: "Gaming" },
   ],
-  getHostRuntimeStore: vi.fn(),
+  getHostRuntimeStore: () => ({ getClient: state.getClient }),
 }));
 vi.mock("@/utils/navigate-to-agent", () => ({ navigateToAgent: vi.fn() }));
 vi.mock("@/plugins/agent-tab-titles/use-title", () => ({ useAgentTabTitle: () => "Conversation" }));
@@ -55,6 +74,10 @@ vi.mock("@/screens/session-history/use-history-conversations", () => ({
 beforeEach(() => {
   vi.stubGlobal("React", React);
   state.native = true;
+  state.scope = null;
+  state.agents = [];
+  state.sessions = {};
+  state.getClient.mockReturnValue({ clearAgentAttention: state.clearAgentAttention });
   state.projects = [];
   state.hostErrors = [];
   state.openProject.mockResolvedValue(undefined);
@@ -121,6 +144,76 @@ it.each([
     expect(navigateToAgent).toHaveBeenCalledTimes(2);
     act(() => vi.advanceTimersByTime(601));
     expect(screen.queryByTestId("sidebar-activity-session-host-agent")).toBeNull();
+  },
+);
+
+it.each([true, false])(
+  "scopes activity and mark-all-read to the project window (%s)",
+  async (scoped) => {
+    state.scope = scoped
+      ? {
+          windowId: "project-window",
+          serverId: "host",
+          projectId: "repo",
+          projectName: "Repo",
+          directory: "/repo",
+        }
+      : null;
+    const workspaces = new Map([
+      ["repo-workspace", { id: "repo-workspace", projectId: "repo" }],
+      ["worktree-key", { id: "repo-worktree", projectId: "repo" }],
+      ["other-workspace", { id: "other-workspace", projectId: "other" }],
+    ]);
+    state.sessions = { host: { workspaces }, gaming: { workspaces } };
+    const locations = [
+      ["host", "repo-workspace"],
+      ["host", "repo-worktree"],
+      ["host", "other-workspace"],
+      ["gaming", "repo-workspace"],
+      ["host", "unknown-workspace"],
+    ] as const;
+    state.agents = locations.flatMap(([serverId, workspaceId], index) =>
+      [true, false].map(
+        (running): AggregatedAgent => ({
+          id: `${running ? "running" : "unread"}-${index}`,
+          serverId,
+          serverLabel: serverId,
+          workspaceId,
+          title: "Conversation",
+          cwd: "/repo",
+          provider: "codex",
+          status: "idle",
+          turn: running
+            ? { phase: "open", turnId: "turn", startedAt: null, cancellationRequestId: null }
+            : { phase: "idle", cancellationRequestId: null },
+          requiresAttention: !running,
+          attentionReason: running ? null : "finished",
+          attentionTimestamp: null,
+          pendingPermissionCount: 0,
+          archivedAt: null,
+          createdAt: new Date(0),
+          lastActivityAt: new Date(0),
+          labels: {},
+        }),
+      ),
+    );
+    const screen = render(
+      <SidebarActivityPanel active>
+        <span>Workspaces</span>
+      </SidebarActivityPanel>,
+    );
+    const count = scoped ? 2 : locations.length;
+    fireEvent.click(screen.getByRole("tab", { name: `sidebar.activity.running ${count}` }));
+    expect(screen.getAllByTestId(/^sidebar-activity-session-/)).toHaveLength(count);
+    expect(screen.getByTestId("sidebar-activity-session-host-running-0")).toBeTruthy();
+    expect(screen.getByTestId("sidebar-activity-session-host-running-1")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: `sidebar.activity.unreviewed ${count}` }));
+    expect(screen.getAllByTestId(/^sidebar-activity-session-/)).toHaveLength(count);
+    await act(async () => fireEvent.click(screen.getByTestId("sidebar-activity-mark-all-read")));
+    expect(state.clearAgentAttention.mock.calls).toEqual(
+      locations.slice(0, count).map((_, index) => [`unread-${index}`]),
+    );
+    if (scoped) expect(state.getClient.mock.calls).toEqual([["host"], ["host"]]);
   },
 );
 
