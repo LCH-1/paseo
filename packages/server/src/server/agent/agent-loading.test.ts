@@ -18,6 +18,60 @@ import type {
 } from "./agent-sdk-types.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 
+test.each([
+  { provider: "claude", handleMode: "bypassPermissions", expected: "bypassPermissions" },
+  { provider: "codex", handleMode: "full-access", expected: "full-access" },
+  { provider: "codex", handleMode: "full-access", configured: "read-only", expected: "read-only" },
+  {
+    provider: "claude",
+    handleMode: "bypassPermissions",
+    configured: "acceptEdits",
+    live: "plan",
+    expected: "plan",
+  },
+  { provider: "codex", handleMode: { unfamiliar: true }, expected: null },
+  { provider: "codex", handleMode: null, expected: null },
+  { provider: "opencode", handleMode: "plan", expected: "plan" },
+])(
+  "resuming $provider reconciles handle $handleMode, config $configured and live $live as $expected",
+  async ({ provider, handleMode, configured, live, expected }) => {
+    const root = await mkdtemp(path.join(tmpdir(), "agent-loading-mode-"));
+    const logger = createTestLogger();
+    const storage = new AgentStorage(path.join(root, "agents"), logger);
+    const manager = new AgentManager({
+      clients: createTestAgentClients(),
+      registry: storage,
+      logger,
+    });
+    const agentId = "00000000-0000-4000-8000-000000000303";
+    const now = new Date().toISOString();
+    try {
+      await storage.upsert({
+        id: agentId,
+        provider,
+        cwd: root,
+        createdAt: now,
+        updatedAt: now,
+        lastStatus: "closed",
+        lastModeId: live ?? null,
+        config: { modeId: configured ?? null },
+        persistence: { provider, sessionId: "saved-mode", metadata: { modeId: handleMode } },
+      });
+      const restored = await ensureAgentLoaded(agentId, {
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+      });
+      expect(restored.currentModeId).toBe(expected);
+      expect((await storage.get(agentId))?.lastModeId).toBe(expected);
+    } finally {
+      await manager.closeAgent(agentId);
+      await storage.flush();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
 /** The Codex test client, recording the options each resume passes it. */
 function recordingCodexClient(resumeOptions: Array<AgentResumeSessionOptions | undefined>) {
   const baseClient = createTestAgentClients().codex;

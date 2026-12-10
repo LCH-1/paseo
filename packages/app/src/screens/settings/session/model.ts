@@ -128,7 +128,7 @@ export function saveSessionDefaults(input: {
     provider: input.provider,
     updates: {
       model: selection.model || undefined,
-      mode: selection.mode || undefined,
+      ...(selection.mode ? { mode: selection.mode, modeIsDefault: true } : {}),
       ...(selection.thinking && thinkingModelId
         ? { thinkingByModel: { [thinkingModelId]: selection.thinking } }
         : {}),

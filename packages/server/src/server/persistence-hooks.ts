@@ -63,14 +63,28 @@ export function attachAgentStoragePersistence(
   return unsubscribe;
 }
 
-export function buildConfigOverrides(record: StoredAgentRecord): Partial<AgentSessionConfig> {
+function getStoredModeId(
+  record: StoredAgentRecord,
+  handle: StoredAgentRecord["persistence"],
+): string | undefined {
+  // Some records retain the mode only in the provider's handle.
+  const handleModeId: unknown =
+    handle?.provider === record.provider ? handle.metadata?.modeId : undefined;
+  return (
+    record.lastModeId ??
+    record.config?.modeId ??
+    (typeof handleModeId === "string" && handleModeId.trim() ? handleModeId : undefined)
+  );
+}
+
+export function buildConfigOverrides(
+  record: StoredAgentRecord,
+  handle = record.persistence,
+): Partial<AgentSessionConfig> {
   return stripInternalPaseoMcpServer({
     provider: record.provider,
     cwd: record.cwd,
-    // lastModeId is the last live mode — it also covers provider-side switches
-    // (ACP current_mode_update, in-session commands) that never reach
-    // record.config.modeId.
-    modeId: record.lastModeId ?? record.config?.modeId ?? undefined,
+    modeId: getStoredModeId(record, handle),
     model: record.config?.model ?? undefined,
     thinkingOptionId: record.config?.thinkingOptionId ?? undefined,
     featureValues: record.config?.featureValues ?? undefined,
@@ -88,7 +102,7 @@ export function buildSessionConfig(
   if (!isProviderRegistered(options?.validProviders, record.provider)) {
     return null;
   }
-  const overrides = buildConfigOverrides(record);
+  const overrides = buildConfigOverrides(record, null);
   return stripInternalPaseoMcpServer({
     provider: record.provider,
     cwd: record.cwd,

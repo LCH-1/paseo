@@ -73,6 +73,8 @@ function SelectionCard({ settings }: SettingsProps) {
     save,
   } = settings;
   if (!entry) return null;
+  const saved = settings.defaults.preferences.providerPreferences?.[entry.provider];
+  const savedMode = entry.modes?.find((mode) => mode.id === saved?.mode)?.label ?? saved?.mode;
   return (
     <SettingsCard>
       <SettingsSelect
@@ -97,6 +99,11 @@ function SelectionCard({ settings }: SettingsProps) {
       />
       <SettingsSelect
         label={t("access")}
+        hint={
+          savedMode
+            ? t(saved?.modeIsDefault ? "savedAccess" : "lastAccess", { mode: savedMode })
+            : undefined
+        }
         value={state.selection.mode}
         options={[
           { value: "", label: t("keep") },

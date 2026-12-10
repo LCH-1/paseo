@@ -522,6 +522,19 @@ function completeResolution(
   action: CompleteResolutionAction,
 ): AgentFormReducerState {
   if (state.resolution.status === "completed") {
+    const { provider } = state.form;
+    const saved = provider ? action.preferences?.providerPreferences?.[provider] : undefined;
+    const initial = action.initialValues;
+    const hasInitialMode = initial?.modeId && (!initial.provider || initial.provider === provider);
+    if (
+      !state.userModified.modeId &&
+      !hasInitialMode &&
+      saved?.modeIsDefault &&
+      saved.mode &&
+      saved.mode !== state.form.modeId
+    ) {
+      return { ...state, form: { ...state.form, modeId: saved.mode } };
+    }
     return state;
   }
   const resolved = resolveFormStateFromProviderModels(
@@ -652,7 +665,12 @@ export function resolveAgentForm(
           modeId: nextModeId,
           thinkingOptionId: nextThinkingOptionId,
         },
-        userModified: { ...state.userModified, provider: true, model: true },
+        userModified: {
+          ...state.userModified,
+          provider: true,
+          model: true,
+          modeId: state.form.provider === action.provider && state.userModified.modeId,
+        },
       };
     }
 

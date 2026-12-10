@@ -207,6 +207,56 @@ describe("create agent preferences", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["claude", "bypassPermissions", "plan"],
+    ["codex", "full-access", "auto"],
+  ] as const)(
+    "keeps the explicit %s default across individual sessions and profiles",
+    (provider, globalMode, sessionMode) => {
+      const remember = (modeId: string) =>
+        mergeCreateAgentSelectionPreferences({
+          preferences: { providerPreferences: { [provider]: { mode: globalMode } } },
+          provider,
+          modeId,
+        });
+      const lastUsed = remember(sessionMode);
+      expect(lastUsed.providerPreferences?.[provider]?.mode).toBe(sessionMode);
+
+      const saveDefault = (preferences: typeof lastUsed, mode: string) =>
+        saveSessionDefaults({
+          preferences,
+          provider,
+          selection: { ...EMPTY_SESSION_SETTINGS, mode },
+          features: [],
+        });
+      const saved = parseFormPreferences(
+        JSON.parse(JSON.stringify(saveDefault(lastUsed, globalMode))),
+      );
+      const selected = mergeCreateAgentSelectionPreferences({
+        preferences: saved,
+        provider,
+        modeId: sessionMode,
+      });
+      const profiled = applyAgentProfilePreferences({
+        preferences: selected,
+        previousProvider: provider,
+        previousProviderModeIds: [],
+        provider,
+        modelId: "session-model",
+        modeId: sessionMode,
+        thinkingOptionId: "",
+        featureValues: {},
+      });
+      expect(profiled.providerPreferences?.[provider]).toMatchObject({
+        model: "session-model",
+        mode: globalMode,
+      });
+      expect(saveDefault(profiled, sessionMode).providerPreferences?.[provider]?.mode).toBe(
+        sessionMode,
+      );
+    },
+  );
+
   it("saves bulk defaults without erasing thinking, features, or other providers", () => {
     const next = saveSessionDefaults({
       preferences: {
@@ -243,6 +293,7 @@ describe("create agent preferences", () => {
         codex: {
           model: "new",
           mode: "full-access",
+          modeIsDefault: true,
           thinkingByModel: { old: "high", new: "xhigh" },
           featureValues: { plan_mode: true, service_tier: "default" },
         },
@@ -358,7 +409,11 @@ describe("create agent preferences", () => {
         selection: { ...EMPTY_SESSION_SETTINGS, mode: "full-access" },
         features: [],
       }).providerPreferences?.codex,
-    ).toEqual({ mode: "full-access", featureValues: { service_tier: "ultrafast" } });
+    ).toEqual({
+      mode: "full-access",
+      modeIsDefault: true,
+      featureValues: { service_tier: "ultrafast" },
+    });
     expect(
       resolveSpeedSetting([{ type: "toggle", id: "fast_mode", label: "Fast", value: false }], "on"),
     ).toEqual({ id: "fast_mode", value: true });

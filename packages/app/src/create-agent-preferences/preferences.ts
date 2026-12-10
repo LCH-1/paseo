@@ -6,6 +6,8 @@ const featureValuesSchema = z.record(z.string(), z.union([z.boolean(), z.string(
 export interface ProviderPreferences {
   model?: string;
   mode?: string;
+  /** Settings saved this mode as the default for new sessions of this provider. */
+  modeIsDefault?: true;
   thinkingByModel?: Record<string, string>;
   featureValues?: Record<string, unknown>;
 }
@@ -23,6 +25,7 @@ export interface FormPreferences {
 const providerPreferencesSchema: z.ZodType<ProviderPreferences> = z.strictObject({
   model: z.string().optional(),
   mode: z.string().optional(),
+  modeIsDefault: z.literal(true).optional(),
   thinkingByModel: z.record(z.string(), z.string()).optional(),
   featureValues: featureValuesSchema.optional(),
 });
@@ -121,10 +124,12 @@ function applyProviderPreferenceUpdates(
   if (updates.model !== undefined) {
     next.model = updates.model;
   }
-  if (updates.mode === null) {
-    delete next.mode;
-  } else if (updates.mode !== undefined) {
+  if (updates.modeIsDefault && updates.mode) {
     next.mode = updates.mode;
+    next.modeIsDefault = true;
+  } else if (!existing.modeIsDefault) {
+    if (updates.mode === null) delete next.mode;
+    else if (updates.mode !== undefined) next.mode = updates.mode;
   }
   if (nextThinkingByModel !== undefined) {
     next.thinkingByModel = nextThinkingByModel;
