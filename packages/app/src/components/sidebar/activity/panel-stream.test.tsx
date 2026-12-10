@@ -23,6 +23,11 @@ vi.mock("@/hooks/use-aggregated-agents", () => ({
   useAggregatedAgents: () => ({ agents: state.agents, isInitialLoad: false }),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
+  useHostRuntimeConnectionStatuses: () =>
+    new Map([
+      ["host", "online"],
+      ["gaming", "online"],
+    ]),
   useHosts: () => [
     { serverId: "host", label: "Company" },
     { serverId: "gaming", label: "Gaming" },

@@ -5,11 +5,18 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DesktopProjectWindowScope } from "@/desktop/host";
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
 import type { UseProjectsResult } from "@/hooks/use-projects";
+import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { SidebarActivityPanel } from "./panel";
 
 const state = vi.hoisted(() => ({
   agents: [] as AggregatedAgent[],
+  hosts: [
+    { serverId: "host", label: "Company" },
+    { serverId: "gaming", label: "Gaming" },
+  ],
+  statuses: new Map<string, HostRuntimeConnectionStatus>(),
   projects: [] as UseProjectsResult["projects"],
   hostErrors: [] as UseProjectsResult["hostErrors"],
   native: true,
@@ -52,10 +59,8 @@ vi.mock("@/hooks/use-aggregated-agents", () => ({
   useAggregatedAgents: () => ({ agents: state.agents, isInitialLoad: false }),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
-  useHosts: () => [
-    { serverId: "host", label: "Company" },
-    { serverId: "gaming", label: "Gaming" },
-  ],
+  useHosts: () => state.hosts,
+  useHostRuntimeConnectionStatuses: () => state.statuses,
   getHostRuntimeStore: () => ({ getClient: state.getClient }),
 }));
 vi.mock("@/utils/navigate-to-agent", () => ({ navigateToAgent: vi.fn() }));
@@ -76,6 +81,7 @@ beforeEach(() => {
   state.native = true;
   state.scope = null;
   state.agents = [];
+  state.statuses = new Map(state.hosts.map((host) => [host.serverId, "online"]));
   state.sessions = {};
   state.getClient.mockReturnValue({ clearAgentAttention: state.clearAgentAttention });
   state.projects = [];
@@ -84,6 +90,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  useSidebarViewStore.setState({ hostFilters: [] });
   vi.useRealTimers();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
@@ -146,6 +153,72 @@ it.each([
     expect(screen.queryByTestId("sidebar-activity-session-host-agent")).toBeNull();
   },
 );
+
+it("removes cached running sessions and a pressed row as their host disconnects", () => {
+  vi.useFakeTimers();
+  const open: AggregatedAgent = {
+    id: "shared-id",
+    serverId: "host",
+    serverLabel: "Company",
+    title: "Working session",
+    cwd: "/repo",
+    provider: "codex",
+    status: "idle",
+    workspaceId: "workspace",
+    turn: { phase: "open", turnId: "turn", startedAt: null, cancellationRequestId: null },
+    pendingPermissionCount: 0,
+    createdAt: new Date(0),
+    lastActivityAt: new Date(0),
+    labels: {},
+  };
+  const gaming = { ...open, serverId: "gaming", serverLabel: "Gaming" };
+  const family: AggregatedAgent = {
+    ...gaming,
+    id: "family",
+    familyRunning: true,
+    turn: { phase: "idle", cancellationRequestId: null },
+  };
+  const unread: AggregatedAgent = {
+    ...family,
+    id: "finished",
+    familyRunning: false,
+    requiresAttention: true,
+    attentionReason: "finished",
+  };
+  state.agents = [open, gaming, family, unread];
+
+  const panel = () => (
+    <SidebarActivityPanel active>
+      <span>Workspaces</span>
+    </SidebarActivityPanel>
+  );
+  const screen = render(panel());
+  fireEvent.click(screen.getByRole("tab", { name: "sidebar.activity.running 3" }));
+  fireEvent.click(screen.getByTestId("sidebar-activity-session-gaming-shared-id"));
+
+  state.statuses = new Map(state.statuses).set("gaming", "offline");
+  screen.rerender(panel());
+  expect(screen.getByRole("tab", { name: "sidebar.activity.running 1" })).toBeTruthy();
+  expect(screen.getByTestId("sidebar-activity-session-host-shared-id")).toBeTruthy();
+  expect(screen.queryByTestId("sidebar-activity-session-gaming-shared-id")).toBeNull();
+  expect(screen.queryByTestId("sidebar-activity-session-gaming-family")).toBeNull();
+  act(() => {
+    useSidebarViewStore.setState({ hostFilters: ["gaming"] });
+  });
+  expect(screen.getByRole("tab", { name: "sidebar.activity.running 0" })).toBeTruthy();
+  expect(screen.queryByTestId("sidebar-activity-session-host-shared-id")).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: "sidebar.activity.unreviewed 1" }));
+  expect(screen.getByTestId("sidebar-activity-session-gaming-finished")).toBeTruthy();
+
+  state.statuses = new Map(state.statuses).set("gaming", "connecting");
+  screen.rerender(panel());
+  expect(screen.getByRole("tab", { name: "sidebar.activity.running 0" })).toBeTruthy();
+  state.statuses = new Map(state.statuses).set("gaming", "online");
+  screen.rerender(panel());
+  fireEvent.click(screen.getByRole("tab", { name: "sidebar.activity.running 2" }));
+  expect(screen.getByTestId("sidebar-activity-session-gaming-shared-id")).toBeTruthy();
+  expect(screen.getByTestId("sidebar-activity-session-gaming-family")).toBeTruthy();
+});
 
 it.each([true, false])(
   "scopes activity and mark-all-read to the project window (%s)",

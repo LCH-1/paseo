@@ -11,6 +11,7 @@ import { navigateToAgent } from "@/utils/navigate-to-agent";
 
 vi.mock("@/hooks/use-aggregated-agents", () => ({ useAggregatedAgents: vi.fn() }));
 vi.mock("@/runtime/host-runtime", () => ({
+  useHostRuntimeConnectionStatuses: () => new Map([["activity-host", "online"]]),
   getHostRuntimeStore: () => ({
     getClient: () => ({ clearAgentAttention: vi.fn().mockResolvedValue(undefined) }),
   }),
