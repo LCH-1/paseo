@@ -3886,7 +3886,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   private connectionState: "disconnected" | "history-ready" | "connected" = "disconnected";
   private connectionPromise: Promise<void> | null = null;
   private closed = false;
-  private idleRelease: Promise<void> | null = null;
+  private idleRelease: Promise<boolean> | null = null;
+  private readonly unsupportedStopProbes = new WeakSet<CodexAppServerClient>();
   private releasedWhileIdle = false;
   // The newest root turn this session read or ran. A thread that still ends with it after an
   // idle release holds nothing the session has not already read.
@@ -6097,17 +6098,75 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.currentThreadId = null;
   }
 
+  private runtimeAllowsStop(client: CodexAppServerClient): boolean {
+    return (
+      this.client === client &&
+      this.connectionState === "connected" &&
+      !this.unsupportedStopProbes.has(client) &&
+      !client.hasPendingRequests() &&
+      !this.pendingSubAgentNotificationsByThreadId.size &&
+      this.idleReleaseHold() === null
+    );
+  }
+
+  private async checkLoadedThreadTerminals(
+    client: CodexAppServerClient,
+    threadId: string,
+  ): Promise<boolean> {
+    try {
+      const loaded = z
+        .object({ data: z.array(z.string()), nextCursor: z.string().nullish() })
+        .parse(await client.request("thread/loaded/list", {}, 10_000, "idle-probe"));
+      if (loaded.nextCursor != null) return false;
+      for (const id of new Set([threadId, ...loaded.data])) {
+        const page = z
+          .object({ data: z.array(z.unknown()), nextCursor: z.string().nullish() })
+          .parse(
+            await client.request(
+              "thread/backgroundTerminals/list",
+              { threadId: id },
+              10_000,
+              "idle-probe",
+            ),
+          );
+        if (page.data.length || page.nextCursor != null) return false;
+      }
+      return this.runtimeAllowsStop(client);
+    } catch (error) {
+      if (error instanceof CodexAppServerRpcError && error.code === -32601) {
+        this.unsupportedStopProbes.add(client);
+      }
+      throw error;
+    }
+  }
+
   async releaseIdleRuntime(idleForMs: number): Promise<boolean> {
-    if (!this.hasIdleProcess(idleForMs)) return false;
-    // connect() waits on this, so a prompt that arrives mid-release starts a fresh
-    // process only after this one has exited.
-    const release = this.disposeClient();
+    if (this.idleRelease || !this.hasIdleProcess(idleForMs)) return false;
+    // connect() waits for the safety check and any subsequent process exit.
+    const release = this.releaseIdleProcess(idleForMs);
     this.idleRelease = release;
     try {
-      await release;
+      return await release;
     } finally {
       if (this.idleRelease === release) this.idleRelease = null;
     }
+  }
+
+  private async releaseIdleProcess(idleForMs: number): Promise<boolean> {
+    try {
+      const client = this.client;
+      const threadId = this.currentThreadId;
+      if (!client || !threadId || !this.runtimeAllowsStop(client)) return false;
+      if (
+        !(await this.checkLoadedThreadTerminals(client, threadId)) ||
+        !this.hasIdleProcess(idleForMs)
+      )
+        return false;
+    } catch (error) {
+      if (error instanceof CodexAppServerRpcError && error.code === -32601) return false;
+      throw error;
+    }
+    await this.disposeClient();
     this.releasedWhileIdle = true;
     this.loggedIdleReleaseHold = null;
     return true;
@@ -6115,7 +6174,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private hasIdleProcess(idleForMs: number): boolean {
     const client = this.client;
-    if (this.closed || this.idleRelease || this.connectionPromise) return false;
+    if (this.closed || this.connectionPromise) return false;
     if (!client || client.isClosed || this.connectionState !== "connected") return false;
     const lastActivityAt = Math.max(client.lastWriteAt, this.lastProviderActivityAt);
     if (Date.now() - lastActivityAt < idleForMs) return false;
@@ -6141,7 +6200,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (
       this.activeForegroundTurnId ||
       this.currentTurnId ||
-      this.pendingForegroundStart ||
+      // A prompt admitted during the release waits in connect() for the process exit.
+      (this.pendingForegroundStart && !this.idleRelease) ||
       this.pendingForegroundTurnIdentification ||
       this.interruption
     ) {

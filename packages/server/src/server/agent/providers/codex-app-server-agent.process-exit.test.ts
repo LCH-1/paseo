@@ -824,11 +824,12 @@ async function withIdleCodexSession(
   runScenario: (fixture: IdleCodexSession) => Promise<void>,
   options: {
     logger?: Logger;
+    initialHandlers?: Parameters<typeof createFakeCodexAppServer>[0];
     replacementHandlers?: Parameters<typeof createFakeCodexAppServer>[0];
   } = {},
 ): Promise<void> {
   vi.useFakeTimers({ toFake: ["Date"] });
-  const initial = createFakeCodexAppServer();
+  const initial = createFakeCodexAppServer(options.initialHandlers);
   const replacement = createFakeCodexAppServer(options.replacementHandlers);
   const servers = [initial, replacement];
   const session = new CodexAppServerAgentSession(
@@ -875,6 +876,81 @@ async function withIdleCodexSession(
     }
   }
 }
+
+test.each([
+  [
+    "a background shell on a loaded child",
+    { data: ["thread-1", "child"] },
+    { data: [{ processId: "shell" }], nextCursor: null },
+    1,
+  ],
+  [
+    "an incomplete list of loaded threads",
+    { data: ["thread-1"], nextCursor: "more" },
+    { data: [], nextCursor: null },
+    1,
+  ],
+  [
+    "an incomplete list of child terminals",
+    { data: ["thread-1", "child"] },
+    { data: [], nextCursor: "more" },
+    1,
+  ],
+  [
+    "an unsupported terminal inventory",
+    { data: ["thread-1", "child"] },
+    { __jsonRpcError: { code: -32601, message: "Method not found" } },
+    0,
+  ],
+] as const)(
+  "the idle process stays up for %s",
+  async (_reason, loaded, childInventory, expectedRepeatProbes) => {
+    await withIdleCodexSession(
+      async ({ session, initial, runTurn, passTime }) => {
+        await runTurn(initial, "first prompt");
+        passTime(IDLE_RELEASE_MS);
+        const killed = vi.spyOn(initial.child, "kill");
+        expect(await session.releaseIdleRuntime(IDLE_RELEASE_MS)).toBe(false);
+        const beforeRetry = initial.requests().length;
+        expect(await session.releaseIdleRuntime(IDLE_RELEASE_MS)).toBe(false);
+        const repeatedProbes = initial
+          .requests()
+          .slice(beforeRetry)
+          .filter((rpc) => rpc.method === "thread/loaded/list");
+        expect(repeatedProbes).toHaveLength(expectedRepeatProbes);
+        expect(killed).not.toHaveBeenCalled();
+      },
+      {
+        initialHandlers: {
+          "thread/loaded/list": () => loaded,
+          "thread/backgroundTerminals/list": (params) =>
+            (params as { threadId: string }).threadId === "child"
+              ? childInventory
+              : { data: [], nextCursor: null },
+        },
+      },
+    );
+  },
+);
+
+test.each([{}, { nextCursor: null }])(
+  "an empty final terminal page allows idle release, %j",
+  async (pagination) => {
+    await withIdleCodexSession(
+      async ({ session, initial, runTurn, passTime }) => {
+        await runTurn(initial, "first prompt");
+        expect(await initial.waitForRequest("initialize")).toMatchObject({
+          capabilities: { experimentalApi: true },
+        });
+        passTime(IDLE_RELEASE_MS);
+        expect(await session.releaseIdleRuntime(IDLE_RELEASE_MS)).toBe(true);
+      },
+      {
+        initialHandlers: { "thread/backgroundTerminals/list": () => ({ data: [], ...pagination }) },
+      },
+    );
+  },
+);
 
 test("an idle Codex session gives up its app-server and resumes the thread on the next prompt", async () => {
   await withIdleCodexSession(
