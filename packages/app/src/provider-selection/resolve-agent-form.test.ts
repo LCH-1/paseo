@@ -16,6 +16,8 @@ import {
   type UserModifiedFields,
 } from "./resolve-agent-form";
 import { buildProviderDefinitions } from "@/utils/provider-definitions";
+import { buildWorkspaceDraftAgentConfig } from "@/screens/workspace/workspace-draft-agent-config";
+import { resolveEffectiveComposerModeId } from "./provider-selection";
 import type { AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 import type {
   AgentModelDefinition,
@@ -1237,6 +1239,110 @@ describe("resolveAgentForm", () => {
       expect([...map.keys()]).toEqual(["codex"]);
     });
   });
+});
+
+it.each([
+  ["codex", "auto", "full-access"],
+  ["claude", "default", "bypassPermissions"],
+] as const)(
+  "refreshes the %s mode in an untouched open draft when a default is explicitly saved",
+  (provider, originalMode, savedMode) => {
+    const inputs = {
+      type: "INPUTS_CHANGED" as const,
+      serverId: "host",
+      isVisible: true,
+      isCreateFlow: true,
+      isPreferencesLoading: false,
+      hasSnapshot: true,
+      initialValues: undefined,
+      preferences: { provider, providerPreferences: { [provider]: { mode: originalMode } } },
+      allowedProviderMap: bothProviderMap,
+      providerModelsByProvider: new Map(),
+    };
+    const opened = resolveAgentForm(makeState(), inputs);
+    expect(opened.form.modeId).toBe(originalMode);
+    const ordinary = {
+      ...inputs,
+      preferences: { provider, providerPreferences: { [provider]: { mode: savedMode } } },
+    };
+    expect(resolveAgentForm(opened, ordinary)).toBe(opened);
+    const saved = {
+      ...inputs,
+      preferences: {
+        provider,
+        providerPreferences: { [provider]: { mode: savedMode, modeIsDefault: true as const } },
+      },
+    };
+    const refreshed = resolveAgentForm(opened, saved);
+    expect(refreshed.form.modeId).toBe(savedMode);
+    const buildConfig = (state: AgentFormReducerState) =>
+      buildWorkspaceDraftAgentConfig({
+        cwd: "/project",
+        provider,
+        modeId: resolveEffectiveComposerModeId(
+          {
+            provider,
+            modeId: state.form.modeId,
+            modelId: state.form.model,
+            thinkingOptionId: state.form.thinkingOptionId,
+            availableModels: [],
+            modeOptions: bothProviderMap.get(provider)!.modes,
+          },
+          false,
+        ),
+      });
+    expect(buildConfig(refreshed)).toMatchObject({ provider, modeId: savedMode });
+    expect(resolveAgentForm(refreshed, saved)).toBe(refreshed);
+    const changed = resolveAgentForm(opened, { type: "SET_MODE_FROM_USER", modeId: originalMode });
+    expect(buildConfig(resolveAgentForm(changed, saved)).modeId).toBe(originalMode);
+    const initialValues = { provider, modeId: originalMode };
+    const restored = resolveAgentForm(makeState(), { ...inputs, initialValues });
+    expect(resolveAgentForm(restored, { ...saved, initialValues }).form.modeId).toBe(originalMode);
+    const profiled = resolveAgentForm(refreshed, {
+      type: "APPLY_PROFILE_FROM_USER",
+      provider,
+      modelId: "",
+      modeId: originalMode,
+      thinkingOptionId: "",
+      providerDef: bothProviderMap.get(provider),
+      providerModels: null,
+      providerPrefs: undefined,
+    });
+    expect(buildConfig(resolveAgentForm(profiled, saved)).modeId).toBe(originalMode);
+  },
+);
+
+it("releases an explicitly chosen mode when switching to a different provider", () => {
+  const inputs = {
+    type: "INPUTS_CHANGED" as const,
+    serverId: "host",
+    isVisible: true,
+    isCreateFlow: true,
+    isPreferencesLoading: false,
+    hasSnapshot: true,
+    initialValues: { provider: "claude", modeId: "plan" },
+    preferences: { provider: "claude" },
+    allowedProviderMap: bothProviderMap,
+    providerModelsByProvider: new Map(),
+  };
+  const opened = resolveAgentForm(makeState(), inputs);
+  const picked = resolveAgentForm(opened, { type: "SET_MODE_FROM_USER", modeId: "default" });
+  const switched = resolveAgentForm(picked, {
+    type: "SET_PROVIDER_AND_MODEL_FROM_USER",
+    provider: "codex",
+    modelId: "model",
+    providerModels: null,
+    providerDef: TEST_CODEX_DEFINITION,
+    providerPrefs: { mode: "auto" },
+  });
+  const saved = resolveAgentForm(switched, {
+    ...inputs,
+    preferences: {
+      provider: "claude",
+      providerPreferences: { codex: { mode: "full-access", modeIsDefault: true } },
+    },
+  });
+  expect(saved.form).toMatchObject({ provider: "codex", modeId: "full-access" });
 });
 
 it("owns input readiness, reopening and user edits in the reducer", () => {

@@ -1,9 +1,5 @@
 import { AsyncStorageCreateAgentPreferenceStorage } from "./storage";
-import {
-  DEFAULT_FORM_PREFERENCES,
-  parseFormPreferences,
-  type FormPreferences,
-} from "./preferences";
+import { parseFormPreferences, type FormPreferences } from "./preferences";
 import type { CreateAgentPreferenceStorage } from "./storage";
 
 export type FormPreferenceUpdate =
@@ -11,30 +7,19 @@ export type FormPreferenceUpdate =
   | ((current: FormPreferences) => FormPreferences);
 
 export class CreateAgentPreferencesService {
-  private preferences: FormPreferences = DEFAULT_FORM_PREFERENCES;
-  private isLoaded = false;
-  private loadPromise: Promise<FormPreferences> | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
 
   constructor(private readonly storage: CreateAgentPreferenceStorage) {}
 
   async load(): Promise<FormPreferences> {
-    if (this.isLoaded) {
-      return this.preferences;
-    }
-    if (!this.loadPromise) {
-      this.loadPromise = this.storage.read().then((stored) => {
-        this.preferences = parseFormPreferences(stored);
-        this.isLoaded = true;
-        return this.preferences;
-      });
-    }
-    return this.loadPromise;
+    return parseFormPreferences(await this.storage.read());
   }
 
   async update(update: FormPreferenceUpdate): Promise<FormPreferences> {
-    const previousWrite = this.writeQueue;
-    const operation = this.applyQueuedUpdate(previousWrite, update);
+    const write = () => this.applyUpdate(update);
+    const operation = this.writeQueue.then(() =>
+      this.storage.withWriteLock ? this.storage.withWriteLock(write) : write(),
+    );
 
     this.writeQueue = operation.then(
       () => undefined,
@@ -43,18 +28,13 @@ export class CreateAgentPreferencesService {
     return operation;
   }
 
-  private async applyQueuedUpdate(
-    previousWrite: Promise<void>,
-    update: FormPreferenceUpdate,
-  ): Promise<FormPreferences> {
-    await previousWrite;
+  private async applyUpdate(update: FormPreferenceUpdate): Promise<FormPreferences> {
+    // Another project window may have saved new defaults since this form opened.
     const current = await this.load();
     const next = typeof update === "function" ? update(current) : { ...current, ...update };
     const parsed = parseFormPreferences(next);
     await this.storage.write(parsed);
-    this.preferences = parsed;
-    this.isLoaded = true;
-    return this.preferences;
+    return parsed;
   }
 }
 

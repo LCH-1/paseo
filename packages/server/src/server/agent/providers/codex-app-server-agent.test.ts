@@ -1339,6 +1339,35 @@ describe("Codex app-server provider", () => {
     expect(turnStart).not.toHaveProperty("approvalsReviewer");
   });
 
+  test("Codex rejects an unrecognized mode before starting its app-server", () => {
+    expect(() => createSession({ modeId: "unknown-mode" })).toThrow(
+      'Invalid Codex mode "unknown-mode"',
+    );
+  });
+
+  test("explicit Codex approval and sandbox policy take precedence over full-access mode", async () => {
+    const session = createSession({
+      modeId: "full-access",
+      providerOptions: { approval_policy: "on-request", sandbox_mode: "read-only" },
+    });
+    const request = vi.fn(async (method: string, _params?: unknown) => {
+      if (method === "thread/loaded/list") return { data: ["test-thread"] };
+      if (method === "turn/start") return {};
+      throw new Error(`Unexpected request: ${method}`);
+    });
+    session.activeForegroundTurnId = null;
+    session.client = createStub<CodexClientLike>({ isClosed: false, request });
+
+    await session.startTurn("use explicit policy");
+
+    const turnStart = request.mock.calls.find(([method]) => method === "turn/start")?.[1];
+    expect(turnStart).not.toHaveProperty("approvalPolicy");
+    expect(turnStart).toMatchObject({
+      config: { approval_policy: "on-request", sandbox_mode: "read-only" },
+      sandboxPolicy: { type: "readOnly" },
+    });
+  });
+
   test("carries the complete native workspace-write policy including writable roots", async () => {
     const session = createSession({
       modeId: undefined,

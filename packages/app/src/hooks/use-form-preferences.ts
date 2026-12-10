@@ -1,5 +1,9 @@
 import { useCallback } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  CREATE_AGENT_PREFERENCES_STORAGE_KEY,
+  DEFAULT_MODE_STORAGE_KEY,
+} from "@/create-agent-preferences/storage";
 import {
   DEFAULT_FORM_PREFERENCES,
   mergeProviderPreferences,
@@ -12,6 +16,22 @@ import {
 } from "@/create-agent-preferences/service";
 
 const FORM_PREFERENCES_QUERY_KEY = ["form-preferences"];
+
+export function observeFormPreferenceChanges(client: QueryClient): (() => void) | undefined {
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+  const refresh = (event: StorageEvent) => {
+    if (event.storageArea !== window.localStorage) return;
+    if (
+      event.key !== null &&
+      event.key !== CREATE_AGENT_PREFERENCES_STORAGE_KEY &&
+      event.key !== DEFAULT_MODE_STORAGE_KEY
+    )
+      return;
+    void client.invalidateQueries({ queryKey: FORM_PREFERENCES_QUERY_KEY, refetchType: "all" });
+  };
+  window.addEventListener("storage", refresh);
+  return () => window.removeEventListener("storage", refresh);
+}
 
 export type { FormPreferences, ProviderPreferences };
 

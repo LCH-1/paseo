@@ -1,10 +1,11 @@
 import { RenderProfile } from "@/utils/render-profiler";
-import { useCallback, useState, type ComponentProps } from "react";
+import { useCallback, useEffect, useState, type ComponentProps } from "react";
 import { ExpoRoot } from "expo-router";
 import Head from "expo-router/head";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { queryClient } from "@/data/query-client";
+import { observeFormPreferenceChanges } from "@/hooks/use-form-preferences";
 import { I18nProvider } from "@/i18n/provider";
 import { RootErrorBoundary } from "@/components/root-error-boundary";
 
@@ -23,6 +24,7 @@ export function RootApp() {
 
 export function RootRouter({ context: routes }: Pick<ComponentProps<typeof ExpoRoot>, "context">) {
   const [generation, setGeneration] = useState(0);
+  useEffect(() => observeFormPreferenceChanges(queryClient), []);
   const reload = useCallback(() => setGeneration((value) => value + 1), []);
 
   return (
