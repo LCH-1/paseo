@@ -134,7 +134,13 @@ import {
   AgentProjectLookup,
   parseAgentDeepLinkFromArgv,
 } from "./agent-navigation.js";
-import { createWindowSessionStore, type SavedDesktopWindow } from "./settings/window-session.js";
+import {
+  createWindowSessionStore,
+  readTabGroupWindow,
+  tabGroupWindowArgument,
+  type SavedDesktopWindow,
+  type TabGroupWindow,
+} from "./settings/window-session.js";
 import { createWindowSessionManager, type SessionWindow } from "./window/window-session-manager.js";
 import { loadWindowsVirtualDesktop } from "./window/windows-virtual-desktop.js";
 import {
@@ -796,6 +802,7 @@ async function waitForSavedWindowMonitors(windows: SavedDesktopWindow[]): Promis
 interface CreateDesktopWindowOptions {
   initialRoute?: string | null;
   projectWindow?: ProjectWindowScope;
+  tabGroupWindow?: TabGroupWindow;
   savedWindow?: SavedDesktopWindow;
   restoreWindowState?: boolean;
   sourceWindow?: BrowserWindow;
@@ -875,14 +882,17 @@ function trackDesktopWindowSession(
   placement: WindowsWindowPlacement | undefined,
 ): void {
   windowSessionManager?.track(window, {
-    id: options.savedWindow?.id ?? options.projectWindow?.windowId ?? randomUUID(),
+    id:
+      options.savedWindow?.id ??
+      options.tabGroupWindow?.key ??
+      options.projectWindow?.windowId ??
+      randomUUID(),
     projectWindow: options.projectWindow ?? null,
+    tabGroupWindow: options.tabGroupWindow,
     route: options.initialRoute ?? "/",
     state: restoredState ?? { ...window.getNormalBounds(), isMaximized: false },
     placement,
   });
-  window.on("query-session-end", () => windowSessionManager?.beginQuit());
-  window.on("session-end", () => windowSessionManager?.beginQuit());
 }
 
 async function createWindow(options: CreateDesktopWindowOptions = {}): Promise<BrowserWindow> {
@@ -903,6 +913,9 @@ async function createWindow(options: CreateDesktopWindowOptions = {}): Promise<B
       preload: getPreloadPath(),
       additionalArguments: [
         windowChromeModeArgument(DESKTOP_WINDOW_CHROME_MODE),
+        ...(options.tabGroupWindow
+          ? [tabGroupWindowArgument(options.tabGroupWindow, options.savedWindow?.route)]
+          : []),
         ...(options.projectWindow ? [projectWindowArgument(options.projectWindow)] : []),
       ],
       contextIsolation: true,
@@ -1339,6 +1352,16 @@ async function bootstrap(): Promise<void> {
   // via the same open-project flow as a CLI launch (no move, no ownership).
   ipcMain.handle("paseo:window:openNew", async (event, options?: unknown) => {
     const sourceWindow = BrowserWindow.fromWebContents(event.sender) ?? undefined;
+    if (options && typeof options === "object" && "tabGroupWindow" in options) {
+      const tabGroupWindow = readTabGroupWindow(options.tabGroupWindow);
+      if (!tabGroupWindow) throw new Error("Invalid tab group window");
+      await createWindow({
+        tabGroupWindow,
+        projectWindow: projectWindowIds.get(event.sender.id),
+        sourceWindow,
+      });
+      return;
+    }
     if (options && typeof options === "object" && "projectWindow" in options) {
       const scope = createProjectWindowScope(options.projectWindow);
       await createWindow({
@@ -1363,6 +1386,7 @@ async function bootstrap(): Promise<void> {
     await createWindow({
       initialRoute: entry.route,
       projectWindow: entry.projectWindow ?? undefined,
+      tabGroupWindow: entry.tabGroupWindow,
       savedWindow: entry,
     });
   });

@@ -208,26 +208,49 @@ describe("multi-window session persistence", () => {
     expect(h.saved().windows.map((entry) => entry.id)).toEqual(["new"]);
   });
 
-  it("freezes the complete session before quit or reboot closes windows", async () => {
+  it("keeps saving window routes and bounds after a cancelled Windows shutdown", () => {
     vi.useFakeTimers();
     const h = sessionHarness();
-    const one = new SessionTestWindow(),
-      two = new SessionTestWindow();
-    h.manager.track(one, h.entry("one"));
-    h.manager.track(two, h.entry("two"));
-    two.bounds = { x: 700, y: 40, width: 1200, height: 900 };
-    two.emit("resize");
-    h.manager.beginQuit();
-    for (const win of [one, two]) {
-      win.emit("close");
-      win.isDestroyed.mockReturnValue(true);
-      win.emit("closed");
-    }
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(h.saveSync).toHaveBeenCalledTimes(1);
-    expect(h.saved().windows.map((entry) => entry.id)).toEqual(["one", "two"]);
-    expect(h.saved().windows[1].state).toMatchObject(two.bounds);
+    const win = new SessionTestWindow();
+    h.manager.track(win, h.entry("one"));
+    win.emit("query-session-end");
+    expect(h.saved().windows[0].state).toMatchObject(win.bounds);
+
+    win.bounds = { ...win.bounds, x: 400 };
+    win.emit("move");
+    win.url = "paseo://app/h/host/workspace/after-cancel";
+    win.webContents.emit("did-navigate-in-page");
+    vi.advanceTimersByTime(400);
+    expect(h.saved().windows[0]).toMatchObject({
+      state: win.bounds,
+      route: "/h/host/workspace/after-cancel",
+    });
   });
+
+  it.each(["app quit", "session-end"])(
+    "freezes the complete session when %s closes windows",
+    async (event) => {
+      vi.useFakeTimers();
+      const h = sessionHarness();
+      const one = new SessionTestWindow(),
+        two = new SessionTestWindow();
+      h.manager.track(one, h.entry("one"));
+      h.manager.track(two, h.entry("two"));
+      two.bounds = { x: 700, y: 40, width: 1200, height: 900 };
+      two.emit("resize");
+      if (event === "app quit") h.manager.beginQuit();
+      else one.emit(event);
+      for (const win of [one, two]) {
+        win.emit("close");
+        win.isDestroyed.mockReturnValue(true);
+        win.emit("closed");
+      }
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(h.saveSync).toHaveBeenCalledTimes(1);
+      expect(h.saved().windows.map((entry) => entry.id)).toEqual(["one", "two"]);
+      expect(h.saved().windows[1].state).toMatchObject(two.bounds);
+    },
+  );
 
   it("continues restoring other windows after a failed creation and retains its retry entry", async () => {
     vi.useFakeTimers();

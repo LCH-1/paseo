@@ -1504,7 +1504,7 @@ export class HostRuntimeStore {
   private unrecognizedConnections = new Map<string, unknown[]>();
   private unreadableRegistry: string | null = null;
   private localPluginServerId: string | null = null;
-  private hostAppearanceMutationTail: Promise<void> = Promise.resolve();
+  private registryWriteTail: Promise<void> | null = null;
   private hostRegistryStatus: HostRegistryStatus = "loading";
   private deps: HostRuntimeControllerDeps;
   private lastConnectionStatusByServer = new Map<string, HostRuntimeConnectionStatus>();
@@ -1546,7 +1546,7 @@ export class HostRuntimeStore {
     if (next === this.hosts) return;
     this.hosts = next;
     this.emitHostList();
-    void this.persistHosts(next).catch((error) =>
+    void this.persistHosts().catch((error) =>
       console.error("[HostRuntime] Failed to persist host order", error),
     );
   }
@@ -2201,23 +2201,11 @@ export class HostRuntimeStore {
     serverId: string,
     apply: (host: HostProfile) => HostProfile,
   ): Promise<void> {
-    const update = this.hostAppearanceMutationTail.then(() =>
-      this.applyHostAppearance(serverId, apply),
+    return this.persistHosts((hosts) =>
+      hosts.map((host) =>
+        host.serverId === serverId ? { ...apply(host), updatedAt: new Date().toISOString() } : host,
+      ),
     );
-    this.hostAppearanceMutationTail = update.catch(() => undefined);
-    return update;
-  }
-
-  private async applyHostAppearance(
-    serverId: string,
-    apply: (host: HostProfile) => HostProfile,
-  ): Promise<void> {
-    const updatedAt = new Date().toISOString();
-    const next = this.hosts.map((host) =>
-      host.serverId === serverId ? { ...apply(host), updatedAt } : host,
-    );
-    await this.persistHosts(next);
-    this.setHostsAndSync(next);
   }
 
   async removeHost(serverId: string): Promise<void> {
@@ -2311,7 +2299,24 @@ export class HostRuntimeStore {
     this.emitHostList();
   }
 
-  private async persistHosts(hosts = this.hosts): Promise<void> {
+  private persistHosts(update?: (hosts: HostProfile[]) => HostProfile[]): Promise<void> {
+    const save = async () => {
+      const before = this.hosts;
+      const next = update ? update(before) : before;
+      await this.writeHostRegistry(next);
+      if (update) {
+        // Pairing, renaming or removing a host can change the registry during the write.
+        this.setHostsAndSync(this.hosts === before ? next : update(this.hosts));
+      }
+    };
+    const write = this.registryWriteTail ? this.registryWriteTail.then(save, save) : save();
+    this.registryWriteTail = write;
+    return write.finally(() => {
+      if (this.registryWriteTail === write) this.registryWriteTail = null;
+    });
+  }
+
+  private async writeHostRegistry(hosts: HostProfile[]): Promise<void> {
     // Preserve a newer or damaged top-level document before an explicit save replaces it.
     if (this.unreadableRegistry !== null) {
       await this.storage.setItem(REGISTRY_STORAGE_KEY + ":unrecognized", this.unreadableRegistry);

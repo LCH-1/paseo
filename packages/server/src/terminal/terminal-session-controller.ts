@@ -241,7 +241,7 @@ export class TerminalSessionController {
     }
     const terminal = this.terminalManager.getTerminal(activeStream.terminalId);
     if (!terminal) {
-      this.detachStream(activeStream.terminalId, { emitExit: true });
+      this.completeStreamOnExit(activeStream);
       return;
     }
 
@@ -276,14 +276,13 @@ export class TerminalSessionController {
     if (!this.terminalManager) {
       return { terminalId, success: false };
     }
-    this.killTracked(terminalId, { emitExit: true });
+    this.terminalManager.killTerminal(terminalId);
     return { terminalId, success: true };
   }
 
   async killTerminalsForWorkspace(workspaceId: string): Promise<void> {
     return killWorkspaceTerminals(
       {
-        detachTerminalStream: (terminalId, options) => void this.detachStream(terminalId, options),
         sessionLogger: this.sessionLogger,
         terminalManager: this.terminalManager,
       },
@@ -764,16 +763,10 @@ export class TerminalSessionController {
     session.send(msg.message);
   }
 
-  private killTracked(terminalId: string, options?: { emitExit: boolean }): void {
-    this.detachStream(terminalId, { emitExit: options?.emitExit ?? true });
-    this.terminalManager?.killTerminal(terminalId);
-  }
-
   private async handleKillTerminalRequest(msg: KillTerminalRequest): Promise<void> {
     let success = false;
     if (this.terminalManager) {
       try {
-        this.detachStream(msg.terminalId, { emitExit: true });
         await this.terminalManager.killTerminalAndWait(msg.terminalId);
         success = true;
       } catch (error) {
@@ -953,9 +946,7 @@ export class TerminalSessionController {
       },
       { initialSnapshot: resolveTerminalSubscriptionSnapshotMode(options?.restore) },
     );
-    const unsubscribeExit = terminal.onExit(() =>
-      this.detachStream(terminal.id, { emitExit: true }),
-    );
+    const unsubscribeExit = terminal.onExit(() => this.completeStreamOnExit(activeStream));
     activeStream.unsubscribe = () => {
       unsubscribeOutput();
       unsubscribeExit();
@@ -981,12 +972,12 @@ export class TerminalSessionController {
 
     const terminalManager = this.terminalManager;
     if (!terminalManager) {
-      this.detachStream(activeStream.terminalId, { emitExit: true });
+      this.completeStreamOnExit(activeStream);
       return;
     }
     const terminal = terminalManager.getTerminal(activeStream.terminalId);
     if (!terminal) {
-      this.detachStream(activeStream.terminalId, { emitExit: true });
+      this.completeStreamOnExit(activeStream);
       return;
     }
     if (activeStream.restore && activeStream.readyRevision === undefined) {
@@ -1053,7 +1044,7 @@ export class TerminalSessionController {
       return { shouldContinue: false };
     }
     if (!snapshot) {
-      this.detachStream(activeStream.terminalId, { emitExit: true });
+      this.completeStreamOnExit(activeStream);
       return { shouldContinue: false };
     }
 
@@ -1087,7 +1078,7 @@ export class TerminalSessionController {
       return { shouldContinue: false };
     }
     if (!snapshot) {
-      this.detachStream(activeStream.terminalId, { emitExit: true });
+      this.completeStreamOnExit(activeStream);
       return { shouldContinue: false };
     }
 
@@ -1141,19 +1132,12 @@ export class TerminalSessionController {
     return null;
   }
 
-  private detachStream(terminalId: string, options?: { emitExit: boolean }): boolean {
-    let detached = false;
-    for (const stream of this.activeStreams.values()) {
-      if (stream.terminalId !== terminalId) continue;
-      detached = true;
-      if (stream.exiting) continue;
-      stream.exiting = true;
-      const completion = options?.emitExit ? this.completeStream(stream) : stream.owner.release();
-      void completion.catch((error) =>
-        this.sessionLogger.warn({ err: error }, "Failed to release terminal stream"),
-      );
-    }
-    return detached;
+  private completeStreamOnExit(stream: ActiveTerminalStream): void {
+    if (stream.exiting) return;
+    stream.exiting = true;
+    void this.completeStream(stream).catch((error) =>
+      this.sessionLogger.warn({ err: error }, "Failed to release terminal stream"),
+    );
   }
 
   private async completeStream(stream: ActiveTerminalStream): Promise<void> {

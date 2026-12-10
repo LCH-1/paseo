@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { BrowserKeyboardPolicy } from "./features/browser-keyboard/index.js";
 import type { DesktopWindowChromeMode } from "./window/chrome.js";
+import type { TabGroupWindow } from "./settings/window-session.js";
 import type { ProjectWindowTarget, ProjectWindowScope } from "./window/project-window.js";
 
 // This preload runs in Electron's sandbox and is tsc-compiled (not bundled), so it MUST
@@ -36,6 +37,10 @@ const projectWindow: ProjectWindowScope | null = (() => {
   return value ? JSON.parse(decodeURIComponent(value.slice(prefix.length))) : null;
 })();
 
+const tabGroupWindowArgument = process.argv.find((argument) =>
+  argument.startsWith("--paseo-tab-group-window="),
+);
+
 function scopeAttachmentCommand(command: string, args?: Record<string, unknown>) {
   if (!projectWindow) return args;
   const prefix = `pw_${projectWindow.windowId}__`;
@@ -59,6 +64,11 @@ function scopeAttachmentCommand(command: string, args?: Record<string, unknown>)
 contextBridge.exposeInMainWorld("paseoDesktop", {
   platform: process.platform,
   projectWindow,
+  tabGroupWindow: tabGroupWindowArgument
+    ? JSON.parse(
+        decodeURIComponent(tabGroupWindowArgument.slice("--paseo-tab-group-window=".length)),
+      )
+    : null,
   windowChromeMode: readWindowChromeMode(),
   invoke: (command: string, args?: Record<string, unknown>) =>
     ipcRenderer.invoke("paseo:invoke", command, scopeAttachmentCommand(command, args)),
@@ -85,6 +95,8 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     },
   },
   window: {
+    openTabGroup: (tabGroupWindow: TabGroupWindow) =>
+      ipcRenderer.invoke("paseo:window:openNew", { tabGroupWindow }),
     openProject: (target: ProjectWindowTarget) =>
       ipcRenderer.invoke("paseo:window:openNew", { projectWindow: target }),
     openNew: (options?: {

@@ -193,8 +193,12 @@ interface EnsureNodePtySpawnHelperExecutableOptions {
   force?: boolean;
 }
 
-interface WindowsPtyProcessReadiness {
-  _agent?: { innerPid?: number };
+interface WindowsPtyProcess {
+  _agent?: {
+    innerPid?: number;
+    inSocket?: { destroy(): void };
+    _conoutSocketWorker?: { dispose(): void };
+  };
 }
 
 function resolveNodePtyPackageRoot(): string | null {
@@ -989,6 +993,7 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
   const commandFinishedListeners = new Set<(info: TerminalCommandFinishedInfo) => void>();
   const titleChangeListeners = new Set<(title?: string) => void>();
   let killed = false;
+  let windowsKillRequested = false;
   let disposed = false;
   let exitEmitted = false;
   let processExited = false;
@@ -1291,6 +1296,14 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
   });
 
   ptyProcess.onExit((event) => {
+    if (process.platform === "win32") {
+      // node-pty 1.2.0-beta.15 closes its output socket on natural exit but
+      // retains its input pipe and ConPTY worker. Its public kill() also signals
+      // processes by PID, which is unsafe after exit. Both disposals are idempotent.
+      const agent = (ptyProcess as unknown as WindowsPtyProcess)._agent;
+      agent?.inSocket?.destroy();
+      agent?._conoutSocketWorker?.dispose();
+    }
     killed = true;
     processExited = true;
     for (const waiter of Array.from(processExitWaiters)) {
@@ -1316,7 +1329,7 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
     }
 
     const started = (): boolean => {
-      const windowsPtyProcess = ptyProcess as unknown as WindowsPtyProcessReadiness;
+      const windowsPtyProcess = ptyProcess as unknown as WindowsPtyProcess;
       return ptyProcess.pid > 0 || (windowsPtyProcess._agent?.innerPid ?? 0) > 0 || processExited;
     };
 
@@ -1555,7 +1568,11 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
 
   function killPtyProcess(signal?: NodeJS.Signals): void {
     if (process.platform === "win32") {
+      // Every signal closes the same ConPTY handle. Overlapping kills and
+      // escalation must wait for the first close, or node-pty can close it twice.
+      if (windowsKillRequested) return;
       ptyProcess.kill();
+      windowsKillRequested = true;
       return;
     }
     ptyProcess.kill(signal);

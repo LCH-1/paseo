@@ -56,6 +56,9 @@ function spawnRelayDevServer(port: number): ChildProcess {
       wranglerCliPath,
       "dev",
       "--local",
+      // Local execution still inherits production vars; exercise the local Durable Object.
+      "--var",
+      "PASEO_RELAY_UPSTREAM:",
       "--ip",
       "127.0.0.1",
       "--port",
@@ -72,10 +75,14 @@ function spawnRelayDevServer(port: number): ChildProcess {
   );
 }
 
+function hasExited(relayProcess: ChildProcess): boolean {
+  return relayProcess.exitCode !== null || relayProcess.signalCode !== null;
+}
+
 function assertRelayStillRunning(relayProcess: ChildProcess): void {
-  if (relayProcess.exitCode !== null) {
+  if (hasExited(relayProcess)) {
     throw new Error(
-      `relay process exited before startup completed (code: ${relayProcess.exitCode})`,
+      `relay process exited before startup completed (${relayProcess.exitCode ?? relayProcess.signalCode})`,
     );
   }
 }
@@ -159,28 +166,28 @@ async function waitForRelayWebSocketReady(
 }
 
 async function waitForProcessExit(relayProcess: ChildProcess, deadline: number): Promise<void> {
-  if (relayProcess.exitCode !== null) return;
+  if (hasExited(relayProcess)) return;
   if (Date.now() >= deadline) return;
   await sleep(50);
   return waitForProcessExit(relayProcess, deadline);
 }
 
 async function stopRelayProcess(relayProcess: ChildProcess): Promise<void> {
-  if (relayProcess.exitCode !== null) {
+  if (hasExited(relayProcess)) {
     return;
   }
 
   relayProcess.kill("SIGTERM");
   await waitForProcessExit(relayProcess, Date.now() + SHUTDOWN_TIMEOUT_MS);
 
-  if (relayProcess.exitCode !== null) {
+  if (hasExited(relayProcess)) {
     return;
   }
 
   relayProcess.kill("SIGKILL");
   await waitForProcessExit(relayProcess, Date.now() + 2000);
 
-  if (relayProcess.exitCode === null) {
+  if (!hasExited(relayProcess)) {
     throw new Error("relay process did not exit after SIGTERM/SIGKILL");
   }
 }

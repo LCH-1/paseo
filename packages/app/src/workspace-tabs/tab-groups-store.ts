@@ -23,9 +23,15 @@ export const useTabGroups = create<{
 );
 
 export function isTabGroupKeyVisible(key: string): boolean {
-  const window = getTabGroupWindow(),
-    group = groupForTab(useTabGroups.getState().state, key);
-  if (window.excludedKeys?.includes(key)) return false;
+  const window = getTabGroupWindow();
+  const state = useTabGroups.getState().state;
+  const detachedGroup =
+    window.groupId &&
+    state.groups.find((group) => group.id === window.groupId && group.windowKey === window.key);
+  const excludedKeys =
+    window.excludedKeys ?? (detachedGroup ? detachedGroup.windowExcludedKeys : undefined);
+  if (excludedKeys?.includes(key)) return false;
+  const group = groupForTab(state, key);
   return !group?.closed && (!group?.windowKey || group.windowKey === window.key);
 }
 
