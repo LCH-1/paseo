@@ -1,4 +1,5 @@
 import { isWeb } from "@/constants/platform";
+import { getDesktopHost } from "@/desktop/host";
 import { getProjectWindowScope } from "@/project-window/state";
 const WINDOW_KEY = "paseo-tab-group-window";
 const HANDOFF_KEY = "paseo-tab-group-window-handoff";
@@ -6,8 +7,11 @@ export function getTabGroupWindow(): {
   key: string;
   groupId: string | null;
   excludedKeys?: string[];
+  restored?: boolean;
 } {
   if (!isWeb) return { key: "main", groupId: null };
+  const nativeWindow = getDesktopHost()?.tabGroupWindow;
+  if (nativeWindow) return nativeWindow;
   const scope = getProjectWindowScope();
   if (scope) return { key: scope.windowId, groupId: null };
   const saved = sessionStorage.getItem(WINDOW_KEY);

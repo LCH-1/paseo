@@ -1,4 +1,8 @@
-import { continuesAssistantMessage, projectTimelineRows, TimelineProjection } from "./timeline-projection.js";
+import {
+  continuesAssistantMessage,
+  projectTimelineRows,
+  TimelineProjection,
+} from "./timeline-projection.js";
 import { PhaseTimer } from "../../utils/phase-timer.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
@@ -117,7 +121,11 @@ import {
   TURN_RETRY_CONTINUATION,
   TURN_RETRY_LIMIT,
 } from "./transient-turn-retry.js";
-import { PASEO_MCP_SERVER_NAME, stripInternalPaseoMcpServer, withRuntimePaseoMcpServer } from "./runtime-mcp-config.js";
+import {
+  PASEO_MCP_SERVER_NAME,
+  stripInternalPaseoMcpServer,
+  withRuntimePaseoMcpServer,
+} from "./runtime-mcp-config.js";
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
 import type { PaseoToolCatalogFactory } from "./tools/types.js";
 import { isPaseoToolPolicyEnabled } from "./paseo-tool-policy.js";
@@ -134,8 +142,16 @@ import {
   type DaemonBackgroundWorkKey,
 } from "./background-work/index.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
-import { buildSessionConfig, extractAttention, toAgentPersistenceHandle } from "../persistence-hooks.js";
-import { AgentNotFoundError, ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
+import {
+  buildSessionConfig,
+  extractAttention,
+  toAgentPersistenceHandle,
+} from "../persistence-hooks.js";
+import {
+  AgentNotFoundError,
+  ensureAgentLoaded,
+  ensureUnarchivedAgentLoaded,
+} from "./agent-loading.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 2_000;
@@ -1108,7 +1124,10 @@ export class AgentManager {
   private readonly subscribers = new Set<SubscriptionRecord>();
   private readonly stopListeners = new Set<(agentId: string) => void>();
   private readonly historySessions = new WeakSet<AgentSession>();
-  private readonly runtimeCleanupIdentities = new WeakMap<AgentSession, { readonly openedAt: number }>();
+  private readonly runtimeCleanupIdentities = new WeakMap<
+    AgentSession,
+    { readonly openedAt: number }
+  >();
   private readonly collectingRuntimes = new Set<string>();
   // A provider returning no rows cannot distinguish missing history from a new session.
   // Retain that distinction only for timelines initialized here by agent creation.
@@ -2769,7 +2788,10 @@ export class AgentManager {
       // Preserve existing labels and timeline during reload.
       handedToRegistration = true;
       return this.registerSession(session, opening.storedConfig, agentId, {
-        launchedOptions: this.launchOptionsFor({ client, own: opening.storedConfig.providerOptions }),
+        launchedOptions: this.launchOptionsFor({
+          client,
+          own: opening.storedConfig.providerOptions,
+        }),
         labels: closed.labels,
         workspaceId: closed.workspaceId,
         owner: closed.owner,
@@ -5565,7 +5587,7 @@ export class AgentManager {
       const initialPersistedTitle = await this.resolveInitialPersistedTitle(
         resolvedAgentId,
         config,
-        options?.initialTitle ?? null,
+        options.initialTitle ?? null,
       );
 
       const now = new Date();
@@ -5585,7 +5607,7 @@ export class AgentManager {
         }),
         now,
         durableTimelineHasRows,
-        background: options?.background === true,
+        background: options.background === true,
         options,
       });
 
@@ -5602,7 +5624,7 @@ export class AgentManager {
       this.runtimeCleanupIdentities.set(session, Object.freeze({ openedAt: Date.now() }));
       this.agents.set(resolvedAgentId, managed);
       registeredAgent = managed;
-      options?.onPublished?.();
+      options.onPublished?.();
       // Initialize previousStatus to track transitions
       this.previousStatuses.set(resolvedAgentId, managed.lifecycle);
       if (session.initialTimeline?.length) {
@@ -5622,7 +5644,7 @@ export class AgentManager {
         title: initialPersistedTitle,
       });
       this.assertAgentRegistrationActive(managed);
-      if (!options?.publishWhenReady) {
+      if (!options.publishWhenReady) {
         this.emitState(managed, { persist: false });
       }
 
@@ -5632,7 +5654,7 @@ export class AgentManager {
       // Stamping now over a restored timestamp rewrote the workspace's "last used" in the
       // sidebar every time a chat was reopened, because workspace `statusEnteredAt` is
       // re-derived from persisted agent `updatedAt` on every daemon start.
-      if (!options?.restoring) {
+      if (!options.restoring) {
         this.touchUpdatedAt(managed);
       }
       await this.persistSnapshot(managed);
@@ -6008,6 +6030,14 @@ export class AgentManager {
       if (update) this.dispatch({ type: "provider_subagent", event: update });
       // An unchanged re-report still proves the background work is alive.
       this.noteBackgroundWorkActivity(agent, event.event.id);
+      return;
+    }
+    if (event.type === "background_work") {
+      const items =
+        event.items === null
+          ? this.backgroundWork.clear(agent.id)
+          : this.backgroundWork.apply(agent.id, event.items);
+      this.publishBackgroundWork(agent.id, items);
       return;
     }
     // State transitions and foreground consumers must use the same turn identity.
@@ -7806,14 +7836,14 @@ export class AgentManager {
     cwd: string,
     paseoToolPolicy: ProviderPaseoToolsPolicy | undefined,
     env?: Record<string, string>,
-    opening?: {
+    opening: {
       reason: PluginSessionOpenRequest["reason"];
       purpose: PluginSessionOpenRequest["purpose"];
       workspaceId?: string | null;
       model?: string | null;
       modelChange?: PluginSessionModelChange;
       background?: boolean;
-    },
+    } = { reason: "resume", purpose: "interactive" },
   ): Promise<AgentLaunchContext> {
     // A plugin changing during this open must still make the resulting session stale.
     const generation = this.sessionOpenGeneration;
@@ -7826,17 +7856,17 @@ export class AgentManager {
         agentId,
         provider: client.provider,
         cwd,
-        workspaceId: opening?.workspaceId ?? null,
-        reason: opening?.reason ?? "resume",
-        purpose: opening?.purpose ?? "interactive",
-        background: opening?.background ?? false,
+        workspaceId: opening.workspaceId ?? null,
+        reason: opening.reason,
+        purpose: opening.purpose,
+        background: opening.background ?? false,
         env: { ...env },
         title: null,
         ...agentEntityData(),
         tools: [],
         mcpServers: {},
-        model: opening?.model ?? null,
-        ...(opening?.modelChange ? { modelChange: opening.modelChange } : {}),
+        model: opening.model ?? null,
+        ...(opening.modelChange ? { modelChange: opening.modelChange } : {}),
       };
       const transformed = await this.pluginLifecycle.before("agent.open.before", request);
       env = transformed.env;

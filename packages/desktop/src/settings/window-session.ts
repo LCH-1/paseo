@@ -9,9 +9,15 @@ import {
 } from "../window/windows-window-placement.js";
 import { coerceWindowState, type WindowState } from "./window-state.js";
 
+export interface TabGroupWindow {
+  key: string;
+  groupId: string;
+}
+
 export interface SavedDesktopWindow {
   id: string;
   projectWindow: ProjectWindowScope | null;
+  tabGroupWindow?: TabGroupWindow;
   route: string;
   state: WindowState;
   placement?: WindowsWindowPlacement;
@@ -32,6 +38,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isWindowId(value: unknown): value is string {
+  return typeof value === "string" && /^[\w-]{1,128}$/.test(value);
+}
+
+export function readTabGroupWindow(value: unknown): TabGroupWindow | undefined {
+  if (isRecord(value) && isWindowId(value.key) && isWindowId(value.groupId)) {
+    return { key: value.key, groupId: value.groupId };
+  }
+  return undefined;
+}
+
+export function tabGroupWindowArgument(
+  group: TabGroupWindow,
+  savedRoute: string | undefined,
+): string {
+  return `--paseo-tab-group-window=${encodeURIComponent(JSON.stringify({ ...group, restored: Boolean(savedRoute && savedRoute !== "/") }))}`;
+}
+
 export function isWindowSessionRoute(value: unknown): value is string {
   return (
     typeof value === "string" &&
@@ -44,20 +68,21 @@ export function isWindowSessionRoute(value: unknown): value is string {
 }
 
 function readWindow(value: unknown): SavedDesktopWindow | null {
-  if (
-    !isRecord(value) ||
-    typeof value.id !== "string" ||
-    !/^[\w-]{1,128}$/.test(value.id) ||
-    !isWindowSessionRoute(value.route)
-  )
-    return null;
+  if (!isRecord(value) || !isWindowId(value.id) || !isWindowSessionRoute(value.route)) return null;
   const state = coerceWindowState(value.state);
   if (!state) return null;
+  const tabGroupWindow = readTabGroupWindow(value.tabGroupWindow);
+  if (value.tabGroupWindow !== undefined && tabGroupWindow?.key !== value.id) return null;
   let projectWindow: ProjectWindowScope | null = null;
   if (value.projectWindow !== null) {
-    if (!isRecord(value.projectWindow) || value.projectWindow.windowId !== value.id) return null;
+    if (!isRecord(value.projectWindow) || !isWindowId(value.projectWindow.windowId)) return null;
+    // A detached group shares its source project's tab and draft stores.
+    if (!tabGroupWindow && value.projectWindow.windowId !== value.id) return null;
     try {
-      projectWindow = { ...parseProjectWindowTarget(value.projectWindow), windowId: value.id };
+      projectWindow = {
+        ...parseProjectWindowTarget(value.projectWindow),
+        windowId: value.projectWindow.windowId,
+      };
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("Invalid project window")) return null;
       throw error;
@@ -67,6 +92,7 @@ function readWindow(value: unknown): SavedDesktopWindow | null {
   return {
     id: value.id,
     projectWindow,
+    ...(tabGroupWindow && { tabGroupWindow }),
     route: value.route,
     state,
     ...(placement && { placement }),

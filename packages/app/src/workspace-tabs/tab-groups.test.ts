@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+/** @vitest-environment jsdom */
+import { describe, expect, it, vi } from "vitest";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as desktop from "@/desktop/host";
+import { getTabGroupWindow } from "./tab-groups-window";
+import { isTabGroupKeyVisible, useTabGroups } from "./tab-groups-store";
 import {
   assignToTabGroup,
   projectTabGroups,
@@ -33,6 +38,37 @@ const projected = (state: TabGroupsState) =>
     "group" in item ? GROUP_HEADER_PREFIX + item.group.id : item.row.tab.key,
   );
 describe("tab groups", () => {
+  it("restores detached group visibility from the desktop window after renderer storage is cleared", async () => {
+    const state = initial();
+    state.groups[0].windowKey = "detached";
+    state.groups[0].windowExcludedKeys = ["e"];
+    const name = "workspace-tab-groups";
+    await AsyncStorage.setItem(name, JSON.stringify({ state: { state }, version: 0 }));
+    sessionStorage.clear();
+    await useTabGroups.persist.rehydrate();
+    const host = vi.spyOn(desktop, "getDesktopHost");
+    try {
+      host.mockReturnValue({
+        projectWindow: {
+          windowId: "source",
+          serverId: "host",
+          projectId: "repo",
+          directory: "/repo",
+          projectName: "Repo",
+        },
+        tabGroupWindow: { key: "detached", groupId: "one", restored: true },
+      });
+      expect(getTabGroupWindow()).toEqual({ key: "detached", groupId: "one", restored: true });
+      expect(isTabGroupKeyVisible("a")).toBe(true);
+      expect(isTabGroupKeyVisible("e")).toBe(false);
+      host.mockReturnValue({ projectWindow: desktop.getDesktopHost()?.projectWindow });
+      expect(isTabGroupKeyVisible("a")).toBe(false);
+      expect(isTabGroupKeyVisible("e")).toBe(true);
+    } finally {
+      host.mockRestore();
+      await AsyncStorage.removeItem(name);
+    }
+  });
   it("projects each contiguous group once without changing tab identity", () => {
     expect(projected(initial())).toEqual([
       GROUP_HEADER_PREFIX + "one",

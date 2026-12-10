@@ -199,7 +199,7 @@ async function readInventories({ client, threads, foreground }: ReadInventoriesI
           data: z.array(
             z.object({ itemId: z.string().optional(), processId: z.string(), command: z.string() }),
           ),
-          nextCursor: z.string().nullable(),
+          nextCursor: z.string().nullish(),
         })
         .parse(
           await client.request(
@@ -228,7 +228,7 @@ async function readInventories({ client, threads, foreground }: ReadInventoriesI
           ...(row.command ? { command: row.command } : {}),
         });
       }
-      cursor = page.nextCursor;
+      cursor = page.nextCursor ?? null;
     } while (cursor);
   }
   return { items, origins, activeThreads };

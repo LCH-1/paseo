@@ -196,7 +196,8 @@ class TimelineWorld {
   readonly retryDelays: number[] = [];
   readonly appliedCurrent: string[] = [];
   private readonly scheduled: Array<{ task: () => void; delayMs: number }> = [];
-  private readonly retryWaiters: Array<{ delayMs: number; resolve: (task: () => void) => void }> = [];
+  private readonly retryWaiters: Array<{ delayMs: number; resolve: (task: () => void) => void }> =
+    [];
   readonly releasedMemberships: string[][] = [];
   readonly cursors = new Map<string, { epoch: string; endSeq: number }>();
   readonly cacheRequests: string[] = [];
@@ -1682,6 +1683,36 @@ test("disposing a view releases its pending observation before bootstrap complet
 function freshnessWorld(): TimelineWorld {
   return new TimelineWorld(undefined, true);
 }
+
+test("closing a second chat during its cache load still opens the first chat", async () => {
+  const observing = deferred<void>();
+  const accepted = deferred<void>();
+  const world = new TimelineWorld(() => {
+    observing.resolve();
+    return { ready: accepted.promise, release: async () => {} };
+  }, true);
+  try {
+    world.show("first-pane", ["agent-a"]);
+    world.sync.setConnected(true);
+    await observing.promise;
+
+    world.cacheGate = deferred<void>();
+    world.show("second-pane", ["agent-b"]);
+    world.show("second-pane", []);
+    world.sync.replaceOpenTabAgentIds(["agent-a"]);
+    accepted.resolve();
+    world.cacheGate.resolve();
+
+    await vi.waitFor(() => expect(world.pendingFetchCount).toBe(1));
+    const fetch = await world.nextFetch("agent-a");
+    expect(fetch.request.direction).toBe("tail");
+    fetch.respond({ hasNewer: false });
+    await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+    world.expectNoPendingFetch();
+  } finally {
+    world.sync.dispose();
+  }
+});
 
 test("a chat the daemon reports current finishes catching up without a fetch", async () => {
   const world = freshnessWorld();

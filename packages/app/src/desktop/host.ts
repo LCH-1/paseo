@@ -128,6 +128,7 @@ export interface DesktopProjectWindowScope extends DesktopProjectWindowTarget {
 }
 
 export interface DesktopWindowModuleBridge {
+  openTabGroup?: (group: { key: string; groupId: string }) => Promise<void>;
   openProject?: (target: DesktopProjectWindowTarget) => Promise<void>;
   openNew?: (options?: {
     pendingOpenProjectPath?: string | null;
@@ -189,6 +190,7 @@ export interface DesktopInvokeBridge {
 }
 
 export interface DesktopHostBridge {
+  tabGroupWindow?: { key: string; groupId: string; restored: boolean } | null;
   platform?: string;
   projectWindow?: DesktopProjectWindowScope | null;
   windowChromeMode?: string;

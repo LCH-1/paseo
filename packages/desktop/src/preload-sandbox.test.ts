@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { PASEO_BROWSER_PROFILE_PARTITION } from "./features/browser-profile.js";
+import { tabGroupWindowArgument } from "./settings/window-session.js";
 
 // The preload runs inside Electron's sandbox and is tsc-compiled (not bundled), so at
 // runtime it may only load Electron's sandbox allowlist. Any other module (local or
@@ -80,6 +81,31 @@ function runtimeModuleSpecifiers(source: string): string[] {
 }
 
 describe("preload sandbox safety", () => {
+  it("delivers the detached group identity to fresh renderers and preserves a restored route", () => {
+    const source = readFileSync(preloadPath, "utf8");
+    const compiled = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS },
+    }).outputText;
+    const group = { key: "detached", groupId: "work" };
+    const exposed: unknown[] = [];
+    for (const route of [undefined, "/", "/h/host/workspace/last"]) {
+      runInNewContext(compiled, {
+        exports: {},
+        require: () => ({
+          contextBridge: {
+            exposeInMainWorld: (_: string, host: { tabGroupWindow: unknown }) =>
+              exposed.push(host.tabGroupWindow),
+          },
+        }),
+        process: { argv: [tabGroupWindowArgument(group, route)], platform: "win32" },
+      });
+    }
+    expect(exposed).toEqual([
+      { ...group, restored: false },
+      { ...group, restored: false },
+      { ...group, restored: true },
+    ]);
+  });
   it("namespaces dedicated-window attachment writes and GC without changing other IPCs", async () => {
     const source = readFileSync(preloadPath, "utf8");
     const compiled = ts.transpileModule(source, {

@@ -80,6 +80,31 @@ describe("desktop window sessions", () => {
     ).toEqual(["one", "normal"]);
   });
 
+  it("restores detached groups alongside their source project and ordinary windows", async () => {
+    const userDataPath = await createTempUserDataDir();
+    directories.push(userDataPath);
+    const source = savedWindow("source");
+    const detached = {
+      ...source,
+      id: "detached",
+      tabGroupWindow: { key: "detached", groupId: "one" },
+    };
+    const ordinary = { ...savedWindow("integrated"), projectWindow: null };
+    const other = { ...ordinary, id: "other", tabGroupWindow: { key: "other", groupId: "two" } };
+    const store = createWindowSessionStore(userDataPath);
+    store.saveSync({
+      version: 1,
+      restoreAtLogin: false,
+      windows: [source, detached, ordinary, other],
+    });
+    expect((await createWindowSessionStore(userDataPath).load()).windows).toEqual([
+      source,
+      detached,
+      ordinary,
+      other,
+    ]);
+  });
+
   it("starts clean on a first launch or malformed session document", async () => {
     const userDataPath = await createTempUserDataDir();
     directories.push(userDataPath);

@@ -195,6 +195,48 @@ async function waitForScheduledTimers(expectedTimerCount: number): Promise<void>
 }
 
 describe("createTerminal", () => {
+  it.runIf(isPlatform("win32"))("releases ConPTY handles on natural and explicit exit", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "paseo-conpty-exit-"));
+    temporaryDirs.push(cwd);
+    const driver = join(cwd, "exit.mjs");
+    const terminalModule = new URL("./terminal.ts", import.meta.url).href;
+    writeFileSync(
+      driver,
+      `import { createTerminal } from ${JSON.stringify(terminalModule)};
+const options = { cwd: process.cwd(), workspaceId: "test", command: process.env.ComSpec };
+const session = await createTerminal({ ...options, args: ["/d", "/c", "echo final-output"] });
+const exit = await new Promise(resolve => session.onExit(resolve));
+console.log(JSON.stringify(exit));
+const live = await createTerminal({
+  ...options, command: process.execPath,
+  args: ["-e", "process.stdin.setRawMode(true); process.stdin.on('data', () => console.log('ready'))"],
+});
+await new Promise(resolve => {
+  let output = "";
+  live.subscribe(message => {
+    if (message.type === "snapshotReady") live.send({ type: "input", data: "x" });
+    if (message.type === "output") output += message.data;
+    if (output.includes("ready")) resolve();
+  }, { initialSnapshot: "ready" });
+});
+let exits = 0;
+live.onExit(() => { exits++; });
+live.kill();
+await live.killAndWait();
+console.log("explicit exits=" + exits);`,
+    );
+    const result = spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), driver], {
+      cwd,
+      encoding: "utf8",
+      timeout: 12000,
+      windowsHide: true,
+    });
+    expect(result.stdout).toContain("final-output");
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("explicit exits=1");
+  });
+
   it("keeps full process titles while stripping path prefixes", () => {
     expect(normalizeProcessTitle("   /usr/local/bin/npm   run   dev   ")).toBe("npm run dev");
     expect(normalizeProcessTitle("/opt/homebrew/bin/node /tmp/work/npm-cli.js run dev")).toBe(

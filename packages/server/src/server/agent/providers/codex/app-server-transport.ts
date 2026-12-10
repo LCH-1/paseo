@@ -317,7 +317,7 @@ export class CodexAppServerClient {
     return this.terminationPromise;
   }
 
-  /** When this side last sent a request, notification, or reply to the app-server. */
+  /** Last request, notification, or reply other than the daemon's periodic idle probe. */
   get lastWriteAt(): number {
     return this.lastWrite;
   }
@@ -334,7 +334,12 @@ export class CodexAppServerClient {
     return this.pending.size > 0 || this.activeProviderRequests > 0;
   }
 
-  request(method: string, params?: unknown, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unknown> {
+  request(
+    method: string,
+    params?: unknown,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    purpose?: "idle-probe",
+  ): Promise<unknown> {
     if (this.disposed) {
       return Promise.reject(new Error("Codex app-server client is closed"));
     }
@@ -353,7 +358,7 @@ export class CodexAppServerClient {
         reject(new Error(`Codex app-server request timed out for ${method}`));
       }, timeoutMs);
       this.pending.set(id, { method, resolve, reject, timer });
-      this.write(`${serialized}\n`);
+      this.write(`${serialized}\n`, purpose);
     });
   }
 
@@ -475,7 +480,11 @@ export class CodexAppServerClient {
 
   private createExitError(): CodexAppServerExitError {
     const { code, signal } = this.processExit ?? { code: null, signal: null };
-    return new CodexAppServerExitError({ exitCode: code, exitSignal: signal, stderr: this.stderrBuffer });
+    return new CodexAppServerExitError({
+      exitCode: code,
+      exitSignal: signal,
+      stderr: this.stderrBuffer,
+    });
   }
 
   private async reapUnexpectedChild(): Promise<void> {
@@ -512,7 +521,7 @@ export class CodexAppServerClient {
     }
   }
 
-  private write(message: string): void {
+  private write(message: string, purpose?: "idle-probe"): void {
     if (this.isClosed) {
       return;
     }
@@ -524,7 +533,7 @@ export class CodexAppServerClient {
       this.handleUnexpectedTermination(new Error("Codex app-server stdin is closed"));
       return;
     }
-    this.lastWrite = Date.now();
+    if (purpose !== "idle-probe") this.lastWrite = Date.now();
     try {
       this.child.stdin.write(message);
     } catch (error) {

@@ -14,6 +14,7 @@ export const TAB_GROUP_COLORS = {
 export type TabGroupColor = keyof typeof TAB_GROUP_COLORS;
 export interface TabGroup {
   windowKey?: string;
+  windowExcludedKeys?: string[];
   id: string;
   name: string;
   color: TabGroupColor;

@@ -7,6 +7,8 @@ import { expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentManager, type AgentManagerEvent } from "../agent-manager.js";
+import { AgentStorage } from "../agent-storage.js";
+import { createIdleRuntimeCleanup } from "../idle-runtime-cleanup/index.js";
 import { toAgentPayload } from "../agent-projections.js";
 import type {
   AgentClient,
@@ -670,6 +672,7 @@ test("concurrent session APIs share one reconnect after an idle provider exit", 
 
     const runtimeInfo = session.getRuntimeInfo();
     const turnStart = session.startTurn("continue after reconnect");
+    await reconnectStarted;
     releaseReconnect?.();
 
     await expect(runtimeInfo).resolves.toMatchObject({ provider: "codex" });
@@ -829,11 +832,12 @@ async function withIdleCodexSession(
   runScenario: (fixture: IdleCodexSession) => Promise<void>,
   options: {
     logger?: Logger;
+    initialHandlers?: Parameters<typeof createFakeCodexAppServer>[0];
     replacementHandlers?: Parameters<typeof createFakeCodexAppServer>[0];
   } = {},
 ): Promise<void> {
   vi.useFakeTimers({ toFake: ["Date"] });
-  const initial = createFakeCodexAppServer();
+  const initial = createFakeCodexAppServer(options.initialHandlers);
   const replacement = createFakeCodexAppServer(options.replacementHandlers);
   const servers = [initial, replacement];
   const session = new CodexAppServerAgentSession(
@@ -881,6 +885,81 @@ async function withIdleCodexSession(
   }
 }
 
+test.each([
+  [
+    "a background shell on a loaded child",
+    { data: ["thread-1", "child"] },
+    { data: [{ processId: "shell" }], nextCursor: null },
+    1,
+  ],
+  [
+    "an incomplete list of loaded threads",
+    { data: ["thread-1"], nextCursor: "more" },
+    { data: [], nextCursor: null },
+    1,
+  ],
+  [
+    "an incomplete list of child terminals",
+    { data: ["thread-1", "child"] },
+    { data: [], nextCursor: "more" },
+    1,
+  ],
+  [
+    "an unsupported terminal inventory",
+    { data: ["thread-1", "child"] },
+    { __jsonRpcError: { code: -32601, message: "Method not found" } },
+    0,
+  ],
+] as const)(
+  "the idle process stays up for %s",
+  async (_reason, loaded, childInventory, expectedRepeatProbes) => {
+    await withIdleCodexSession(
+      async ({ session, initial, runTurn, passTime }) => {
+        await runTurn(initial, "first prompt");
+        passTime(IDLE_RELEASE_MS);
+        const killed = vi.spyOn(initial.child, "kill");
+        expect(await session.releaseIdleRuntime(IDLE_RELEASE_MS)).toBe(false);
+        const beforeRetry = initial.requests().length;
+        expect(await session.releaseIdleRuntime(IDLE_RELEASE_MS)).toBe(false);
+        const repeatedProbes = initial
+          .requests()
+          .slice(beforeRetry)
+          .filter((rpc) => rpc.method === "thread/loaded/list");
+        expect(repeatedProbes).toHaveLength(expectedRepeatProbes);
+        expect(killed).not.toHaveBeenCalled();
+      },
+      {
+        initialHandlers: {
+          "thread/loaded/list": () => loaded,
+          "thread/backgroundTerminals/list": (params) =>
+            (params as { threadId: string }).threadId === "child"
+              ? childInventory
+              : { data: [], nextCursor: null },
+        },
+      },
+    );
+  },
+);
+
+test.each([{}, { nextCursor: null }])(
+  "an empty final terminal page allows idle release, %j",
+  async (pagination) => {
+    await withIdleCodexSession(
+      async ({ session, initial, runTurn, passTime }) => {
+        await runTurn(initial, "first prompt");
+        expect(await initial.waitForRequest("initialize")).toMatchObject({
+          capabilities: { experimentalApi: true },
+        });
+        passTime(IDLE_RELEASE_MS);
+        expect(await session.releaseIdleRuntime(IDLE_RELEASE_MS)).toBe(true);
+      },
+      {
+        initialHandlers: { "thread/backgroundTerminals/list": () => ({ data: [], ...pagination }) },
+      },
+    );
+  },
+);
+
 test("an idle Codex session gives up its app-server and resumes the thread on the next prompt", async () => {
   await withIdleCodexSession(
     async ({ session, initial, replacement, events, runTurn, passTime }) => {
@@ -894,13 +973,18 @@ test("an idle Codex session gives up its app-server and resumes the thread on th
       expect(killed).not.toHaveBeenCalled();
 
       passTime(IDLE_RELEASE_MS);
+      expect(await session.canStopRuntime()).toBe(true);
       const eventsBeforeRelease = [...events];
       expect(await session.releaseIdleRuntime(IDLE_RELEASE_MS)).toBe(true);
+      expect(await session.canStopRuntime()).toBe(true);
 
-      // Nothing tells subscribers the conversation ended, and reading its state
-      // does not bring the process back.
+      // The disconnected provider withdraws its live inventory. The conversation
+      // stays idle, and reading its state does not bring the process back.
       expect(killed).toHaveBeenCalled();
-      expect(events).toEqual(eventsBeforeRelease);
+      expect(events).toEqual([
+        ...eventsBeforeRelease,
+        { type: "background_work", provider: "codex", items: null },
+      ]);
       expect(await session.getCurrentMode()).toBe("full-access");
       expect(await session.getRuntimeInfo()).toEqual(runtimeInfo);
       expect(session.describePersistence()).toMatchObject({ sessionId: "thread-1" });
@@ -1249,14 +1333,17 @@ async function withIdleCodexAgent(
     replacement: FakeCodexAppServer;
     hooks: string[];
   }) => Promise<void>,
+  initialHandlers?: Parameters<typeof createFakeCodexAppServer>[0],
 ): Promise<void> {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   const workdir = mkdtempSync(join(tmpdir(), "codex-idle-release-"));
-  const initial = createFakeCodexAppServer();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const initial = createFakeCodexAppServer(initialHandlers);
   const replacement = createFakeCodexAppServer();
   const hooks: string[] = [];
   const manager = new AgentManager({
     clients: { codex: new ProcessExitCodexClient([initial, replacement]) },
+    registry: storage,
     idleRuntimeReleaseMs: IDLE_RELEASE_MS,
     pluginLifecycle: {
       emit: (name) => {
@@ -1280,10 +1367,83 @@ async function withIdleCodexAgent(
     if (agentId && manager.getAgent(agentId)) {
       await manager.closeAgent(agentId);
     }
+    await storage.flush();
     vi.useRealTimers();
     rmSync(workdir, { recursive: true, force: true });
   }
 }
+
+test("idle cleanup preserves a running background terminal on a loaded Codex child", async () => {
+  await withIdleCodexAgent(
+    async ({ manager, agentId, initial }) => {
+      const run = manager.runAgent(agentId, "first prompt");
+      await initial.waitForTurnStart();
+      initial.startsTurn({ threadId: "thread-1", turnId: "turn-1" });
+      initial.completeTurn();
+      await run;
+      await manager.flush();
+      const cleanup = createIdleRuntimeCleanup({
+        enabled: true,
+        runtimes: () => manager.getRuntimeCleanupCandidates(),
+        logger,
+        schedule: () => () => {},
+      });
+      const killed = vi.spyOn(initial.child, "kill");
+      try {
+        expect(await cleanup.sweep()).toEqual({ collected: [], failures: [] });
+        vi.setSystemTime(Date.now() + 61 * 60_000);
+        expect(await cleanup.sweep()).toEqual({ collected: [], failures: [] });
+        // The independent process-release sweep also checks the loaded child.
+        const requestsBeforeRelease = initial.requests().length;
+        await vi.advanceTimersByTimeAsync(60_000);
+        await expect
+          .poll(() => initial.requests().slice(requestsBeforeRelease))
+          .toContainEqual(
+            expect.objectContaining({
+              method: "thread/backgroundTerminals/list",
+              params: { threadId: "child" },
+            }),
+          );
+        expect(killed).not.toHaveBeenCalled();
+        expect(manager.getAgent(agentId)?.lifecycle).toBe("idle");
+      } finally {
+        await cleanup.close();
+      }
+    },
+    {
+      "thread/loaded/list": () => ({ data: ["thread-1", "child"] }),
+      "thread/backgroundTerminals/list": (params) => ({
+        data:
+          (params as { threadId: string }).threadId === "child"
+            ? [{ processId: "shell", command: "running job" }]
+            : [],
+        nextCursor: null,
+      }),
+    },
+  );
+});
+
+test("a background shell reported by Codex is visible on the managed agent", async () => {
+  await withIdleCodexAgent(
+    async ({ manager, agentId, initial }) => {
+      const run = manager.runAgent(agentId, "first prompt");
+      await initial.waitForTurnStart();
+      initial.startsTurn({ threadId: "thread-1", turnId: "turn-1" });
+      initial.completeTurn();
+      await run;
+      await expect
+        .poll(() => manager.listAgentBackgroundWork(agentId))
+        .toMatchObject([{ kind: "shell", command: "running job", canStop: true }]);
+      expect(manager.getAgentBackgroundWorkSummary(agentId)).toEqual({ count: 1 });
+    },
+    {
+      "thread/backgroundTerminals/list": () => ({
+        data: [{ processId: "shell", command: "running job" }],
+        nextCursor: null,
+      }),
+    },
+  );
+});
 
 test("an idle Codex agent stays registered and idle while its app-server is released and restarted", async () => {
   await withIdleCodexAgent(async ({ manager, agentId, initial, replacement, hooks }) => {
@@ -1297,6 +1457,7 @@ test("an idle Codex agent stays registered and idle while its app-server is rele
 
     const killed = vi.spyOn(initial.child, "kill");
     const before = toAgentPayload(manager.getAgent(agentId)!);
+    expect(manager.getAgentBackgroundWorkSummary(agentId)).toEqual({ count: 0 });
     const events: AgentManagerEvent[] = [];
     const unsubscribe = manager.subscribe((event) => events.push(event), { replayState: false });
     hooks.length = 0;
@@ -1306,9 +1467,10 @@ test("an idle Codex agent stays registered and idle while its app-server is rele
     await vi.advanceTimersByTimeAsync(2 * 60_000);
     await expect.poll(() => killed.mock.calls.length).toBeGreaterThan(0);
 
-    // The conversation did not end: no state change, no stream event, no
-    // agent.closed hook, and the same mode, model and unread flag as before.
-    expect(events).toEqual([]);
+    // Only the provider's inventory loses authority. The conversation keeps its
+    // last activity, mode, model and unread flag.
+    expect(events).toEqual([{ type: "background_work", agentId, items: [] }]);
+    expect(manager.getAgentBackgroundWorkSummary(agentId)).toBeUndefined();
     expect(hooks).toEqual([]);
     expect(toAgentPayload(manager.getAgent(agentId)!)).toEqual(before);
     expect(before).toMatchObject({

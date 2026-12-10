@@ -65,7 +65,6 @@ export interface ArchiveDependencies {
 }
 
 export interface KillTerminalsForWorkspaceDependencies {
-  detachTerminalStream?: (terminalId: string, options: { emitExit: boolean }) => void;
   sessionLogger: Logger;
   terminalManager: TerminalManager | null;
 }
@@ -752,7 +751,6 @@ export async function killTerminalsForWorkspace(
   await Promise.allSettled(
     terminalIds.map(async (terminalId) => {
       try {
-        dependencies.detachTerminalStream?.(terminalId, { emitExit: true });
         await terminalManager.killTerminalAndWait(terminalId, {
           gracefulTimeoutMs: 2000,
           forceTimeoutMs: 1500,

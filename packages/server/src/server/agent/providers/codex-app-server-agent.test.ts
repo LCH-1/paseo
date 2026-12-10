@@ -5300,7 +5300,7 @@ describe("Codex app-server provider", () => {
     expect(parentUpdates()).toBe(parentUpdatesBefore);
   });
 
-  test("never treats an unmapped foreign terminal as the root terminal", () => {
+  test("never treats an unmapped foreign terminal as the root terminal", async () => {
     const session = createSession();
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));

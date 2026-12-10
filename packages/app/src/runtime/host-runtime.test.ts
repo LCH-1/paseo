@@ -3943,6 +3943,40 @@ describe("HostRuntimeStore", () => {
     store.syncHosts([]);
   });
 
+  it("keeps a concurrent host rename when a pending appearance save completes", async () => {
+    const host = makeHost({ serverId: "srv_shared" });
+    const storage = createMemoryHostRuntimeStorage();
+    const registryKey = "@paseo:daemon-registry";
+    await storage.setItem(registryKey, JSON.stringify([host]));
+    await storage.setItem("@paseo:e2e", "1");
+    const store = createAppearanceStore(storage);
+    const writeStarted = createDeferred<void>();
+    const releaseWrite = createDeferred<void>();
+    try {
+      await store.boot();
+      const originalWrite = storage.setItem.bind(storage);
+      vi.spyOn(storage, "setItem").mockImplementationOnce(async (key, value) => {
+        writeStarted.resolve();
+        await releaseWrite.promise;
+        await originalWrite(key, value);
+      });
+      const color = store.setHostColor(host.serverId, "teal");
+      await writeStarted.promise;
+      const rename = store.renameHost(host.serverId, "Renamed");
+      releaseWrite.resolve();
+      await Promise.all([color, rename]);
+
+      expect(store.getHosts()[0]).toMatchObject({
+        label: "Renamed",
+        appearance: { color: "teal" },
+      });
+      expect(JSON.parse((await storage.getItem(registryKey))!)).toEqual(store.getHosts());
+    } finally {
+      releaseWrite.resolve();
+      store.syncHosts([]);
+    }
+  });
+
   it("serializes overlapping host appearance writes", async () => {
     const host = makeHost({ serverId: "srv_appearance" });
     const storage = createMemoryHostRuntimeStorage();

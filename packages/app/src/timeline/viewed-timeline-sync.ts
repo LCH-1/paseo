@@ -467,7 +467,8 @@ export type ViewedTimelineOwnerPorts = Omit<
   | "onCatchUpSettled"
   | "applyCurrentTimeline"
   | "schedule"
-> & Partial<Pick<ViewedTimelineSyncPorts, "schedule">>;
+> &
+  Partial<Pick<ViewedTimelineSyncPorts, "schedule">>;
 
 export interface ViewedTimelineOwner extends ViewedTimelineSync {
   applyTimelineResponse(payload: TimelineResponsePayload): void;
@@ -509,10 +510,12 @@ export function createViewedTimelineOwner(input: {
   const runningReleases = new Map<string, Promise<boolean>>();
   const sync = createViewedTimelineSync({
     ...input.ports,
-    schedule: input.ports.schedule ?? ((task, delayMs) => {
-      const timer = setTimeout(task, delayMs);
-      return () => clearTimeout(timer);
-    }),
+    schedule:
+      input.ports.schedule ??
+      ((task, delayMs) => {
+        const timer = setTimeout(task, delayMs);
+        return () => clearTimeout(timer);
+      }),
     onAgentDeleted: (agentId) => {
       deletedAgentIds.add(agentId);
       input.ports.onAgentDeleted?.(agentId);
@@ -754,6 +757,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   let observation: {
     handle: ReturnType<ViewedTimelineSyncPorts["observe"]>;
     agentIds: string[];
+    generation: number;
   } | null = null;
   let disposed = false;
   let desired: string[] = [];
@@ -955,6 +959,10 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     return hidden >= MAX_HIDDEN_CATCH_UPS;
   };
 
+  const parkRequestedCatchUp = (agentId: string, request: CatchUpRequest | undefined) => {
+    if (request) pendingCatchUps.set(agentId, request);
+  };
+
   const startCatchUp = (
     agentId: string,
     options: {
@@ -968,11 +976,11 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       !canCatchUp(agentId) ||
       shouldWaitForVisibleCatchUp(agentId)
     ) {
-      if (request) pendingCatchUps.set(agentId, request);
+      parkRequestedCatchUp(agentId, request);
       return;
     }
     if (!loadedCache.has(agentId)) {
-      if (request) pendingCatchUps.set(agentId, request);
+      parkRequestedCatchUp(agentId, request);
       ensureCacheLoaded(agentId);
       return;
     }
@@ -988,7 +996,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       return;
     }
     if (hiddenCatchUpSlotsAreFull(agentId)) {
-      if (request) pendingCatchUps.set(agentId, request);
+      parkRequestedCatchUp(agentId, request);
       return;
     }
     const generation = (catchUpGenerations.get(agentId) ?? 0) + 1;
@@ -1051,6 +1059,9 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   const membershipIsSettled = (requested: string[]) =>
     !membershipNeedsRetry &&
     !freshnessCheckOwed &&
+    // The same tabs can return while another tab's cache is loading. A superseded
+    // observation cannot acknowledge the new generation, even if its IDs match.
+    (!observation || observation.generation === membershipGeneration) &&
     sameAgentIds(requested, observation?.agentIds ?? acknowledged);
 
   // A chat with no fetch running and a cursor to compare; the daemon can answer without a fetch.
@@ -1121,7 +1132,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     try {
       const previous = observation;
       const handle = ports.observe(requested, cursors);
-      observation = { handle, agentIds: requested };
+      observation = { handle, agentIds: requested, generation };
       // A subscription routes events only once the daemon accepts it, so the old one delivers until then.
       const answer = await handle.ready.finally(() => {
         void previous?.handle.release().catch(ports.reportError);

@@ -1074,6 +1074,7 @@ function exitFixture(readReplay: () => Promise<ReplayFixture | null>, backedUp =
     frames,
     delivery,
     controller,
+    manager,
     outputs,
     exits,
     subscribe: async (source: object, modern: boolean, requestId: string) => {
@@ -1105,6 +1106,59 @@ function exitFixture(readReplay: () => Promise<ReplayFixture | null>, backedUp =
 }
 
 describe("terminal output before natural exit", () => {
+  test.each(["kill request", "bulk close", "workspace archive"])(
+    "keeps streaming after a %s until the terminal reports its exit",
+    async (operation) => {
+      vi.useFakeTimers();
+      const f = exitFixture(async () => terminalReplay("snapshot", 0));
+      try {
+        const source = {};
+        await f.subscribe(source, true, "watch");
+        await vi.advanceTimersByTimeAsync(0);
+        const kill = vi.spyOn(f.manager, "killTerminal");
+        const killAndWait = vi
+          .spyOn(f.manager, "killTerminalAndWait")
+          .mockRejectedValue(new Error("Worker request timed out"));
+        if (operation === "bulk close") {
+          f.controller.killTerminalForClose("exit-terminal");
+          expect(kill).toHaveBeenCalledWith("exit-terminal");
+        } else if (operation === "workspace archive") {
+          vi.spyOn(f.manager, "listDirectories").mockReturnValue(["/unused"]);
+          await f.controller.killTerminalsForWorkspace("workspace");
+          expect(killAndWait).toHaveBeenCalledOnce();
+        } else {
+          const request = {
+            type: "kill_terminal_request" as const,
+            terminalId: "exit-terminal",
+            requestId: "kill",
+          };
+          await f.delivery.request(source, request, async () => {
+            await f.controller.dispatch(request, f.delivery);
+          });
+          expect(f.frames.at(-1)?.message).toMatchObject({
+            type: "kill_terminal_response",
+            payload: { success: false },
+          });
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        expect(f.frames.some((frame) => frame.message?.type === "terminal_stream_exit")).toBe(
+          false,
+        );
+        f.output("FINAL-BYTES", 1);
+        f.exit();
+        await vi.advanceTimersByTimeAsync(0);
+        const [output, exit] = f.frames.slice(-2);
+        expect(output.binary?.opcode).toBe(TerminalStreamOpcode.Output);
+        expect(Buffer.from(output.binary!.payload).toString()).toBe("FINAL-BYTES");
+        expect(exit.message?.type).toBe("terminal_stream_exit");
+        expect(f.delivery.registrationCount).toBe(0);
+      } finally {
+        await f.delivery.close();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   test.each([true, false])(
     "flushes each observer's final bytes before exit (modern=%s)",
     async (modern) => {

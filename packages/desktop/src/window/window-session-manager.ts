@@ -124,6 +124,13 @@ export function createWindowSessionManager(input: {
     placementTimer.unref();
   }
 
+  function beginQuit() {
+    if (quitting) return;
+    persist();
+    quitting = true;
+    if (placementTimer) clearInterval(placementTimer);
+  }
+
   return {
     hasOpenWindows() {
       return [...active.values()].some((item) => !item.window.isDestroyed());
@@ -170,6 +177,12 @@ export function createWindowSessionManager(input: {
       for (const event of ["move", "resize", "maximize", "unmaximize", "restore"])
         window.on(event, onBoundsChanged);
       for (const event of ["did-navigate", "did-navigate-in-page"]) contents.on(event, onNavigated);
+      // Windows can cancel shutdown after asking every window. Flush pending
+      // changes once and keep observing until session-end confirms the exit.
+      window.on("query-session-end", () => {
+        if (timer !== null) persist();
+      });
+      window.on("session-end", beginQuit);
       window.on("close", persist);
       window.on("closed", () => {
         active.delete(entry.id);
@@ -183,11 +196,6 @@ export function createWindowSessionManager(input: {
       });
       schedule();
     },
-    beginQuit() {
-      if (quitting) return;
-      persist();
-      quitting = true;
-      if (placementTimer) clearInterval(placementTimer);
-    },
+    beginQuit,
   };
 }

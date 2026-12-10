@@ -383,7 +383,7 @@ test("publishes every page of the current thread's live background terminals", a
     "thread/backgroundTerminals/list": (params) => {
       const cursor = paramsOf(params).cursor;
       return cursor
-        ? { data: [{ itemId: "item-2", processId: "2", command: "sleep 2" }], nextCursor: null }
+        ? { data: [{ itemId: "item-2", processId: "2", command: "sleep 2" }] }
         : { data: [{ itemId: "item-1", processId: "1", command: "sleep 1" }], nextCursor: "next" };
     },
   });

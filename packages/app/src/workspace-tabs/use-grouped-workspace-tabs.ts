@@ -210,7 +210,8 @@ export function useGroupedWorkspaceTabs(
   useEffect(() => {
     if (!isWeb) return;
     const listener = (event: StorageEvent) => {
-      if (event.key === "workspace-tab-groups") void useTabGroups.persist.rehydrate();
+      if (event.key === useTabGroups.persist.getOptions().name)
+        void useTabGroups.persist.rehydrate();
     };
     window.addEventListener("storage", listener);
     return () => window.removeEventListener("storage", listener);
@@ -232,30 +233,30 @@ export function useGroupedWorkspaceTabs(
     if (movedWindow.current || !groupWindow.groupId) return;
     const group = state.groups.find((candidate) => candidate.id === groupWindow.groupId);
     const first = group?.tabs[0];
-    if (!first || !group) return;
+    if (!first || group?.windowKey !== groupWindow.key) return;
     for (const tab of group.tabs)
       if (tab.groupDraft) newWorkspaceTabsBridge.restore(tab.groupDraft);
     movedWindow.current = true;
+    if (groupWindow.restored) return;
     if (first.groupDraft) router.navigate(first.groupDraft.href as never);
     else if (first.groupSource)
       navigateToWorkspace({ ...first.groupSource, target: first.target, pin: true });
   }, [state, groupWindow]);
   const moveToWindow = async (id: string) => {
-    const api = getDesktopHost()?.window?.openNew;
-    if (!api) return;
+    const bridge = getDesktopHost()?.window;
+    if (!bridge?.openTabGroup && !bridge?.openNew) return;
     const group = state.groups.find((candidate) => candidate.id === id);
     if (!group) return;
-    const key = prepareTabGroupWindow(
-      id,
-      props.tabs
-        .filter((row) => !group.tabs.some((tab) => tab.key === row.tab.key))
-        .map((row) => row.tab.key),
-    );
-    patch(id, { windowKey: key });
+    const excludedKeys = props.tabs
+      .filter((row) => !group.tabs.some((tab) => tab.key === row.tab.key))
+      .map((row) => row.tab.key);
+    const key = bridge.openTabGroup ? crypto.randomUUID() : prepareTabGroupWindow(id, excludedKeys);
+    patch(id, { windowKey: key, windowExcludedKeys: excludedKeys });
     try {
-      await api();
+      if (bridge.openTabGroup) await bridge.openTabGroup({ key, groupId: id });
+      else await bridge.openNew!();
     } catch (cause) {
-      patch(id, { windowKey: group.windowKey });
+      patch(id, { windowKey: group.windowKey, windowExcludedKeys: group.windowExcludedKeys });
       setError(String(cause));
     }
   };
