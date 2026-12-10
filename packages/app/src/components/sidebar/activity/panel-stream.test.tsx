@@ -13,16 +13,27 @@ const state = vi.hoisted(() => ({
   rowRenders: 0,
   rowRendersByAgent: {} as Record<string, number>,
 }));
-vi.mock("@/desktop/host", () => ({ getDesktopHost: () => null }));
+vi.mock("@/desktop/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/desktop/host")>()),
+  getDesktopHost: () => null,
+}));
 vi.mock("@/contexts/toast-context", () => ({ useToast: () => ({ error: () => undefined }) }));
 vi.mock("@/hooks/use-projects", () => ({
   useProjects: () => ({ projects: [], hostErrors: [], isLoading: false, refetch: () => undefined }),
 }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("react-i18next", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react-i18next")>()),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 vi.mock("@/hooks/use-aggregated-agents", () => ({
   useAggregatedAgents: () => ({ agents: state.agents, isInitialLoad: false }),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
+  useHostRuntimeConnectionStatuses: () =>
+    new Map([
+      ["host", "online"],
+      ["gaming", "online"],
+    ]),
   useHosts: () => [
     { serverId: "host", label: "Company" },
     { serverId: "gaming", label: "Gaming" },

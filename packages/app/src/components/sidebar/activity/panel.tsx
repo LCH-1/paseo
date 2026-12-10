@@ -24,7 +24,11 @@ import type { ProjectHostEntry } from "@/utils/projects";
 import { SidebarProviderIcon } from "../sidebar-provider-icon";
 import { useAggregatedAgents, type AggregatedAgent } from "@/hooks/use-aggregated-agents";
 import { getProjectWindowScope, isProjectWindowWorkspace } from "@/project-window/state";
-import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
+import {
+  getHostRuntimeStore,
+  useHostRuntimeConnectionStatuses,
+  useHosts,
+} from "@/runtime/host-runtime";
 import { markActivitySessionsRead } from "./mark-all-read";
 import { useAgentTabTitle } from "@/plugins/agent-tab-titles/use-title";
 import { useSessionStore } from "@/stores/session-store";
@@ -78,6 +82,7 @@ export function SidebarActivityPanel({
   const hostFilters = useSidebarViewStore((state) => state.hostFilters);
   const hosts = useHosts();
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
+  const hostStatuses = useHostRuntimeConnectionStatuses(serverIds);
   const scope = getProjectWindowScope();
   const workspaces = useSessionStore((state) =>
     scope ? state.sessions[scope.serverId]?.workspaces : undefined,
@@ -99,14 +104,22 @@ export function SidebarActivityPanel({
     },
     [scope, workspaces],
   );
-  const groups = useMemo(
-    () =>
-      buildSidebarActivitySessions({
-        agents: scope ? agents.filter(isInProjectWindow) : agents,
-        serverIds: scope ? [scope.serverId] : serverIds,
-        hostFilters: scope ? [] : hostFilters,
-      }),
-    [agents, serverIds, hostFilters, scope, isInProjectWindow],
+  const isOnOnlineHost = useCallback(
+    (agent: AggregatedAgent) => hostStatuses.get(agent.serverId) === "online",
+    [hostStatuses],
+  );
+  const groups = useMemo(() => {
+    const { running, unreviewed } = buildSidebarActivitySessions({
+      agents: scope ? agents.filter(isInProjectWindow) : agents,
+      serverIds: scope ? [scope.serverId] : serverIds,
+      hostFilters: scope ? [] : hostFilters,
+    });
+    return { running: running.filter(isOnOnlineHost), unreviewed };
+  }, [agents, serverIds, hostFilters, scope, isInProjectWindow, isOnOnlineHost]);
+  const canRetainPressedRow = useCallback(
+    (agent: AggregatedAgent) =>
+      isInProjectWindow(agent) && (view !== "running" || isOnOnlineHost(agent)),
+    [isInProjectWindow, view, isOnOnlineHost],
   );
   const showingAll = view === "all";
   const showingSessions = view === "running" || view === "unreviewed";
@@ -151,7 +164,7 @@ export function SidebarActivityPanel({
             agents={sessions}
             emptyState={emptyState}
             onSessionPress={onSessionPress}
-            isInProjectWindow={isInProjectWindow}
+            canRetainPressedRow={canRetainPressedRow}
           />
         ) : null}
       </RetainedPanel>
@@ -350,13 +363,13 @@ function ActivitySessionList({
   agents,
   emptyState,
   onSessionPress,
-  isInProjectWindow,
+  canRetainPressedRow,
 }: {
   active: boolean;
   agents: AggregatedAgent[];
   emptyState: ReactElement;
   onSessionPress?: () => void;
-  isInProjectWindow: (agent: AggregatedAgent) => boolean;
+  canRetainPressedRow: (agent: AggregatedAgent) => boolean;
 }) {
   const { rows } = useHistoryConversations(active ? agents : EMPTY_AGENTS);
   const [pressed, setPressed] = useState<{ row: ActivityRow; index: number } | null>(null);
@@ -382,14 +395,14 @@ function ActivitySessionList({
   const displayedRows = useMemo(() => {
     if (
       !pressed ||
-      !isInProjectWindow(pressed.row.agent) ||
+      !canRetainPressedRow(pressed.row.agent) ||
       rows.some((row) => sessionKey(row) === sessionKey(pressed.row))
     )
       return rows;
     const next = [...rows];
     next.splice(Math.max(0, Math.min(pressed.index, next.length)), 0, pressed.row);
     return next;
-  }, [rows, pressed, isInProjectWindow]);
+  }, [rows, pressed, canRetainPressedRow]);
   const [width, setWidth] = useState(0);
   const onLayout = useCallback((event: LayoutChangeEvent) => {
     const nextWidth = event.nativeEvent.layout.width;
