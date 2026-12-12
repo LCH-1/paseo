@@ -620,6 +620,7 @@ function DesktopSidebar({
           <SidebarNavRows
             style={sidebarHeaderGroupStyle}
             firstRowTrailing={workspaceActionsElement}
+            reserveWindowDragSpace
           />
         </View>
 

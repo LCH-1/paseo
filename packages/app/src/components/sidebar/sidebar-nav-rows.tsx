@@ -4,7 +4,10 @@ import { useCallback, useMemo, useRef, type ComponentType, type ReactNode } from
 import { useTranslation } from "react-i18next";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { titlebarDragSurfaceStyle } from "@/components/desktop/titlebar-drag-region";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
+import { isNative } from "@/constants/platform";
+import { getIsElectronRuntime } from "@/constants/layout";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { builtinSidebarNavLabelKey, type BuiltinSidebarNavId } from "@/sidebar-nav/model";
 import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
@@ -19,6 +22,7 @@ interface SidebarNavRowsProps extends SidebarNavRowProps {
   style?: StyleProp<ViewStyle>;
   /** Sits to the right of the first row, which shrinks to make room. */
   firstRowTrailing?: ReactNode;
+  reserveWindowDragSpace?: boolean;
 }
 
 /**
@@ -26,10 +30,16 @@ interface SidebarNavRowsProps extends SidebarNavRowProps {
  * `sidebarNavItems` preference. Renders nothing — not even the bordered group
  * wrapper — when every item is hidden and there is no `firstRowTrailing`.
  */
-export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: SidebarNavRowsProps) {
+export function SidebarNavRows({
+  style,
+  onBeforeNavigate,
+  firstRowTrailing,
+  reserveWindowDragSpace = false,
+}: SidebarNavRowsProps) {
   const { items } = useSidebarNavItems("header");
   const visibleItems = useMemo(() => items.filter((item) => item.visible), [items]);
   const groupRef = useRef<View | null>(null);
+  const canDragWindow = reserveWindowDragSpace && !isNative && getIsElectronRuntime();
 
   if (visibleItems.length === 0 && !firstRowTrailing) return null;
 
@@ -46,14 +56,28 @@ export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: Si
       );
     }
     const Row = BUILTIN_ROWS[item.id];
-    return <Row key={item.key} onBeforeNavigate={onBeforeNavigate} />;
+    if (!canDragWindow) return <Row key={item.key} onBeforeNavigate={onBeforeNavigate} />;
+    return (
+      <View key={item.key} style={styles.row}>
+        <View style={styles.rowItem}>
+          <Row onBeforeNavigate={onBeforeNavigate} />
+        </View>
+        <View style={styles.dragSpace}>
+          <div
+            aria-hidden="true"
+            data-testid={`sidebar-${item.id}-window-drag`}
+            style={WINDOW_DRAG_STYLE}
+          />
+        </View>
+      </View>
+    );
   });
 
   return (
     <View ref={groupRef} collapsable={false} style={style}>
       {firstRowTrailing ? (
-        <View style={styles.firstRow}>
-          <View style={styles.firstRowItem}>{firstRow}</View>
+        <View style={styles.row}>
+          <View style={styles.rowItem}>{firstRow}</View>
           {firstRowTrailing}
         </View>
       ) : (
@@ -109,13 +133,21 @@ const BUILTIN_ROWS: Record<BuiltinSidebarNavId, ComponentType<SidebarNavRowProps
   "session-settings": SidebarSessionSettingsRow,
 };
 
+const WINDOW_DRAG_STYLE = { ...titlebarDragSurfaceStyle, flex: 1 };
+
 const styles = StyleSheet.create({
-  firstRow: {
+  row: {
     flexDirection: "row",
     alignItems: "center",
   },
-  firstRowItem: {
+  rowItem: {
     flex: 1,
     minWidth: 0,
+  },
+  dragSpace: {
+    width: "26%",
+    minWidth: 36,
+    maxWidth: 96,
+    alignSelf: "stretch",
   },
 });
