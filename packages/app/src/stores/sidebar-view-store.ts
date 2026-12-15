@@ -9,7 +9,11 @@ export type SidebarGroupMode = "project" | "host" | "status";
 
 const SIDEBAR_VIEW_STORAGE_KEY = "sidebar-view";
 const LEGACY_SIDEBAR_GROUP_MODE_STORAGE_KEY = "sidebar-group-mode";
-const SIDEBAR_VIEW_STORE_VERSION = 8;
+const SIDEBAR_VIEW_STORE_VERSION = 9;
+
+function defaultSidebarGroupMode(): SidebarGroupMode {
+  return process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY === "1" ? "host" : "project";
+}
 
 /**
  * The key standing for "this workspace carries no labels at all".
@@ -122,12 +126,16 @@ function readHostFilters(persistedState: SidebarViewStorageState): string[] {
   return legacyHostFilter ? [legacyHostFilter] : [];
 }
 
-export function migrateSidebarViewState(persistedState: unknown): SidebarViewPersistedState {
+export function migrateSidebarViewState(
+  persistedState: unknown,
+  version = SIDEBAR_VIEW_STORE_VERSION,
+): SidebarViewPersistedState {
+  const defaultGroupMode = defaultSidebarGroupMode();
   const result = SidebarViewPersistedStateSchema.safeParse(persistedState);
   if (!result.success) {
     return {
       showBackground: false,
-      groupMode: "project",
+      groupMode: defaultGroupMode,
       hostFilters: [],
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
@@ -139,15 +147,21 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
   if (legacyGroupMode) {
     return {
       showBackground: false,
-      groupMode: legacyGroupMode,
+      groupMode: legacyGroupMode === "status" ? "status" : defaultGroupMode,
       hostFilters: [],
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
     };
   }
 
+  // Earlier builds stored "project" even when the user had never picked a grouping.
+  // Adopt the PWA default once, then retain every explicit choice saved by this version.
   const groupMode =
-    state.groupMode === "host" || state.groupMode === "status" ? state.groupMode : "project";
+    state.groupMode === "host" ||
+    state.groupMode === "status" ||
+    (state.groupMode === "project" && version >= SIDEBAR_VIEW_STORE_VERSION)
+      ? state.groupMode
+      : defaultGroupMode;
   return {
     showBackground: state.showBackground ?? false,
     groupMode,
@@ -188,7 +202,7 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
   persist(
     (set) => ({
       showBackground: false,
-      groupMode: "project",
+      groupMode: defaultSidebarGroupMode(),
       hostFilters: [],
       projectFilters: [],
       labelFilter: emptyLabelFilter(),

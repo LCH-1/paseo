@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { StateStorage } from "zustand/middleware";
 import {
@@ -39,6 +39,22 @@ describe("sidebar view store", () => {
       projectFilters: [],
       labelFilter: { labels: [] },
     });
+  });
+
+  it("uses host grouping for the old PWA default and retains a newer project choice", () => {
+    vi.stubEnv("EXPO_PUBLIC_SAME_ORIGIN_RELAY", "1");
+    try {
+      const previous = { groupMode: "project", hostFilters: ["host-a"], projectFilters: ["repo"] };
+      expect(migrateSidebarViewState(previous, 8)).toMatchObject({
+        groupMode: "host",
+        hostFilters: ["host-a"],
+        projectFilters: ["repo"],
+      });
+      expect(migrateSidebarViewState(previous, 9).groupMode).toBe("project");
+      expect(migrateSidebarViewState({ groupMode: "status" }, 8).groupMode).toBe("status");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("toggles multiple hosts into and out of the filter", () => {

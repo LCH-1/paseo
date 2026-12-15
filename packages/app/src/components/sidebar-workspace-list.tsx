@@ -2008,6 +2008,7 @@ function SidebarHostProjectSection({
   isDragging: boolean;
   dragHandleProps?: DraggableListDragHandleProps;
 }>) {
+  const compact = useIsCompactFormFactor();
   const groupKey = sidebarHostGroupKey(group.serverId);
   const hosts = useHosts();
   const host = hosts.find((entry) => entry.serverId === group.serverId);
@@ -2037,6 +2038,9 @@ function SidebarHostProjectSection({
             <View pointerEvents="auto">
               <SidebarCollapseHostProjectsButton group={group} />
             </View>
+            {compact || platformIsNative ? (
+              <SidebarHostTouchMenu serverId={group.serverId} directory={directory} label={label} />
+            ) : null}
             <View pointerEvents="none">
               <HostStatusDot serverId={group.serverId} />
             </View>
@@ -2047,19 +2051,64 @@ function SidebarHostProjectSection({
           width={220}
           testID={`sidebar-host-context-menu-${group.serverId}`}
         >
-          <SidebarTerminalMenuItem
-            serverId={group.serverId}
-            directory={directory}
-            testID={`sidebar-host-menu-terminal-${group.serverId}`}
-          />
-          <HostTerminalDirectoryMenuItem
-            serverId={group.serverId}
-            testID={`sidebar-host-menu-terminal-directory-${group.serverId}`}
-          />
+          <SidebarHostMenuItems serverId={group.serverId} directory={directory} surface="context" />
         </ContextMenuContent>
       </ContextMenu>
       {collapsed ? null : <View style={styles.hostProjects}>{children}</View>}
     </View>
+  );
+}
+
+function SidebarHostTouchMenu({
+  serverId,
+  directory,
+  label,
+}: {
+  serverId: string;
+  directory: string;
+  label: string;
+}) {
+  return (
+    <View pointerEvents="auto">
+      <DropdownMenu compactMode="sheet">
+        <DropdownMenuTrigger
+          style={projectKebabStyle}
+          accessibilityLabel={label}
+          testID={`sidebar-host-kebab-${serverId}`}
+        >
+          {renderKebabTriggerIcon}
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" width={220} sheetTitle={label}>
+          <SidebarHostMenuItems serverId={serverId} directory={directory} surface="dropdown" />
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </View>
+  );
+}
+
+function SidebarHostMenuItems({
+  serverId,
+  directory,
+  surface,
+}: {
+  serverId: string;
+  directory: string;
+  surface: "context" | "dropdown";
+}) {
+  return (
+    <>
+      <SidebarTerminalMenuItem
+        serverId={serverId}
+        directory={directory}
+        surface={surface}
+        testID={`sidebar-host-menu-terminal-${serverId}`}
+      />
+      <HostTerminalDirectoryMenuItem
+        serverId={serverId}
+        surface={surface}
+        testID={`sidebar-host-menu-terminal-directory-${serverId}`}
+      />
+    </>
   );
 }
 
