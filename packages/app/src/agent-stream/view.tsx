@@ -102,7 +102,7 @@ import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store"
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useForkAgent } from "@/hooks/use-fork-agent";
 import { isWeb } from "@/constants/platform";
-import { SPACING, type Theme } from "@/styles/theme";
+import { SPACING, WIDE_CONVERSATION_MAX_WIDTH, type Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
@@ -117,8 +117,8 @@ function useConversationWidth(viewportRef: React.RefObject<StreamViewportHandle 
   const standardContentWidth = useSettings(resolveContentMaxWidth);
   const { onLayout, width } = useContainerWidth();
   const [wantsWideView, setWantsWideView] = useState(false);
-  const availableContentWidth = width - 2 * SPACING[4];
-  const canWiden = availableContentWidth > standardContentWidth;
+  const wideContentWidth = Math.min(width - 2 * SPACING[4], WIDE_CONVERSATION_MAX_WIDTH);
+  const canWiden = wideContentWidth > standardContentWidth;
   const wide = wantsWideView && canWiden;
   const toggle = useCallback(() => {
     viewportRef.current?.prepareForViewportChange();
@@ -130,7 +130,7 @@ function useConversationWidth(viewportRef: React.RefObject<StreamViewportHandle 
     canWiden,
     wide,
     toggle,
-    contentMaxWidth: wide ? availableContentWidth : standardContentWidth,
+    contentMaxWidth: wide ? wideContentWidth : standardContentWidth,
   };
 }
 
@@ -1786,7 +1786,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[2],
   },
   wideContent: {
-    maxWidth: "100%",
+    maxWidth: WIDE_CONVERSATION_MAX_WIDTH,
   },
   emptyState: {
     flex: 1,

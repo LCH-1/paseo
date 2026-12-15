@@ -1,7 +1,7 @@
 import React, { memo, useCallback, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { SPACING, type Theme } from "@/styles/theme";
+import { SPACING, WIDE_CONVERSATION_MAX_WIDTH, type Theme } from "@/styles/theme";
 import type { TurnTiming } from "@/timeline/turn-time";
 import type { StreamItem } from "@/types/stream";
 import {
@@ -230,7 +230,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     marginTop: theme.spacing[2] + 5,
   },
   wide: {
-    maxWidth: "100%",
+    maxWidth: WIDE_CONVERSATION_MAX_WIDTH,
   },
   turnFooterSlot: {
     flexDirection: "row",

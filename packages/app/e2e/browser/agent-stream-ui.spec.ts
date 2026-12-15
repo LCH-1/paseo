@@ -35,7 +35,7 @@ test.describe("Agent stream UI", () => {
       initialPrompt: "Show a response for the width check.",
     });
     try {
-      await page.setViewportSize({ width: 1680, height: 900 });
+      await page.setViewportSize({ width: 1920, height: 900 });
       await openAgentRoute(page, agent);
       const message = page.getByTestId("assistant-message").last();
       await expect(message).toBeVisible();
@@ -45,6 +45,7 @@ test.describe("Agent stream UI", () => {
 
       await toggle.click();
       await expect.poll(measure).toBeGreaterThan(standardWidth + 100);
+      await expect.poll(measure).toBeLessThanOrEqual(1360);
       await toggle.click();
       await expect.poll(measure).toBeCloseTo(standardWidth, 0);
 
