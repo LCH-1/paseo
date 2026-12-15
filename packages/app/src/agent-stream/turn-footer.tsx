@@ -47,6 +47,7 @@ export const TurnFooter = memo(function TurnFooter({
   host,
   strategy,
   supportsTimelineCursor,
+  wide,
   onForkAssistantTurn,
   onForkInFlightTurn,
 }: {
@@ -55,12 +56,13 @@ export const TurnFooter = memo(function TurnFooter({
   host: TurnFooterHost | null;
   strategy: TurnContentStrategy;
   supportsTimelineCursor: boolean;
+  wide: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
   onForkInFlightTurn?: InFlightTurnForkHandler;
 }) {
   if (isRunning) {
     return (
-      <TurnFooterRow>
+      <TurnFooterRow wide={wide}>
         <RunningTurnFooter
           inFlightTurnStartedAt={inFlightTurnStartedAt}
           onForkInFlightTurn={onForkInFlightTurn}
@@ -78,6 +80,7 @@ export const TurnFooter = memo(function TurnFooter({
       timing={host.timing}
       startIndex={host.startIndex}
       supportsTimelineCursor={supportsTimelineCursor}
+      wide={wide}
       onForkAssistantTurn={onForkAssistantTurn}
     />
   );
@@ -89,6 +92,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   timing,
   startIndex,
   supportsTimelineCursor,
+  wide,
   onForkAssistantTurn,
 }: {
   strategy: TurnContentStrategy;
@@ -96,10 +100,11 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   timing?: TurnTiming;
   startIndex: number;
   supportsTimelineCursor: boolean;
+  wide: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
 }) {
   return (
-    <TurnFooterRow>
+    <TurnFooterRow wide={wide}>
       <CompletedTurnFooter
         strategy={strategy}
         items={items}
@@ -206,8 +211,11 @@ function CompletedTurnFooter({
   );
 }
 
-function TurnFooterRow({ children }: { children: ReactNode }) {
-  const rowStyle = useMemo(() => [stylesheet.streamItemWrapper, stylesheet.turnFooterRow], []);
+function TurnFooterRow({ children, wide }: { children: ReactNode; wide: boolean }) {
+  const rowStyle = useMemo(
+    () => [stylesheet.streamItemWrapper, stylesheet.turnFooterRow, wide && stylesheet.wide],
+    [wide],
+  );
   return <View style={rowStyle}>{children}</View>;
 }
 
@@ -220,6 +228,9 @@ const stylesheet = StyleSheet.create((theme) => ({
   },
   turnFooterRow: {
     marginTop: theme.spacing[2] + 5,
+  },
+  wide: {
+    maxWidth: "100%",
   },
   turnFooterSlot: {
     flexDirection: "row",

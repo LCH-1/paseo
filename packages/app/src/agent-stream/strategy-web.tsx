@@ -447,7 +447,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       if (rect.width > 0 && rect.height > 0) onRect(rect);
     });
   }, []);
-  const contentWidth = contentRef.current?.getBoundingClientRect().width;
+  const contentWidth = Math.min(
+    contentRef.current?.getBoundingClientRect().width ?? contentMaxWidth,
+    contentMaxWidth,
+  );
   const rowVirtualizer = useVirtualizer({
     count: segments.historyVirtualized.length,
     enabled: shouldUseVirtualizer,
@@ -469,6 +472,12 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     scrollMargin: VIRTUALIZER_SCROLL_MARGIN_PX,
     overscan: 8,
   });
+  const lastContentMaxWidth = useRef(contentMaxWidth);
+  useLayoutEffect(() => {
+    if (lastContentMaxWidth.current === contentMaxWidth) return;
+    lastContentMaxWidth.current = contentMaxWidth;
+    rowVirtualizer.measure();
+  }, [contentMaxWidth, rowVirtualizer]);
   rowVirtualizerRef.current = rowVirtualizer;
   // Scroll correction belongs to the viewport's committed layout. The virtualizer
   // otherwise writes scrollTop before React applies its new row positions.
@@ -739,7 +748,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     if (!isActiveRef.current || !container || !content) return;
     const viewportTop = container.getBoundingClientRect().top;
     const scrollTop = container.scrollTop;
-    const width = content.getBoundingClientRect().width;
+    const width = Math.min(content.getBoundingClientRect().width, contentMaxWidth);
     const rows = Array.from(
       content.querySelectorAll<HTMLElement>("[data-history-row-id]"),
       (element) => {
