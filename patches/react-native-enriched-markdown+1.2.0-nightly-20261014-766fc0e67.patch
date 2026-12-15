@@ -3138,3 +3138,66 @@ new file mode 100644
 +    }
 +  }
 +}
+diff --git a/node_modules/react-native-enriched-markdown/src/web/styles.ts b/node_modules/react-native-enriched-markdown/src/web/styles.ts
+--- a/node_modules/react-native-enriched-markdown/src/web/styles.ts
++++ b/node_modules/react-native-enriched-markdown/src/web/styles.ts
+@@ -530,7 +530,9 @@ function tableHeaderCellStyle(
+       normalizeFontFamily(table.fontFamily),
+     fontWeight: 'bold',
+     padding: `${table.cellPaddingVertical}px ${table.cellPaddingHorizontal}px`,
+-    border: `${table.borderWidth}px solid ${table.borderColor}`,
++    borderBottom: `${table.borderWidth}px solid ${table.borderColor}`,
++    wordBreak: 'keep-all',
++    overflowWrap: 'break-word',
+     textAlign: resolveColumnAlign(align),
+   };
+ }
+@@ -542,7 +544,12 @@ function tableCellStyle(
+   const table = style.table;
+   return {
+     padding: `${table.cellPaddingVertical}px ${table.cellPaddingHorizontal}px`,
+-    border: `${table.borderWidth}px solid ${table.borderColor}`,
++    borderBottom: `${table.borderWidth}px solid ${table.borderColor}`,
++    minWidth: '4ch',
++    wordBreak: 'keep-all',
++    overflowWrap: 'anywhere',
++    verticalAlign: 'top',
++    fontVariantNumeric: 'tabular-nums',
+     textAlign: resolveColumnAlign(align),
+   };
+ }
+diff --git a/node_modules/react-native-enriched-markdown/lib/module/web/styles.js b/node_modules/react-native-enriched-markdown/lib/module/web/styles.js
+--- a/node_modules/react-native-enriched-markdown/lib/module/web/styles.js
++++ b/node_modules/react-native-enriched-markdown/lib/module/web/styles.js
+@@ -471,7 +471,9 @@ function tableHeaderCellStyle(style, align) {
+     fontFamily: normalizeFontFamily(table.headerFontFamily) ?? normalizeFontFamily(table.fontFamily),
+     fontWeight: 'bold',
+     padding: `${table.cellPaddingVertical}px ${table.cellPaddingHorizontal}px`,
+-    border: `${table.borderWidth}px solid ${table.borderColor}`,
++    borderBottom: `${table.borderWidth}px solid ${table.borderColor}`,
++    wordBreak: 'keep-all',
++    overflowWrap: 'break-word',
+     textAlign: resolveColumnAlign(align)
+   };
+ }
+@@ -479,7 +481,12 @@ function tableCellStyle(style, align) {
+   const table = style.table;
+   return {
+     padding: `${table.cellPaddingVertical}px ${table.cellPaddingHorizontal}px`,
+-    border: `${table.borderWidth}px solid ${table.borderColor}`,
++    borderBottom: `${table.borderWidth}px solid ${table.borderColor}`,
++    minWidth: '4ch',
++    wordBreak: 'keep-all',
++    overflowWrap: 'anywhere',
++    verticalAlign: 'top',
++    fontVariantNumeric: 'tabular-nums',
+     textAlign: resolveColumnAlign(align)
+   };
+ }
+@@ -550,4 +557,4 @@ export function buildStyles(style) {
+   stylesStore.set(style, result);
+   return result;
+ }
+-//# sourceMappingURL=styles.js.map
+\ No newline at end of file
++//# sourceMappingURL=styles.js.map

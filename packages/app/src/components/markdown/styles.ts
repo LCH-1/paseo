@@ -90,6 +90,12 @@ export function createMarkdownStyles(
         headerTextColor: theme.colors.foreground,
         rowEvenBackgroundColor: theme.colors.surface0,
         rowOddBackgroundColor: theme.colors.surface1,
+        ...(isWeb && {
+          lineHeight: Math.round(fontSize * 1.55),
+          borderRadius: theme.borderRadius.lg,
+          cellPaddingHorizontal: theme.spacing[compact ? 2 : 3],
+          cellPaddingVertical: theme.spacing[compact ? 1.5 : 2],
+        }),
       },
       taskList: {
         checkedTextColor: theme.colors.foregroundMuted,
