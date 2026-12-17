@@ -103,7 +103,16 @@ export interface CommandCenterContributionResult {
   run(): void | Promise<void>;
 }
 
+export interface CommandCenterProjectResult {
+  kind: "project";
+  id: string;
+  title: string;
+  subtitle: string;
+  project: CommandCenterWorkspaceProject;
+}
+
 export type CommandCenterResult =
+  | CommandCenterProjectResult
   | CommandCenterWorkspaceResult
   | CommandCenterFileResult
   | CommandCenterContributionResult;
@@ -203,6 +212,7 @@ function contributionSearchFields(
 function resultLineCount(result: CommandCenterResult): 1 | 2 | 3 {
   if (result.kind === "workspace") return result.matchedAgent ? 3 : 2;
   if (result.kind === "file") return 1;
+  if (result.kind === "project") return 2;
   const presentation = result.contribution.presentation;
   return presentation.kind === "action" && presentation.subtitle ? 2 : 1;
 }

@@ -1,5 +1,6 @@
 import { ChatFind, ChatFindExpansion } from "@/agent-stream/chat-find";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { Button } from "@/components/ui/button";
 import React, {
   forwardRef,
   memo,
@@ -19,6 +20,7 @@ import {
   Pressable,
   Platform,
   type PressableStateCallbackType,
+  type LayoutChangeEvent,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
@@ -26,7 +28,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useMutation } from "@tanstack/react-query";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
-import { Check, ChevronDown, X } from "lucide-react-native";
+import { Check, ChevronDown, Maximize2, Minimize2, X } from "lucide-react-native";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
 import {
@@ -56,6 +58,7 @@ import { useRevealedText } from "@/hooks/use-revealed-text";
 import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
 import { useFileDownload } from "@/hooks/use-file-download";
 import { useLoadOlderAgentHistory } from "@/hooks/use-load-older-agent-history";
+import { useContainerWidth } from "@/hooks/use-container-width";
 import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
 import type { ToastApi } from "@/components/toast-host";
 import { returnToTimelineTail } from "./timeline-tail-navigation";
@@ -113,7 +116,7 @@ import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store"
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useForkAgent } from "@/hooks/use-fork-agent";
 import { isWeb } from "@/constants/platform";
-import type { Theme } from "@/styles/theme";
+import { SPACING, WIDE_CONVERSATION_MAX_WIDTH, type Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
@@ -124,10 +127,68 @@ import {
 } from "./presentation-liveness";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
 
+function useConversationWidth(viewportRef: React.RefObject<StreamViewportHandle | null>) {
+  const standardContentWidth = useSettings(resolveContentMaxWidth);
+  const { onLayout, width } = useContainerWidth();
+  const [wantsWideView, setWantsWideView] = useState(false);
+  const wideContentWidth = Math.min(width - 2 * SPACING[4], WIDE_CONVERSATION_MAX_WIDTH);
+  const canWiden = standardContentWidth !== undefined && wideContentWidth > standardContentWidth;
+  const wide = wantsWideView && canWiden;
+  const toggle = useCallback(() => {
+    viewportRef.current?.prepareForViewportChange();
+    setWantsWideView((value) => !value);
+  }, [viewportRef]);
+
+  return {
+    onLayout,
+    canWiden,
+    wide,
+    toggle,
+    contentMaxWidth: wide ? wideContentWidth : standardContentWidth,
+  };
+}
+
+function ConversationWidthFrame({
+  children,
+  canWiden,
+  wide,
+  onLayout,
+  onToggle,
+}: {
+  children: ReactNode;
+  canWiden: boolean;
+  wide: boolean;
+  onLayout: (event: LayoutChangeEvent) => void;
+  onToggle: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <View style={stylesheet.conversation} onLayout={onLayout}>
+      {canWiden ? (
+        <View style={stylesheet.widthControls}>
+          <Button
+            size="sm"
+            variant="ghost"
+            leftIcon={wide ? Minimize2 : Maximize2}
+            onPress={onToggle}
+            testID="agent-stream-width-toggle"
+          >
+            {t(wide ? "agentStream.standardView" : "agentStream.wideView")}
+          </Button>
+        </View>
+      ) : null}
+      <AssistantSelectionCopySurface style={stylesheet.container}>
+        {children}
+      </AssistantSelectionCopySurface>
+    </View>
+  );
+}
+
 function renderLiveAuxiliaryNode(input: {
   pendingPermissions: ReactNode;
   turnFooter: ReactNode;
   bottomOverlayInset: number;
+  wide: boolean;
 }): ReactNode {
   if (!input.pendingPermissions && !input.turnFooter && input.bottomOverlayInset === 0) {
     return null;
@@ -136,7 +197,7 @@ function renderLiveAuxiliaryNode(input: {
     <>
       {input.turnFooter}
       {input.pendingPermissions ? (
-        <View style={stylesheet.contentWrapper}>
+        <View style={[stylesheet.contentWrapper, input.wide && stylesheet.wideContent]}>
           <View style={stylesheet.listHeaderContent}>{input.pendingPermissions}</View>
         </View>
       ) : null}
@@ -180,6 +241,7 @@ function renderStreamItemWithTurnFooter(input: {
   turnIndent: TurnIndent;
   strategy: TurnContentStrategy;
   supportsTimelineCursor: boolean;
+  wide: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
 }): ReactNode {
   if (!input.content) {
@@ -195,11 +257,16 @@ function renderStreamItemWithTurnFooter(input: {
       startIndex={footerHost.startIndex}
       turnMetrics={footerHost.turnMetrics}
       supportsTimelineCursor={input.supportsTimelineCursor}
+      wide={input.wide}
       onForkAssistantTurn={input.onForkAssistantTurn}
     />
   ) : null;
   const content = (
-    <StreamItemWrapper gapBelow={input.layoutItem.gapBelow} turnIndent={input.turnIndent}>
+    <StreamItemWrapper
+      gapBelow={input.layoutItem.gapBelow}
+      turnIndent={input.turnIndent}
+      wide={input.wide}
+    >
       {input.content}
     </StreamItemWrapper>
   );
@@ -378,8 +445,8 @@ const AgentStreamBody = forwardRef<AgentStreamViewHandle, AgentStreamBodyProps>(
     const { t } = useTranslation();
     const autoExpandReasoning = useSettings((settings) => settings.autoExpandReasoning);
     const chatDisplay = useSettings((settings) => settings.chatDisplay);
-    const contentMaxWidth = useSettings(resolveContentMaxWidth);
     const viewportRef = useRef<StreamViewportHandle | null>(null);
+    const { onLayout, canWiden, wide, toggle, contentMaxWidth } = useConversationWidth(viewportRef);
     const pendingClientMessageIds = useMemo(
       () => new Set(pendingMessageSubmissions.map((submission) => submission.clientMessageId)),
       [pendingMessageSubmissions],
@@ -1006,6 +1073,7 @@ const AgentStreamBody = forwardRef<AgentStreamViewHandle, AgentStreamBodyProps>(
           turnIndent: getTurnIndent(layoutItem),
           strategy: streamRenderStrategy,
           supportsTimelineCursor: supportsAgentForkContextCursor,
+          wide,
           onForkAssistantTurn: readOnly ? undefined : handleForkAssistantTurn,
         });
       },
@@ -1016,6 +1084,7 @@ const AgentStreamBody = forwardRef<AgentStreamViewHandle, AgentStreamBodyProps>(
         renderStreamItemContent,
         streamRenderStrategy,
         supportsAgentForkContextCursor,
+        wide,
       ],
     );
 
@@ -1041,6 +1110,7 @@ const AgentStreamBody = forwardRef<AgentStreamViewHandle, AgentStreamBodyProps>(
             host={bottomTurnFooterHost}
             strategy={streamRenderStrategy}
             supportsTimelineCursor={supportsAgentForkContextCursor}
+            wide={wide}
             onForkAssistantTurn={readOnly ? undefined : handleForkAssistantTurn}
             onForkInFlightTurn={readOnly ? undefined : handleForkInFlightTurn}
           />
@@ -1054,6 +1124,7 @@ const AgentStreamBody = forwardRef<AgentStreamViewHandle, AgentStreamBodyProps>(
         bottomTurnFooterHost,
         streamRenderStrategy,
         supportsAgentForkContextCursor,
+        wide,
       ],
     );
     const renderModel = useMemo<AgentStreamRenderModel>(() => {
@@ -1147,8 +1218,9 @@ const AgentStreamBody = forwardRef<AgentStreamViewHandle, AgentStreamBodyProps>(
         pendingPermissions: auxiliary.pendingPermissions,
         turnFooter: auxiliary.turnFooter,
         bottomOverlayInset,
+        wide,
       });
-    }, [auxiliary.pendingPermissions, auxiliary.turnFooter, bottomOverlayTailClearance]);
+    }, [auxiliary.pendingPermissions, auxiliary.turnFooter, bottomOverlayTailClearance, wide]);
 
     const renderers = useMemo<StreamSegmentRenderers>(
       () => ({
@@ -1207,7 +1279,12 @@ const AgentStreamBody = forwardRef<AgentStreamViewHandle, AgentStreamBodyProps>(
         visibleMessageIds={mountedMessageIds}
       >
         <ToolCallSheetProvider>
-          <AssistantSelectionCopySurface style={stylesheet.container}>
+          <ConversationWidthFrame
+            canWiden={canWiden}
+            wide={wide}
+            onLayout={onLayout}
+            onToggle={toggle}
+          >
             <MessageOuterSpacingProvider disableOuterSpacing>
               <ToolCallExpansionContext.Provider value={toolCallExpansion}>
                 <UserMessageExpansionContext.Provider value={userMessageExpansion}>
@@ -1262,7 +1339,7 @@ const AgentStreamBody = forwardRef<AgentStreamViewHandle, AgentStreamBodyProps>(
                 </Animated.View>
               </View>
             ) : null}
-          </AssistantSelectionCopySurface>
+          </ConversationWidthFrame>
         </ToolCallSheetProvider>
       </ChatFind>
     );
@@ -1754,6 +1831,13 @@ function PermissionRequestCard({
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
+  conversation: {
+    flex: 1,
+  },
+  widthControls: {
+    alignItems: "flex-end",
+    paddingHorizontal: theme.spacing[4],
+  },
   container: {
     flex: 1,
     backgroundColor: theme.colors.surface0,
@@ -1784,6 +1868,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     maxWidth: theme.contentMaxWidth,
     alignSelf: "center",
     paddingHorizontal: theme.spacing[2],
+  },
+  wideContent: {
+    maxWidth: WIDE_CONVERSATION_MAX_WIDTH,
   },
   emptyState: {
     flex: 1,
@@ -1908,16 +1995,18 @@ const permissionStyles = StyleSheet.create((theme) => ({
 interface StreamItemWrapperProps {
   gapBelow: number;
   turnIndent: TurnIndent;
+  wide: boolean;
   children: ReactNode;
 }
 
-function StreamItemWrapper({ gapBelow, turnIndent, children }: StreamItemWrapperProps) {
+function StreamItemWrapper({ gapBelow, turnIndent, wide, children }: StreamItemWrapperProps) {
   const wrapperStyle = useMemo(
     () => [
       stylesheet.streamItemWrapper,
+      wide && stylesheet.wideContent,
       { marginBottom: turnIndent === "nested" || turnIndent === "openedHost" ? 0 : gapBelow },
     ],
-    [gapBelow, turnIndent],
+    [gapBelow, turnIndent, wide],
   );
   const gapStyle = useMemo(() => ({ paddingBottom: gapBelow }), [gapBelow]);
   switch (turnIndent) {

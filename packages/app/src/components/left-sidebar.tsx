@@ -1,39 +1,21 @@
 import type { SidebarHostProjectGroup } from "@/components/sidebar/host-project-groups";
 import { SidebarCollapseAllHostsButton } from "@/components/sidebar/sidebar-collapse-actions";
-import { FolderPlus, GitBranch, X, type LucideIcon } from "lucide-react-native";
+import { FolderPlus, GitBranch, type LucideIcon } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   Pressable,
-  ScrollView,
   StyleSheet as RNStyleSheet,
   Text,
   useWindowDimensions,
   View,
-  type LayoutChangeEvent,
 } from "react-native";
-import {
-  Gesture,
-  type GestureType,
-  ScrollView as GHScrollView,
-} from "react-native-gesture-handler";
+import { Gesture } from "react-native-gesture-handler";
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import {
-  TitlebarDragRegion,
-  WINDOW_CONTENT_DATASET,
-} from "@/components/desktop/titlebar-drag-region";
+import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 import { SidebarCloseButton } from "@/components/headers/sidebar-close-button";
 import {
   resolveDesktopSidebarInsetLeft,
@@ -46,7 +28,6 @@ import {
 } from "@/components/sidebar-resize-handle-layout";
 import { SidebarDisplayPreferencesMenu } from "@/components/sidebar/display-preferences/menu";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
-import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { getProjectWindowScope } from "@/project-window/state";
 import { SidebarNavRows } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarActivityPanel } from "@/components/sidebar/activity/panel";
@@ -57,7 +38,6 @@ import { mapLayout } from "@/components/ui/control-geometry";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
-import { isNative as platformIsNative } from "@/constants/platform";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { useImportSession } from "@/hooks/use-import-session";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
@@ -80,7 +60,6 @@ import { useOwnsWindowChromeCorner, WindowChromeSafeArea } from "@/utils/desktop
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { useLeftPanelWidth } from "@/mobile-panels/provider";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
-import type { ShortcutKey } from "@/utils/format-shortcut";
 import { UsageSidebarItem, UsageSidebarRoot } from "@/usage";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
@@ -495,47 +474,6 @@ function MobileSidebar({
   );
 }
 
-interface SidebarNavScrollProps {
-  closeGestureRef: RefObject<GestureType | undefined>;
-  /** Web only: the viewport emits no window regions (see WINDOW_CONTENT_DATASET). */
-  windowContent?: boolean;
-  children: ReactNode;
-}
-
-// The capped, scrolling nav block shared by the mobile and desktop sidebars, with the
-// divider below it. The divider is a sibling because Unistyles does not patch the
-// gesture-handler ScrollView.
-function SidebarNavScroll({ closeGestureRef, windowContent, children }: SidebarNavScrollProps) {
-  return (
-    <>
-      {platformIsNative ? (
-        <GHScrollView
-          // Same contract as the workspace list: vertical drags scroll the nav
-          // block, a clear horizontal intent still activates the close pan.
-          simultaneousHandlers={closeGestureRef}
-          style={styles.navScroll}
-          showsVerticalScrollIndicator={false}
-          alwaysBounceVertical={false}
-          testID="sidebar-nav-scroll"
-        >
-          {children}
-        </GHScrollView>
-      ) : (
-        <ScrollView
-          dataSet={windowContent ? WINDOW_CONTENT_DATASET : undefined}
-          style={styles.navScroll}
-          showsVerticalScrollIndicator={false}
-          alwaysBounceVertical={false}
-          testID="sidebar-nav-scroll"
-        >
-          {children}
-        </ScrollView>
-      )}
-      <SidebarSeparator testID="sidebar-nav-separator" />
-    </>
-  );
-}
-
 function DesktopSidebar({
   theme,
   workspaceGroups,
@@ -577,8 +515,7 @@ function DesktopSidebar({
   });
   const visibleSidebarWidth = useLeftPanelWidth();
 
-  const closeSidebar = usePanelStore((state) => state.showMobileAgent);
-  const { gesture: closeGesture, gestureRef: closeGestureRef } = useCloseAgentListGesture(overlay);
+  const { gesture: closeGesture } = useCloseAgentListGesture(overlay);
 
   const startWidth = useSharedValue(visibleSidebarWidth);
   const resizeWidth = useSharedValue(visibleSidebarWidth);
@@ -690,6 +627,7 @@ function DesktopSidebar({
             <SidebarNavRows
               style={styles.sidebarHeaderGroup}
               firstRowTrailing={workspaceActionsElement}
+              reserveWindowDragSpace
             />
           </View>
 

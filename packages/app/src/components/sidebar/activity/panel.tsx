@@ -104,22 +104,19 @@ export function SidebarActivityPanel({
     },
     [scope, workspaces],
   );
-  const isOnOnlineHost = useCallback(
-    (agent: AggregatedAgent) => hostStatuses.get(agent.serverId) === "online",
-    [hostStatuses],
-  );
-  const groups = useMemo(() => {
-    const { running, unreviewed } = buildSidebarActivitySessions({
-      agents: scope ? agents.filter(isInProjectWindow) : agents,
-      serverIds: scope ? [scope.serverId] : serverIds,
-      hostFilters: scope ? [] : hostFilters,
-    });
-    return { running: running.filter(isOnOnlineHost), unreviewed };
-  }, [agents, serverIds, hostFilters, scope, isInProjectWindow, isOnOnlineHost]);
-  const canRetainPressedRow = useCallback(
+  const isVisibleSession = useCallback(
     (agent: AggregatedAgent) =>
-      isInProjectWindow(agent) && (view !== "running" || isOnOnlineHost(agent)),
-    [isInProjectWindow, view, isOnOnlineHost],
+      hostStatuses.get(agent.serverId) === "online" && isInProjectWindow(agent),
+    [hostStatuses, isInProjectWindow],
+  );
+  const groups = useMemo(
+    () =>
+      buildSidebarActivitySessions({
+        agents: agents.filter(isVisibleSession),
+        serverIds: scope ? [scope.serverId] : serverIds,
+        hostFilters: scope ? [] : hostFilters,
+      }),
+    [agents, hostFilters, isVisibleSession, scope, serverIds],
   );
   const showingAll = view === "all";
   const showingSessions = view === "running" || view === "unreviewed";
@@ -164,7 +161,7 @@ export function SidebarActivityPanel({
             agents={sessions}
             emptyState={emptyState}
             onSessionPress={onSessionPress}
-            canRetainPressedRow={canRetainPressedRow}
+            canRetainPressedRow={isVisibleSession}
           />
         ) : null}
       </RetainedPanel>

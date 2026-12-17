@@ -28,6 +28,33 @@ import {
 const SCROLL_AWAY_MIN_SCROLLABLE_DISTANCE = 360;
 
 test.describe("Agent stream UI", () => {
+  test("widens replies in a roomy pane and restores the configured width", async ({ page }) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "stream-wide-view-",
+      title: "Wide view",
+      initialPrompt: "Show a response for the width check.",
+    });
+    try {
+      await page.setViewportSize({ width: 1680, height: 900 });
+      await openAgentRoute(page, agent);
+      const message = page.getByTestId("assistant-message").last();
+      await expect(message).toBeVisible();
+      const measure = () => message.evaluate((node) => node.getBoundingClientRect().width);
+      const standardWidth = await measure();
+      const toggle = page.getByTestId("agent-stream-width-toggle");
+
+      await toggle.click();
+      await expect.poll(measure).toBeGreaterThan(standardWidth + 100);
+      await toggle.click();
+      await expect.poll(measure).toBeCloseTo(standardWidth, 0);
+
+      await page.setViewportSize({ width: 430, height: 850 });
+      await expect(toggle).toBeHidden();
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("keeps running agent chrome after page refresh", async ({ page }) => {
     const title = "Running agent refresh";
     const agent = await seedRunningMockAgentWorkspace({

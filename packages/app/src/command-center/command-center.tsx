@@ -85,6 +85,9 @@ import { useCommandCenterContributions } from "./provider";
 import { createWorkspaceRanker } from "./workspace-search";
 import {
   joinSubtitleParts,
+  PINNED_SECTION_BAND,
+  scoreSearchFields,
+  type CommandCenterProjectResult,
   projectCommandCenterRows,
   type CommandCenterFileResult,
   type CommandCenterListRow,
@@ -171,6 +174,7 @@ function titledAgents(
 }
 
 interface WorkspaceRows {
+  projects: CommandCenterProjectResult[];
   active: CommandCenterWorkspaceResult[];
   archived: CommandCenterWorkspaceResult[];
   /** The workspace list has not loaded yet, so rows are still arriving. */
@@ -312,7 +316,29 @@ function useWorkspaceRows(
     });
   }, [active, archivedWorkspaces, hosts, iconDataByProjectViewKey, projects, showHost]);
 
+  const projectRows = useMemo(
+    () =>
+      open
+        ? projects.map(
+            (project): CommandCenterProjectResult => ({
+              kind: "project",
+              id: "project:" + project.viewKey,
+              title: project.projectName,
+              subtitle: joinSubtitleParts([
+                ...new Set(project.hosts.map((host) => host.serverName)),
+              ]),
+              project: {
+                viewKey: project.viewKey,
+                name: project.projectName,
+                iconDataUri: iconDataByProjectViewKey.get(project.viewKey) ?? null,
+              },
+            }),
+          )
+        : [],
+    [iconDataByProjectViewKey, open, projects],
+  );
   return {
+    projects: projectRows,
     active,
     archived,
     // Opening a workspace route loads that workspace before the rest of the directory, so rows
@@ -341,6 +367,8 @@ interface CommandCenterState {
   tabs: readonly CommandCenterTab[];
   tab: CommandCenterTab;
   selectTab(tab: CommandCenterTab): void;
+  selectedProject: CommandCenterProjectResult | null;
+  clearProject(): void;
   query: string;
   setQuery(query: string): void;
   activeId: string | null;
@@ -367,6 +395,7 @@ function useCommandCenterState(
   const snapshot = useCommandCenterContributions();
   const inputRef = useRef<EditingTextInputHandle>(null);
   const previousOpenRef = useRef(open);
+  const [selectedProject, setSelectedProject] = useState<CommandCenterProjectResult | null>(null);
   const { query, activeId } = useSyncExternalStore(interaction.subscribe, interaction.getSnapshot);
   const activeWorkspace = useActiveWorkspaceSelection();
   const hasWorkspace = activeWorkspace !== null;
@@ -390,6 +419,7 @@ function useCommandCenterState(
   } = useWorkspaceFileSearch({
     enabled:
       open &&
+      !selectedProject &&
       tabs.includes("files") &&
       (tab === "files" || (tab === "all" && Boolean(query.trim()))),
     query,
@@ -406,41 +436,63 @@ function useCommandCenterState(
       })),
     [fileSearchEntries, openFile],
   );
-  const sections = useMemo(
-    () =>
-      open
-        ? buildCommandCenterSections({
-            tab,
-            query,
-            rankWorkspaces,
-            workspaces: workspaceRows.active,
-            archivedWorkspaces: workspaceRows.archived,
-            archivedMatchedByHost: archivedSearch.matchedByHost,
-            showBackground,
-            currentWorkspaceId,
-            contributions: snapshot.contributions,
-            files,
-            titles: {
-              recentWorkspaces: t("shell.commandCenter.recentWorkspaces"),
-              workspaces: t("shell.commandCenter.workspaces"),
-              files: t("shell.commandCenter.files"),
-            },
-          })
-        : [],
-    [
-      archivedSearch.matchedByHost,
-      currentWorkspaceId,
-      files,
-      open,
+  const sections = useMemo(() => {
+    if (!open) return [];
+    const matchesProject = (row: CommandCenterWorkspaceResult) =>
+      !selectedProject || row.project.viewKey === selectedProject.project.viewKey;
+    const ordinary = buildCommandCenterSections({
+      tab: selectedProject ? "workspaces" : tab,
       query,
       rankWorkspaces,
+      workspaces: selectedProject
+        ? workspaceRows.active.filter(matchesProject)
+        : workspaceRows.active,
+      archivedWorkspaces: selectedProject
+        ? workspaceRows.archived.filter(matchesProject)
+        : workspaceRows.archived,
+      archivedMatchedByHost: archivedSearch.matchedByHost,
       showBackground,
-      snapshot.contributions,
-      t,
-      tab,
-      workspaceRows,
-    ],
-  );
+      currentWorkspaceId,
+      contributions: snapshot.contributions,
+      files,
+      titles: {
+        recentWorkspaces: t("shell.commandCenter.recentWorkspaces"),
+        workspaces: t("shell.commandCenter.workspaces"),
+        files: t("shell.commandCenter.files"),
+      },
+    });
+    if (selectedProject || !listsWorkspaces || !query.trim()) return ordinary;
+    const results = workspaceRows.projects.filter((row) =>
+      scoreSearchFields(query, {
+        visible: [row.title],
+        hidden: [],
+      }),
+    );
+    return [
+      {
+        id: "projects",
+        band: PINNED_SECTION_BAND,
+        rank: 1,
+        title: t("settings.projects"),
+        results,
+      },
+      ...ordinary,
+    ];
+  }, [
+    selectedProject,
+    listsWorkspaces,
+    archivedSearch.matchedByHost,
+    currentWorkspaceId,
+    files,
+    open,
+    query,
+    rankWorkspaces,
+    showBackground,
+    snapshot.contributions,
+    t,
+    tab,
+    workspaceRows,
+  ]);
   const projection = useMemo(
     () => projectCommandCenterRows(sections, listMetrics),
     [listMetrics, sections],
@@ -451,16 +503,32 @@ function useCommandCenterState(
     interaction.update({ open, tab, query, projection, loading });
   }, [interaction, open, tab, query, projection, loading]);
 
-  const close = useCallback(() => setOpen(false), [setOpen]);
+  const clearProject = useCallback(() => {
+    setSelectedProject(null);
+    inputRef.current?.focus();
+  }, []);
+  const close = useCallback(() => {
+    setSelectedProject(null);
+    setOpen(false);
+  }, [setOpen]);
   const select = useCallback(
     (result: CommandCenterResult) => {
-      setOpen(false);
+      if (result.kind === "project") {
+        setSelectedProject(result);
+        setTab("workspaces");
+        interaction.setQuery("");
+        inputRef.current?.replaceText("");
+        inputRef.current?.focus();
+        return;
+      }
+      close();
       void result.run();
     },
-    [setOpen],
+    [close, interaction, setTab],
   );
   const selectTab = useCallback(
     (next: CommandCenterTab) => {
+      if (next !== "workspaces") setSelectedProject(null);
       setTab(next);
       // A tab click must not take typing away from the search field.
       inputRef.current?.focus();
@@ -473,15 +541,17 @@ function useCommandCenterState(
       const pressed = event.key;
       const results = projection.selectableResults;
       if (pressed === "Escape") {
-        close();
+        if (selectedProject) clearProject();
+        else close();
         return true;
       }
       if (pressed === "Tab") {
-        setTab(rotateCommandCenterTab(tab, event.shiftKey ? "previous" : "next", tabs));
+        selectTab(rotateCommandCenterTab(tab, event.shiftKey ? "previous" : "next", tabs));
         return true;
       }
       if (pressed === "Backspace" && !query.trim() && tab !== "all") {
-        setTab("all");
+        if (selectedProject) clearProject();
+        else setTab("all");
         return true;
       }
       if (pressed === "Enter") {
@@ -495,6 +565,9 @@ function useCommandCenterState(
     },
     [
       close,
+      clearProject,
+      selectedProject,
+      selectTab,
       open,
       projection.selectableResults,
       query,
@@ -515,6 +588,7 @@ function useCommandCenterState(
       return () => clearTimeout(timer);
     }
     if (!wasOpen) return;
+    setSelectedProject(null);
     const element = takeCommandCenterFocusRestoreElement();
     if (!element) return;
     const cancel = focusWithRetries({
@@ -531,6 +605,8 @@ function useCommandCenterState(
     tabs,
     tab,
     selectTab,
+    selectedProject,
+    clearProject,
     query,
     setQuery: interaction.setQuery,
     activeId,
@@ -735,6 +811,29 @@ function ResultContent({
   query: string;
   backdrop: SurfaceBackdrop;
 }) {
+  if (result.kind === "project") {
+    return (
+      <View style={styles.rowContent} testID="command-center-project-result">
+        <View style={styles.rowMain}>
+          <View style={styles.iconSlot}>
+            <DecorativeProjectIcon project={result.project} />
+          </View>
+          <View style={styles.textContent}>
+            <QueryHighlightedText
+              query={query}
+              text={result.title}
+              style={styles.title}
+              numberOfLines={1}
+            />
+            <Text style={styles.subtitle} numberOfLines={1}>
+              {result.subtitle}
+            </Text>
+          </View>
+        </View>
+        <ThemedChevronRight size={16} />
+      </View>
+    );
+  }
   if (result.kind === "file") {
     return (
       <View style={styles.rowContent}>
@@ -903,7 +1002,6 @@ export function CommandCenter() {
   const isCompact = useIsCompactFormFactor();
   const listRef = useRef<FlatList<CommandCenterListRow>>(null);
   const bottomSheetListRef = useRef<BottomSheetFlatListMethods>(null);
-  const bottomSheetInputRef = useRef<EditingTextInputHandle>(null);
   const [interaction] = useState(() =>
     createCommandCenterInteraction((offset) => {
       const list = listRef.current ?? bottomSheetListRef.current;
@@ -936,9 +1034,9 @@ export function CommandCenter() {
   );
   useEffect(() => {
     if (!showBottomSheet || !state.open) return;
-    const timer = setTimeout(() => bottomSheetInputRef.current?.focus(), 300);
+    const timer = setTimeout(() => state.inputRef.current?.focus(), 300);
     return () => clearTimeout(timer);
-  }, [showBottomSheet, state.open]);
+  }, [showBottomSheet, state.inputRef, state.open]);
 
   const renderItem = useCallback(
     ({ item }: ListRenderItemInfo<CommandCenterListRow>) =>
@@ -1010,6 +1108,7 @@ export function CommandCenter() {
     scrollEventThrottle: 16,
   };
   const submit = useCallback(() => state.key({ key: "Enter" }), [state]);
+  const requestClose = useCallback(() => state.key({ key: "Escape" }), [state]);
   const handleOverlayKeyDown = useCallback(
     (event: KeyboardInputEvent) => {
       if (!state.key(event)) return false;
@@ -1034,7 +1133,17 @@ export function CommandCenter() {
       })),
     [state.tabs, t],
   );
-  const tabs = (
+  const tabs = state.selectedProject ? (
+    <Pressable
+      accessibilityRole="button"
+      testID="command-center-project-scope"
+      onPress={state.clearProject}
+    >
+      <Text style={styles.title} numberOfLines={1}>
+        {state.selectedProject.title} ×
+      </Text>
+    </Pressable>
+  ) : (
     <SegmentedControl
       options={tabOptions}
       value={state.tab}
@@ -1068,7 +1177,7 @@ export function CommandCenter() {
             <View style={styles.searchRow}>
               <ThemedBottomSheetTextInput
                 testID="command-center-input"
-                ref={bottomSheetInputRef}
+                ref={state.inputRef}
                 initialValue={state.query}
                 variant="bottom-sheet"
                 onChangeText={state.setQuery}
@@ -1095,7 +1204,12 @@ export function CommandCenter() {
   if (!state.open) return null;
   return (
     <OverlayLayerProvider layer={modalLayer}>
-      <Modal visible transparent animationType="fade" onRequestClose={state.close}>
+      <Modal
+        visible
+        transparent
+        animationType="fade"
+        onRequestClose={isWeb ? undefined : requestClose}
+      >
         <View style={styles.overlay}>
           <Pressable style={styles.backdrop} onPress={state.close} />
           <View ref={setOverlayScope} testID="command-center-panel" style={styles.panel}>

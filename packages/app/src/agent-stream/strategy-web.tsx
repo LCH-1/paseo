@@ -295,6 +295,10 @@ const StreamRowContent = React.memo(function StreamRowContent({
   return render(item, index, items);
 });
 
+function limitMeasuredWidth(measured: number | undefined, maximum = Number.POSITIVE_INFINITY) {
+  return Math.min(measured ?? Number.POSITIVE_INFINITY, maximum);
+}
+
 function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: boolean }) {
   const {
     segments: inputSegments,
@@ -461,7 +465,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       if (rect.width > 0 && rect.height > 0) onRect(rect);
     });
   }, []);
-  const contentWidth = contentRef.current?.getBoundingClientRect().width;
+  const contentWidth = limitMeasuredWidth(
+    contentRef.current?.getBoundingClientRect().width,
+    contentMaxWidth,
+  );
   const rowVirtualizer = useVirtualizer({
     count: segments.historyVirtualized.length,
     enabled: shouldUseVirtualizer,
@@ -487,6 +494,12 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     scrollMargin: VIRTUALIZER_SCROLL_MARGIN_PX,
     overscan: 8,
   });
+  const lastContentMaxWidth = useRef(contentMaxWidth);
+  useLayoutEffect(() => {
+    if (lastContentMaxWidth.current === contentMaxWidth) return;
+    lastContentMaxWidth.current = contentMaxWidth;
+    rowVirtualizer.measure();
+  }, [contentMaxWidth, rowVirtualizer]);
   rowVirtualizerRef.current = rowVirtualizer;
   useLayoutEffect(() => {
     // Discard offscreen sizes measured with the previous text wrapping.
@@ -737,7 +750,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     if (!container || !content) return null;
     const viewportTop = container.getBoundingClientRect().top;
     const scrollTop = container.scrollTop;
-    const width = content.getBoundingClientRect().width;
+    const width = limitMeasuredWidth(content.getBoundingClientRect().width, contentMaxWidth);
     return Array.from(content.querySelectorAll<HTMLElement>("[data-history-row-id]"), (element) => {
       const bounds = element.getBoundingClientRect();
       const id = element.dataset.historyRowId!;

@@ -2,7 +2,7 @@ import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import React, { memo, useCallback, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { SPACING, type Theme } from "@/styles/theme";
+import { SPACING, WIDE_CONVERSATION_MAX_WIDTH, type Theme } from "@/styles/theme";
 import type { TurnTiming } from "@/timeline/turn-time";
 import type { StreamItem } from "@/types/stream";
 import {
@@ -52,6 +52,7 @@ export const TurnFooter = memo(function TurnFooter({
   host,
   strategy,
   supportsTimelineCursor,
+  wide,
   onForkAssistantTurn,
   onForkInFlightTurn,
 }: {
@@ -60,12 +61,13 @@ export const TurnFooter = memo(function TurnFooter({
   host: TurnFooterHost | null;
   strategy: TurnContentStrategy;
   supportsTimelineCursor: boolean;
+  wide: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
   onForkInFlightTurn?: InFlightTurnForkHandler;
 }) {
   if (isRunning) {
     return (
-      <TurnFooterRow>
+      <TurnFooterRow wide={wide}>
         <RunningTurnFooter
           inFlightTurnStartedAt={inFlightTurnStartedAt}
           onForkInFlightTurn={onForkInFlightTurn}
@@ -84,6 +86,7 @@ export const TurnFooter = memo(function TurnFooter({
       startIndex={host.startIndex}
       turnMetrics={host.turnMetrics}
       supportsTimelineCursor={supportsTimelineCursor}
+      wide={wide}
       onForkAssistantTurn={onForkAssistantTurn}
     />
   );
@@ -96,6 +99,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   startIndex,
   turnMetrics,
   supportsTimelineCursor,
+  wide = false,
   onForkAssistantTurn,
 }: {
   strategy: TurnContentStrategy;
@@ -104,10 +108,11 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   startIndex: number;
   turnMetrics?: AgentMetric[];
   supportsTimelineCursor: boolean;
+  wide?: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
 }) {
   return (
-    <TurnFooterRow>
+    <TurnFooterRow wide={wide}>
       <CompletedTurnFooter
         strategy={strategy}
         items={items}
@@ -218,8 +223,11 @@ function CompletedTurnFooter({
   );
 }
 
-function TurnFooterRow({ children }: { children: ReactNode }) {
-  const rowStyle = useMemo(() => [stylesheet.streamItemWrapper, stylesheet.turnFooterRow], []);
+function TurnFooterRow({ children, wide }: { children: ReactNode; wide: boolean }) {
+  const rowStyle = useMemo(
+    () => [stylesheet.streamItemWrapper, stylesheet.turnFooterRow, wide && stylesheet.wide],
+    [wide],
+  );
   return (
     <View style={rowStyle} testID="turn-footer">
       {children}
@@ -240,6 +248,9 @@ const stylesheet = StyleSheet.create((theme) => ({
   // 1px taller row.
   turnFooterRow: {
     marginTop: theme.spacing[4] + theme.spacing[1],
+  },
+  wide: {
+    maxWidth: WIDE_CONVERSATION_MAX_WIDTH,
   },
   turnFooterSlot: {
     flexDirection: "row",

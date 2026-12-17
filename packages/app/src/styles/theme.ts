@@ -1,7 +1,6 @@
 import { Platform, type ViewStyle } from "react-native";
 import { isWeb } from "@/constants/platform";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
-import { deriveSurfaceStates } from "./derive-colors";
 
 export const baseColors = {
   // Base colors
@@ -264,7 +263,6 @@ const lightTerminalAnsi = {
 } as const;
 
 export function buildLightSemanticColors(tint: LightThemeConfig) {
-  const sidebarStates = deriveSurfaceStates(tint.surfaceSidebar, tint.foreground, "light");
   return {
     surface0: tint.surface0,
     surface1: tint.surface1,
@@ -395,7 +393,6 @@ const darkTerminalAnsi = {
 export function buildDarkSemanticColors(tint: DarkThemeConfig) {
   const foreground = tint.foreground ?? "#fafafa";
   const ring = tint.ring ?? tint.accent;
-  const sidebarStates = deriveSurfaceStates(tint.surfaceSidebar, foreground, "dark");
   return {
     surface0: tint.surface0,
     surface1: tint.surface1,
@@ -647,6 +644,7 @@ export const DEFAULT_MONO_FONT_STACK: string = Platform.select({
 
 // Chat and markdown content column; the appearance updater patches the user's width in.
 export const DEFAULT_CONTENT_MAX_WIDTH = 820;
+export const WIDE_CONVERSATION_MAX_WIDTH = 1360;
 
 // On web Unistyles puts string tokens in CSS variables, so mounted content
 // receives width changes without regenerating its classes. The px string is
