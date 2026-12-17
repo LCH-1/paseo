@@ -154,7 +154,7 @@ it.each([
   },
 );
 
-it("removes cached running sessions and a pressed row as their host disconnects", () => {
+it("hides disconnected hosts from running and unreviewed until they reconnect", async () => {
   vi.useFakeTimers();
   const open: AggregatedAgent = {
     id: "shared-id",
@@ -185,7 +185,13 @@ it("removes cached running sessions and a pressed row as their host disconnects"
     requiresAttention: true,
     attentionReason: "finished",
   };
-  state.agents = [open, gaming, family, unread];
+  const companyUnread = {
+    ...unread,
+    id: "company-finished",
+    serverId: "host",
+    serverLabel: "Company",
+  };
+  state.agents = [open, gaming, family, unread, companyUnread];
 
   const panel = () => (
     <SidebarActivityPanel active>
@@ -202,19 +208,35 @@ it("removes cached running sessions and a pressed row as their host disconnects"
   expect(screen.getByTestId("sidebar-activity-session-host-shared-id")).toBeTruthy();
   expect(screen.queryByTestId("sidebar-activity-session-gaming-shared-id")).toBeNull();
   expect(screen.queryByTestId("sidebar-activity-session-gaming-family")).toBeNull();
+
+  state.statuses = new Map(state.statuses).set("gaming", "online");
+  screen.rerender(panel());
+  fireEvent.click(screen.getByRole("tab", { name: "sidebar.activity.unreviewed 2" }));
+  fireEvent.click(screen.getByTestId("sidebar-activity-session-gaming-finished"));
+  state.statuses = new Map(state.statuses).set("gaming", "offline");
+  screen.rerender(panel());
+  expect(screen.getByRole("tab", { name: "sidebar.activity.unreviewed 1" })).toBeTruthy();
+  expect(screen.queryByTestId("sidebar-activity-session-gaming-finished")).toBeNull();
+  expect(screen.getByTestId("sidebar-activity-session-host-company-finished")).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByTestId("sidebar-activity-mark-all-read")));
+  expect(state.clearAgentAttention.mock.calls).toEqual([["company-finished"]]);
+
   act(() => {
     useSidebarViewStore.setState({ hostFilters: ["gaming"] });
   });
   expect(screen.getByRole("tab", { name: "sidebar.activity.running 0" })).toBeTruthy();
-  expect(screen.queryByTestId("sidebar-activity-session-host-shared-id")).toBeNull();
-  fireEvent.click(screen.getByRole("tab", { name: "sidebar.activity.unreviewed 1" }));
-  expect(screen.getByTestId("sidebar-activity-session-gaming-finished")).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "sidebar.activity.unreviewed 0" })).toBeTruthy();
+  expect(screen.queryByTestId("sidebar-activity-session-host-company-finished")).toBeNull();
+  expect(screen.getByTestId("sidebar-activity-mark-all-read").hasAttribute("disabled")).toBe(true);
 
   state.statuses = new Map(state.statuses).set("gaming", "connecting");
   screen.rerender(panel());
   expect(screen.getByRole("tab", { name: "sidebar.activity.running 0" })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "sidebar.activity.unreviewed 0" })).toBeTruthy();
   state.statuses = new Map(state.statuses).set("gaming", "online");
   screen.rerender(panel());
+  expect(screen.getByRole("tab", { name: "sidebar.activity.unreviewed 1" })).toBeTruthy();
+  expect(screen.getByTestId("sidebar-activity-session-gaming-finished")).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: "sidebar.activity.running 2" }));
   expect(screen.getByTestId("sidebar-activity-session-gaming-shared-id")).toBeTruthy();
   expect(screen.getByTestId("sidebar-activity-session-gaming-family")).toBeTruthy();
