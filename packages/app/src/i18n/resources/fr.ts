@@ -85,12 +85,16 @@ export const fr: TranslationResources = {
       close: "Fermer le menu",
     },
     commandCenter: {
-      placeholder: "Rechercher des commandes, fichiers, espaces de travail et agents…",
+      placeholder:
+        "Rechercher des commandes, des fichiers, des projets, des espaces de travail et des agents...",
       filePlaceholder: "Rechercher des fichiers…",
       searchingFiles: "Recherche de fichiers…",
       noMatches: "Aucun résultat",
       actions: "Actions",
       files: "Fichiers",
+      projectPlaceholder: "Rechercher dans ce projet...",
+      projects: "Projets",
+      clearProjectScope: "Retirer le filtre de projet : {{name}}",
       workspaces: "Espaces de travail",
       agents: "Agents",
       newAgent: "Nouvel agent",

@@ -1,8 +1,9 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-// Opens the command center / global search palette from the sidebar and returns its panel.
+// Opens the command center using its cross-platform shortcut and returns its panel.
 export async function openCommandCenter(page: Page): Promise<Locator> {
-  await page.getByTestId("sidebar-search").click();
+  await expect(page.getByTestId("sidebar-sessions").first()).toBeVisible({ timeout: 30_000 });
+  await page.keyboard.press("Control+Shift+F");
   const panel = page.getByTestId("command-center-panel");
   await expect(panel).toBeVisible({ timeout: 30_000 });
   return panel;

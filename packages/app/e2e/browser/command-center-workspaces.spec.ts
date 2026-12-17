@@ -155,4 +155,74 @@ test.describe("Command center workspaces", () => {
       await seeded.cleanup();
     }
   });
+
+  test("selecting a project narrows workspace and agent search until the scope is cleared", async ({
+    page,
+  }) => {
+    const primary = await seedWorkspace({ repoPrefix: "orchard-", title: WORKSPACE_TITLE });
+    const secondary = await seedWorkspace({ repoPrefix: "harbor-", title: WORKSPACE_TITLE });
+
+    try {
+      const matchingAgents = await Promise.all(
+        [primary, secondary].map((seeded) =>
+          createIdleAgent(seeded.client, {
+            cwd: seeded.repoPath,
+            workspaceId: seeded.workspaceId,
+            title: AGENT_TITLE,
+          }),
+        ),
+      );
+
+      await gotoAppShell(page);
+      const panel = await openCommandCenter(page);
+      const input = panel.getByTestId("command-center-input");
+      const scope = panel.getByTestId("command-center-project-scope");
+      const [primaryWorkspace, secondaryWorkspace] = [primary, secondary].map((seeded) =>
+        panel.getByTestId(`command-center-workspace-${getServerId()}:${seeded.workspaceId}`),
+      );
+      const [primaryAgent, secondaryAgent] = matchingAgents.map((agent) =>
+        panel.getByTestId(`command-center-agent-${getServerId()}:${agent.id}`),
+      );
+
+      await input.fill("orchard");
+      const projectRow = panel.getByTestId("command-center-project-result").filter({
+        hasText: primary.projectDisplayName,
+      });
+      await expect(projectRow).toBeVisible();
+      await expect(panel.getByText("Projects", { exact: true })).toBeVisible();
+      await input.press("Enter");
+      await expect(scope).toContainText(primary.projectDisplayName);
+      await expect(input).toHaveValue("");
+      await expect(input).toBeFocused();
+
+      await input.fill(WORKSPACE_TITLE);
+      await expect(primaryWorkspace).toBeVisible();
+      await expect(primaryAgent).toBeVisible();
+      await expect(secondaryWorkspace).toBeHidden();
+      await expect(secondaryAgent).toBeHidden();
+      await expect(panel.getByTestId("command-center-project-result")).toHaveCount(0);
+
+      await scope.click();
+      await expect(scope).toBeHidden();
+      await expect(input).toBeFocused();
+      await expect(secondaryWorkspace).toBeVisible();
+      await expect(secondaryAgent).toBeVisible();
+
+      await input.fill("orchard");
+      await projectRow.click();
+      await expect(scope).toContainText(primary.projectDisplayName);
+      await input.press("Escape");
+      await expect(scope).toBeHidden();
+      await expect(input).toBeVisible();
+
+      await input.fill("orchard");
+      await projectRow.click();
+      await input.fill(AGENT_TITLE);
+      await input.press("Enter");
+      await expectAgentTabActive(page, matchingAgents[0].id);
+    } finally {
+      await secondary.cleanup();
+      await primary.cleanup();
+    }
+  });
 });

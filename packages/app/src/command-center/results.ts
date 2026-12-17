@@ -50,6 +50,15 @@ export interface CommandCenterWorkspaceProject {
   iconDataUri: string | null;
 }
 
+export interface CommandCenterProjectResult {
+  kind: "project";
+  id: string;
+  title: string;
+  subtitle: string;
+  project: CommandCenterWorkspaceProject;
+  activityAt: Date | null;
+}
+
 export interface CommandCenterWorkspaceResult {
   kind: "workspace";
   id: string;
@@ -68,6 +77,7 @@ export interface CommandCenterAgentResult {
   agent: AggregatedAgent;
   title: string;
   subtitle: string;
+  projectViewKey: string | null;
   activityAt: Date | null;
   run(): void;
 }
@@ -91,6 +101,7 @@ export interface CommandCenterContributionResult {
 }
 
 export type CommandCenterResult =
+  | CommandCenterProjectResult
   | CommandCenterWorkspaceResult
   | CommandCenterAgentResult
   | CommandCenterFileResult
@@ -182,6 +193,7 @@ function contributionSearchFields(
 /** Whether the row draws a second, subtitle line under its title. */
 function hasSubtitleLine(result: CommandCenterResult): boolean {
   if (result.kind === "workspace" || result.kind === "agent") return true;
+  if (result.kind === "project") return Boolean(result.subtitle);
   if (result.kind === "file") return false;
   const presentation = result.contribution.presentation;
   return presentation.kind === "action" && Boolean(presentation.subtitle);

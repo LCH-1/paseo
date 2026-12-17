@@ -3,7 +3,7 @@ import type { SidebarShortcutWorkspaceTarget } from "@/utils/sidebar-shortcuts";
 
 const SHORTCUT_BADGE_DELAY_MS = 150;
 
-export type CommandCenterScope = "files" | null;
+export type CommandCenterScope = "files" | { projectViewKey: string; name: string } | null;
 
 interface KeyboardShortcutsState {
   commandCenterOpen: boolean;

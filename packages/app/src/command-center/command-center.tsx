@@ -76,6 +76,7 @@ import {
   type CommandCenterAgentResult,
   type CommandCenterFileResult,
   type CommandCenterListRow,
+  type CommandCenterProjectResult,
   type CommandCenterResult,
   type CommandCenterResultSection,
   type CommandCenterSearchFields,
@@ -111,6 +112,7 @@ function agentSearchFields(result: CommandCenterAgentResult): CommandCenterSearc
  * was typed. Ordering belongs to `filterAndRankBuiltInResults`, which ranks on every keystroke.
  */
 function useBuiltInRows(open: boolean): {
+  projects: CommandCenterProjectResult[];
   workspaces: CommandCenterWorkspaceResult[];
   agents: CommandCenterAgentResult[];
 } {
@@ -136,7 +138,8 @@ function useBuiltInRows(open: boolean): {
   const iconDataByProjectViewKey = useProjectIcons({ projects: iconTargets });
 
   return useMemo(() => {
-    if (!open) return { workspaces: [], agents: [] };
+    if (!open) return { projects: [], workspaces: [], agents: [] };
+    const projectRows: CommandCenterProjectResult[] = [];
     const allWorkspaces: CommandCenterWorkspaceResult[] = [];
     for (const project of projects) {
       const workspaceProject = {
@@ -144,9 +147,16 @@ function useBuiltInRows(open: boolean): {
         name: project.projectName,
         iconDataUri: iconDataByProjectViewKey.get(project.viewKey) ?? null,
       };
+      let activityAt: Date | null = null;
       for (const host of project.hosts) {
         for (const workspace of host.workspaces) {
           if (workspace.archivingAt) continue;
+          if (
+            workspace.statusEnteredAt &&
+            (!activityAt || workspace.statusEnteredAt > activityAt)
+          ) {
+            activityAt = workspace.statusEnteredAt;
+          }
           allWorkspaces.push({
             kind: "workspace",
             id: `workspace:${host.serverId}:${workspace.id}`,
@@ -166,13 +176,22 @@ function useBuiltInRows(open: boolean): {
           });
         }
       }
+      projectRows.push({
+        kind: "project",
+        id: `project:${project.viewKey}`,
+        title: project.projectName,
+        subtitle: joinSubtitleParts([
+          ...(showHost ? new Set(project.hosts.map((host) => host.serverName)) : []),
+          project.hosts.length === 1 ? shortenPath(project.hosts[0].repoRoot) : null,
+        ]),
+        project: workspaceProject,
+        activityAt,
+      });
     }
-    const workspaceTitleByKey = new Map(
-      allWorkspaces.map((workspace) => [workspace.id.slice("workspace:".length), workspace.title]),
-    );
+    const workspaceById = new Map(allWorkspaces.map((workspace) => [workspace.id, workspace]));
     const agentRows = agents.map<CommandCenterAgentResult>((agent) => {
-      const workspaceTitle = agent.workspaceId
-        ? workspaceTitleByKey.get(`${agent.serverId}:${agent.workspaceId}`)
+      const workspace = agent.workspaceId
+        ? workspaceById.get(`workspace:${agent.serverId}:${agent.workspaceId}`)
         : undefined;
       return {
         kind: "agent",
@@ -181,8 +200,9 @@ function useBuiltInRows(open: boolean): {
         title: agent.title || t("shell.commandCenter.newAgent"),
         subtitle: joinSubtitleParts([
           showHost ? agent.serverLabel : null,
-          workspaceTitle ?? shortenPath(agent.cwd),
+          workspace?.title ?? shortenPath(agent.cwd),
         ]),
+        projectViewKey: workspace?.project.viewKey ?? null,
         activityAt: agent.lastActivityAt,
         run: () => {
           clearCommandCenterFocusRestoreElement();
@@ -190,33 +210,57 @@ function useBuiltInRows(open: boolean): {
         },
       };
     });
-    return { workspaces: allWorkspaces, agents: agentRows };
+    return { projects: projectRows, workspaces: allWorkspaces, agents: agentRows };
   }, [agents, iconDataByProjectViewKey, open, projects, showHost, t]);
 }
 
-function useBuiltInSections(open: boolean, query: string): CommandCenterResultSection[] {
+function useBuiltInSections(
+  open: boolean,
+  query: string,
+  projectViewKey: string | null,
+): CommandCenterResultSection[] {
   const { t } = useTranslation();
   const rows = useBuiltInRows(open);
+  const scopedRows = useMemo(() => {
+    if (projectViewKey === null) return rows;
+    return {
+      projects: [],
+      workspaces: rows.workspaces.filter((row) => row.project.viewKey === projectViewKey),
+      agents: rows.agents.filter((row) => row.projectViewKey === projectViewKey),
+    };
+  }, [projectViewKey, rows]);
 
   return useMemo(() => {
     if (!open) return [];
     return [
       {
+        id: "projects",
+        band: PINNED_SECTION_BAND,
+        rank: 1,
+        title: t("shell.commandCenter.projects"),
+        results: query.trim()
+          ? filterAndRankBuiltInResults(scopedRows.projects, query, (row) => ({
+              visible: [row.title],
+              hidden: [],
+            }))
+          : [],
+      },
+      {
         id: "workspaces",
         band: PINNED_SECTION_BAND,
         rank: 2,
         title: t("shell.commandCenter.workspaces"),
-        results: filterAndRankWorkspaces(rows.workspaces, query),
+        results: filterAndRankWorkspaces(scopedRows.workspaces, query),
       },
       {
         id: "agents",
         band: PINNED_SECTION_BAND,
         rank: 3,
         title: t("shell.commandCenter.agents"),
-        results: filterAndRankBuiltInResults(rows.agents, query, agentSearchFields),
+        results: filterAndRankBuiltInResults(scopedRows.agents, query, agentSearchFields),
       },
     ];
-  }, [open, query, rows, t]);
+  }, [open, query, scopedRows, t]);
 }
 
 interface CommandCenterState {
@@ -250,14 +294,15 @@ function useCommandCenterState(listMetrics: CommandCenterListMetrics): CommandCe
   const previousOpenRef = useRef(open);
   const [query, setQueryState] = useState("");
   const [activeId, setActiveId] = useState<string | null>(null);
-  const builtInSections = useBuiltInSections(open, query);
+  const projectViewKey = scope && scope !== "files" ? scope.projectViewKey : null;
+  const builtInSections = useBuiltInSections(open, query, projectViewKey);
   const {
     entries: fileSearchEntries,
     loading: fileSearchLoading,
     error: fileSearchError,
     openFile,
   } = useWorkspaceFileSearch({
-    enabled: open && (scope === "files" || Boolean(query.trim())),
+    enabled: open && projectViewKey === null && (scope === "files" || Boolean(query.trim())),
     query,
   });
   const fileSections = useMemo<CommandCenterResultSection[]>(() => {
@@ -283,19 +328,17 @@ function useCommandCenterState(listMetrics: CommandCenterListMetrics): CommandCe
     ];
   }, [fileSearchEntries, openFile, t]);
   const contributionSections = useMemo(
-    () => buildContributionSections(snapshot.contributions, query),
-    [query, snapshot.contributions],
+    () => (projectViewKey === null ? buildContributionSections(snapshot.contributions, query) : []),
+    [projectViewKey, query, snapshot.contributions],
   );
-  const projection = useMemo(
-    () =>
-      projectCommandCenterRows(
-        scope === "files"
-          ? fileSections
-          : [...contributionSections, ...fileSections, ...builtInSections],
-        listMetrics,
-      ),
-    [builtInSections, contributionSections, fileSections, listMetrics, scope],
-  );
+  const projection = useMemo(() => {
+    if (scope === "files") return projectCommandCenterRows(fileSections, listMetrics);
+    const sections =
+      projectViewKey === null
+        ? [...contributionSections, ...fileSections, ...builtInSections]
+        : builtInSections;
+    return projectCommandCenterRows(sections, listMetrics);
+  }, [builtInSections, contributionSections, fileSections, listMetrics, projectViewKey, scope]);
   const resolvedActiveId = preserveActiveResultId(activeId, projection.selectableResults);
 
   // Editing the query re-ranks everything, so an arrow-key selection made under the previous
@@ -307,23 +350,36 @@ function useCommandCenterState(listMetrics: CommandCenterListMetrics): CommandCe
   }, []);
 
   const close = useCallback(() => setOpen(false), [setOpen]);
+  const clearScope = useCallback(() => {
+    setScope(null);
+    setActiveId(null);
+    inputRef.current?.focus();
+  }, [setScope]);
   const select = useCallback(
     (result: CommandCenterResult) => {
+      if (result.kind === "project") {
+        setScope({ projectViewKey: result.project.viewKey, name: result.title });
+        setQuery("");
+        inputRef.current?.replaceText("");
+        inputRef.current?.focus();
+        return;
+      }
       setOpen(false);
       void result.run();
     },
-    [setOpen],
+    [setOpen, setQuery, setScope],
   );
   const key = useCallback(
     (pressed: string): boolean => {
       if (!open) return false;
       const results = projection.selectableResults;
       if (pressed === "Escape") {
-        close();
+        if (projectViewKey === null) close();
+        else clearScope();
         return true;
       }
       if (pressed === "Backspace" && !query.trim() && scope) {
-        setScope(null);
+        clearScope();
         return true;
       }
       if (pressed === "Enter") {
@@ -338,7 +394,17 @@ function useCommandCenterState(listMetrics: CommandCenterListMetrics): CommandCe
       setActiveId(moveActiveResultId(resolvedActiveId, results, direction));
       return true;
     },
-    [close, open, projection.selectableResults, query, resolvedActiveId, scope, select, setScope],
+    [
+      clearScope,
+      close,
+      open,
+      projectViewKey,
+      projection.selectableResults,
+      query,
+      resolvedActiveId,
+      scope,
+      select,
+    ],
   );
 
   useEffect(() => {
@@ -365,7 +431,7 @@ function useCommandCenterState(listMetrics: CommandCenterListMetrics): CommandCe
   return {
     open,
     scope,
-    clearScope: () => setScope(null),
+    clearScope,
     query,
     setQuery,
     activeId: resolvedActiveId,
@@ -554,10 +620,13 @@ function ResultContent({ result, query }: { result: CommandCenterResult; query: 
       </View>
     );
   }
-  if (result.kind === "workspace") {
-    const key = result.id.slice("workspace:".length);
+  if (result.kind === "workspace" || result.kind === "project") {
+    const isProject = result.kind === "project";
+    const testID = isProject
+      ? "command-center-project-result"
+      : `command-center-workspace-${result.id.slice("workspace:".length)}`;
     return (
-      <View style={styles.rowContent} testID={`command-center-workspace-${key}`}>
+      <View style={styles.rowContent} testID={testID}>
         <View style={styles.rowMain}>
           {/* Decorative: the fallback icon's initial must not prefix the row's accessible name. */}
           <View
@@ -575,14 +644,23 @@ function ResultContent({ result, query }: { result: CommandCenterResult; query: 
               style={styles.title}
               numberOfLines={1}
             />
-            <SubtitleWithTimestamp
-              query={query}
-              subtitle={result.subtitle}
-              activityAt={result.activityAt}
-              testID="command-center-workspace-subtitle"
-            />
+            {isProject ? (
+              Boolean(result.subtitle) && (
+                <Text style={styles.subtitle} numberOfLines={1}>
+                  {result.subtitle}
+                </Text>
+              )
+            ) : (
+              <SubtitleWithTimestamp
+                query={query}
+                subtitle={result.subtitle}
+                activityAt={result.activityAt}
+                testID="command-center-workspace-subtitle"
+              />
+            )}
           </View>
         </View>
+        {isProject ? <ThemedChevronRight size={16} /> : null}
       </View>
     );
   }
@@ -676,7 +754,6 @@ export function CommandCenter() {
   const modalLayer = useGlobalWebOverlayLayer("modal", isWeb && state.open && !showBottomSheet);
   const listRef = useRef<FlatList<CommandCenterListRow>>(null);
   const bottomSheetListRef = useRef<BottomSheetFlatListMethods>(null);
-  const bottomSheetInputRef = useRef<EditingTextInputHandle>(null);
   const scrollMetricsRef = useRef({ offset: 0, visibleLength: 0 });
   const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
     visible: state.open,
@@ -727,9 +804,9 @@ export function CommandCenter() {
   }, []);
   useEffect(() => {
     if (!showBottomSheet || !state.open) return;
-    const timer = setTimeout(() => bottomSheetInputRef.current?.focus(), 300);
+    const timer = setTimeout(() => state.inputRef.current?.focus(), 300);
     return () => clearTimeout(timer);
-  }, [showBottomSheet, state.open]);
+  }, [showBottomSheet, state.inputRef, state.open]);
 
   const renderItem = useCallback(
     ({ item }: ListRenderItemInfo<CommandCenterListRow>) =>
@@ -797,9 +874,11 @@ export function CommandCenter() {
     [state],
   );
   const submit = useCallback(() => state.key("Enter"), [state]);
+  const requestClose = useCallback(() => state.key("Escape"), [state]);
   const handleWebOverlayKeyDown = useCallback(
     (event: KeyboardEvent) => {
-      if (!state.key(event.key)) return false;
+      // React Native Web's Modal handles Escape through onRequestClose on keyup.
+      if (event.key !== "Escape" && !state.key(event.key)) return false;
       event.preventDefault();
       return true;
     },
@@ -810,6 +889,29 @@ export function CommandCenter() {
     layer: modalLayer,
     onKeyDown: handleWebOverlayKeyDown,
   });
+  let placeholder = t("shell.commandCenter.placeholder");
+  let scopeChip = null;
+  if (state.scope === "files") {
+    placeholder = t("shell.commandCenter.filePlaceholder");
+    scopeChip = (
+      <ScopeChip
+        label={t("shell.commandCenter.files")}
+        testID="command-center-files-scope"
+        onRemove={state.clearScope}
+      />
+    );
+  } else if (state.scope) {
+    const { name } = state.scope;
+    placeholder = t("shell.commandCenter.projectPlaceholder");
+    scopeChip = (
+      <ScopeChip
+        label={name}
+        accessibilityLabel={t("shell.commandCenter.clearProjectScope", { name })}
+        testID="command-center-project-scope"
+        onRemove={state.clearScope}
+      />
+    );
+  }
 
   if (showBottomSheet) {
     return (
@@ -830,22 +932,16 @@ export function CommandCenter() {
         accessible={false}
       >
         <View style={[styles.bottomSheetHeader, styles.searchRow]} testID="command-center-header">
-          {state.scope === "files" ? (
-            <ScopeChip label={t("shell.commandCenter.files")} onRemove={state.clearScope} />
-          ) : null}
+          {scopeChip}
           <ThemedBottomSheetTextInput
             testID="command-center-input"
-            ref={bottomSheetInputRef}
+            ref={state.inputRef}
             initialValue={state.query}
             variant="bottom-sheet"
             onChangeText={state.setQuery}
             onKeyPress={keyPress}
             onSubmitEditing={submit}
-            placeholder={
-              state.scope === "files"
-                ? t("shell.commandCenter.filePlaceholder")
-                : t("shell.commandCenter.placeholder")
-            }
+            placeholder={placeholder}
             style={[styles.input, styles.growingInput]}
             autoCapitalize="none"
             autoCorrect={false}
@@ -864,24 +960,18 @@ export function CommandCenter() {
   if (!state.open) return null;
   return (
     <OverlayLayerProvider layer={isWeb ? modalLayer : 0}>
-      <Modal visible transparent animationType="fade" onRequestClose={state.close}>
+      <Modal visible transparent animationType="fade" onRequestClose={requestClose}>
         <View style={styles.overlay}>
           <Pressable style={styles.backdrop} onPress={state.close} />
           <View ref={setWebOverlayScope} testID="command-center-panel" style={styles.panel}>
             <View style={[styles.header, styles.searchRow]} testID="command-center-header">
-              {state.scope === "files" ? (
-                <ScopeChip label={t("shell.commandCenter.files")} onRemove={state.clearScope} />
-              ) : null}
+              {scopeChip}
               <ThemedTextInput
                 testID="command-center-input"
                 ref={state.inputRef}
                 initialValue={state.query}
                 onChangeText={state.setQuery}
-                placeholder={
-                  state.scope === "files"
-                    ? t("shell.commandCenter.filePlaceholder")
-                    : t("shell.commandCenter.placeholder")
-                }
+                placeholder={placeholder}
                 style={[styles.input, styles.growingInput]}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -920,17 +1010,29 @@ function FileSearchLoadingIndicator({ loading, label }: { loading: boolean; labe
 // The chip sits at the input's own height and type size so it reads as the scope of the field
 // rather than a badge dropped into the query. Its 28px matches the input's line box, so showing or
 // dropping the scope cannot resize the header.
-function ScopeChip({ label, onRemove }: { label: string; onRemove(): void }) {
+function ScopeChip({
+  label,
+  accessibilityLabel = label,
+  testID,
+  onRemove,
+}: {
+  label: string;
+  accessibilityLabel?: string;
+  testID: string;
+  onRemove(): void;
+}) {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={label}
+      accessibilityLabel={accessibilityLabel}
       onPress={onRemove}
       style={styles.scopeChip}
-      testID="command-center-files-scope"
+      testID={testID}
     >
       <ThemedFolder size={14} strokeWidth={2.2} />
-      <Text style={styles.scopeChipLabel}>{label}</Text>
+      <Text style={styles.scopeChipLabel} numberOfLines={1}>
+        {label}
+      </Text>
       <ThemedX size={12} strokeWidth={2.2} />
     </Pressable>
   );
@@ -981,6 +1083,7 @@ const styles = StyleSheet.create((theme) => ({
     // Stretching to the row rather than setting a height keeps the chip exactly as tall as the
     // input's line box, so showing or dropping the scope can never resize the header.
     alignSelf: "stretch",
+    maxWidth: "50%",
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1.5],
@@ -992,6 +1095,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
   },
   scopeChipLabel: {
+    flexShrink: 1,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: "500",
