@@ -34,6 +34,7 @@ import { isAbsolute } from "node:path";
 import { CreationService, type CreatedAgent } from "./creation/index.js";
 import type {
   AgentActiveTurnBehavior,
+  CreationFailure,
   CreationSnapshot,
   AgentCreateRequest,
 } from "@getpaseo/protocol/messages";
@@ -589,7 +590,7 @@ export interface SessionOptions {
   agentQueue?: AgentQueueBackend;
   /** The daemon's archive heads, shared by every session. A session without them builds its own. */
   archiveHeads?: ArchiveHeads;
-  creationService: Pick<CreationService, "create" | "subscribe">;
+  creationService: Pick<CreationService, "create" | "subscribe" | "findFailedForWorkspace">;
   projectRegistry: ProjectRegistry;
   workspaceRegistry: WorkspaceRegistry;
   workspaceBaseBranch?: WorkspaceBaseBranchService;
@@ -1028,7 +1029,10 @@ export class Session {
   private readonly archiveHeads: ArchiveHeads;
   private readonly ownsArchiveHeads: boolean;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
-  private readonly creationService: Pick<CreationService, "create" | "subscribe">;
+  private readonly creationService: Pick<
+    CreationService,
+    "create" | "subscribe" | "findFailedForWorkspace"
+  >;
 
   constructor(options: SessionOptions) {
     const {
@@ -3609,6 +3613,8 @@ export class Session {
     switch (msg.type) {
       case "agent.create.request":
         return this.handleAgentCreation(msg, source);
+      case "creation.find_failed.request":
+        return this.handleCreationFailureLookup(msg, source);
       case "creation.subscribe.request":
         return this.handleCreationSubscription(msg, source);
       case "workspace.create.request":
@@ -5081,6 +5087,73 @@ export class Session {
     }
   }
 
+  private async handleCreationFailureLookup(
+    request: Extract<SessionInboundMessage, { type: "creation.find_failed.request" }>,
+    source?: object,
+  ): Promise<void> {
+    const { requestId, workspaceId, provider, model } = request;
+    try {
+      // Any session in the workspace supersedes an earlier failed start.
+      const hasSession =
+        this.agentManager
+          .listAgents()
+          .some((agent) => agent.workspaceId === workspaceId && !agent.internal) ||
+        (await this.agentStorage.listByWorkspace(workspaceId)).some((record) => !record.internal);
+      const stored = hasSession
+        ? null
+        : await this.creationService.findFailedForWorkspace(workspaceId);
+      const recheck =
+        stored && provider
+          ? await this.recheckCreationFailure(stored.error, workspaceId, provider, model)
+          : undefined;
+      const failure = stored && (recheck ? { ...stored, recheck } : stored);
+      this.emitForSource(
+        { type: "creation.find_failed.response", payload: { requestId, failure, error: null } },
+        source,
+      );
+    } catch (error) {
+      this.emitForSource(
+        {
+          type: "creation.find_failed.response",
+          payload: {
+            requestId,
+            failure: null,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        },
+        source,
+      );
+    }
+  }
+
+  // Only a session-open hook can be asked again without starting anything. It gets the model the
+  // new session would use, as the opening itself does: a hook can refuse one model and not another.
+  private async recheckCreationFailure(
+    error: string,
+    workspaceId: string,
+    provider: string,
+    model: string | undefined,
+  ): Promise<NonNullable<CreationFailure["recheck"]> | undefined> {
+    if (!/^Plugin aster (?:before agent\.session_open|agent\.open\.before) failed/.test(error))
+      return undefined;
+    const workspace = await this.workspaceRegistry.get(workspaceId);
+    if (!workspace) return undefined;
+    try {
+      const checked = await this.agentManager.preflightSessionOpen({
+        provider,
+        cwd: workspace.cwd,
+        workspaceId,
+        model: model ?? null,
+      });
+      return checked ? { status: "ready" } : undefined;
+    } catch (blocked) {
+      return {
+        status: "blocked",
+        error: blocked instanceof Error ? blocked.message : String(blocked),
+      };
+    }
+  }
+
   private creationResourceExists = async (
     kind: "workspace" | "agent",
     id: string,
@@ -5103,6 +5176,7 @@ export class Session {
         agentId: request.agentId,
         hasAgent: true,
         hasPrompt: hasInitialCreationPrompt(request),
+        prompt: request.initialPrompt,
         exists: this.creationResourceExists,
         readAgent: async (id) => {
           const record = await this.agentStorage.get(id);
@@ -5192,6 +5266,7 @@ export class Session {
           agentId: agentInput?.agentId,
           hasAgent: Boolean(agentInput),
           hasPrompt: hasInitialCreationPrompt(agentInput),
+          prompt: agentInput?.initialPrompt,
           exists: this.creationResourceExists,
           provision: async (id) => {
             const descriptor = await this.createRequestedWorkspace(

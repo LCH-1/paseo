@@ -145,6 +145,8 @@ const beforeSchemas = {
       metadata: z.record(z.string(), z.custom<JsonValue>()).optional(),
       // Optional so a plugin that returns its own object keeps working; omitted means unchanged.
       capabilities: sessionOpenCapabilitiesSchema.optional(),
+      preflight: z.boolean().optional(),
+      model: z.string().nullable().optional(),
       appendSystemPrompt: z.array(z.string()).optional(),
       tools: z.array(agentToolMetadataSchema),
       env: z.record(z.string(), z.string()),
@@ -420,6 +422,8 @@ function changesSessionOpenTarget(previous: SessionOpenRequest, next: SessionOpe
     previous.reason !== next.reason ||
     previous.purpose !== next.purpose ||
     previous.title !== next.title ||
+    (next.model !== undefined && previous.model !== next.model) ||
+    (next.preflight !== undefined && previous.preflight !== next.preflight) ||
     (next.background !== undefined && previous.background !== next.background) ||
     !isDeepStrictEqual(previous.labels, next.labels) ||
     (next.metadata !== undefined && !isDeepStrictEqual(previous.metadata, next.metadata)) ||
@@ -467,6 +471,8 @@ export async function validateBeforeResult<Name extends keyof PluginWireBeforeRe
     return {
       ...withWrap(result, keepSelectedWrap(name, previous.wrap, next.wrap)),
       background: previous.background,
+      preflight: previous.preflight,
+      model: previous.model,
       metadata: previous.metadata,
       ...(previous.capabilities !== undefined ? { capabilities: previous.capabilities } : {}),
       ...(next.appendSystemPrompt === undefined && previous.appendSystemPrompt !== undefined

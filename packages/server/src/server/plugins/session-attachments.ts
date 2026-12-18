@@ -68,6 +68,18 @@ export class SessionAttachments {
     private readonly logger: pino.Logger,
   ) {}
 
+  // Only Aster implements a side-effect-free recheck. Never replay unrelated launch hooks.
+  async preflight(request: SessionOpenWireRequest): Promise<boolean> {
+    const plugin = this.plugins.sessionOpenPlugins().find((candidate) => candidate.id === "aster");
+    if (!plugin || !request.preflight) return false;
+    try {
+      await plugin.open(request);
+      return true;
+    } finally {
+      plugin.detach(request.agentId);
+    }
+  }
+
   async open(request: SessionOpenWireRequest): Promise<PluginSessionOpenResult> {
     return this.serialize(request.agentId, async () => {
       // Each plugin attaches its tools again below, and a plugin that left the chain keeps none. Until the launch

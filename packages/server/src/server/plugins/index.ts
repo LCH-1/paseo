@@ -199,6 +199,13 @@ export class PluginService {
     this.runtime.emit?.(name, event);
   };
 
+  readonly preflightSession: NonNullable<PluginSessionsRuntime["preflightSession"]> = async (
+    request,
+  ) => {
+    await this.waitForRequiredPluginsReady();
+    return this.runtime.sessionAttachments?.preflight(request) ?? false;
+  };
+
   readonly openSession: PluginSessionsRuntime["openSession"] = async (request) => {
     await this.waitForRequiredPluginsReady();
     if (this.runtime.sessionAttachments) return this.runtime.sessionAttachments.open(request);

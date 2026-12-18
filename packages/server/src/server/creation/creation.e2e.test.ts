@@ -276,6 +276,97 @@ test.each(["create_agent_request", "agent.create.request"] as const)(
   60000,
 );
 
+test("a workspace left without a session reports why until a session starts", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "creation-failure-lookup-"));
+  let blocked = true;
+  const daemon = await createCreationDaemon({
+    agentClients: createTestAgentClients({
+      beforeCreateSession: async (config) => {
+        if (!config.internal && blocked) throw new Error("account blocked");
+      },
+    }),
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.7.2",
+    clientId: "creation-failure-lookup",
+  });
+  const workspaceId = "wks_00000000deadbeef";
+  try {
+    await client.connect();
+    const created = await client.createWorkspace({
+      idempotencyKey: "blocked-start",
+      workspaceId,
+      source: { kind: "directory", path: directory },
+      agent: { provider: "codex", cwd: directory, initialPrompt: "Keep this message" },
+    });
+    expect(created.error).toContain("account blocked");
+    await expect(client.findCreationFailure(workspaceId)).resolves.toMatchObject({
+      error: expect.stringContaining("account blocked"),
+      outcomeUnknown: false,
+      prompt: "Keep this message",
+    });
+
+    blocked = false;
+    await client.createAgent({
+      idempotencyKey: "second-start",
+      workspaceId,
+      provider: "codex",
+      cwd: directory,
+      initialPrompt: "Keep this message",
+    });
+    await expect(client.findCreationFailure(workspaceId)).resolves.toBeNull();
+  } finally {
+    await client.close();
+    await daemon.close();
+    await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+}, 60000);
+
+test("a failure from a session-open hook is re-evaluated for the provider asked about", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "creation-failure-recheck-"));
+  const daemon = await createCreationDaemon({
+    agentClients: createTestAgentClients({
+      beforeCreateSession: async (config) => {
+        if (!config.internal) throw new Error("Plugin aster agent.open.before failed: no");
+      },
+    }),
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.7.2",
+    clientId: "creation-failure-recheck",
+  });
+  const workspaceId = "wks_00000000feedface";
+  try {
+    await client.connect();
+    await client.createWorkspace({
+      idempotencyKey: "gated-start",
+      workspaceId,
+      source: { kind: "directory", path: directory },
+      agent: { provider: "codex", cwd: directory, initialPrompt: "hello" },
+    });
+    // An absent hook cannot confirm recovery.
+    expect((await client.findCreationFailure(workspaceId, "codex"))?.recheck).toBeUndefined();
+    // The hooks are asked about the model the new session would use, when the app names one.
+    const preflight = vi
+      .spyOn(daemon.daemon.agentManager, "preflightSessionOpen")
+      .mockResolvedValue(true);
+    await expect(
+      client.findCreationFailure(workspaceId, "codex", "gpt-5.4-mini"),
+    ).resolves.toMatchObject({ recheck: { status: "ready" } });
+    expect(preflight.mock.calls.map(([opening]) => opening)).toEqual([
+      expect.objectContaining({ provider: "codex", workspaceId, model: "gpt-5.4-mini" }),
+    ]);
+    const unchecked = await client.findCreationFailure(workspaceId);
+    expect(unchecked?.recheck).toBeUndefined();
+  } finally {
+    await client.close();
+    await daemon.close();
+    await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+}, 60000);
+
 test("legacy keyed creation preserves checkout error codes", async () => {
   const directory = await mkdtemp(join(tmpdir(), "creation-checkout-error-"));
   execFileSync("git", ["init", "-b", "main", directory], { stdio: "pipe" });

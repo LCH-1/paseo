@@ -9196,6 +9196,36 @@ export class AgentManager {
       : next;
   }
 
+  async preflightSessionOpen(input: {
+    provider: string;
+    cwd: string;
+    workspaceId: string;
+    model?: string | null;
+  }): Promise<boolean> {
+    return (
+      this.pluginSessions?.preflightSession?.({
+        capabilities: {
+          tools: false,
+          disabledTools: [],
+          appendSystemPrompt: false,
+          mcpServers: false,
+        },
+        ...input,
+        agentId: randomUUID(),
+        reason: "create",
+        purpose: "interactive",
+        background: false,
+        env: {},
+        title: null,
+        ...agentEntityData(),
+        tools: [],
+        mcpServers: {},
+        preflight: true,
+        model: input.model ?? null,
+      }) ?? false
+    );
+  }
+
   private async buildLaunchContext(
     agentId: string,
     client: AgentClient,

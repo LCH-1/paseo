@@ -30,7 +30,11 @@ import {
   type TimelineSubscription,
 } from "./connection/index.js";
 import { CreationClient } from "./creation/index.js";
-import type { CreationSnapshot, QueuedAgentMessagePayload } from "@getpaseo/protocol/messages";
+import type {
+  CreationFailure,
+  CreationSnapshot,
+  QueuedAgentMessagePayload,
+} from "@getpaseo/protocol/messages";
 import { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
 import {
   type CollectionState,
@@ -4045,6 +4049,22 @@ export class DaemonClientCore {
   // Background on a request that creates its workspace predates background agents: older hosts
   // apply it to the new workspace. Placing a background agent in an existing workspace, or
   // under a caller, needs a host that knows background agents.
+  async findCreationFailure(
+    workspaceId: string,
+    provider?: string,
+    model?: string,
+  ): Promise<CreationFailure | null> {
+    // COMPAT(creationFailureLookup): added in v0.12.1; remove gate after 2027-11-05.
+    if (this.lastServerInfoMessage?.features?.creationFailureLookup !== true) return null;
+    const payload = await this.sendCorrelatedSessionRequest({
+      message: { type: "creation.find_failed.request", workspaceId, provider, model },
+      responseType: "creation.find_failed.response",
+      timeout: 30000,
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload.failure;
+  }
+
   private requireBackgroundCreation(options: CreateAgentRequestOptions): void {
     if (options.workspaceId === undefined && options.callerAgentId === undefined) {
       this.requireBackgroundWorkspaces();

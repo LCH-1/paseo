@@ -140,6 +140,9 @@ export interface PluginSessionOpenCapabilities {
 }
 
 export interface PluginSessionOpenRequest {
+  /** Check a failed creation without binding accounts or launching a provider. */
+  readonly preflight?: boolean;
+  readonly model?: string | null;
   agentId: string;
   workspaceId: string | null;
   provider: string;

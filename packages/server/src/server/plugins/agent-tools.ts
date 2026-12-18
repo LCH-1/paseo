@@ -52,6 +52,7 @@ export interface PluginSessionsRuntime {
    * Runs every `agent.open.before` callback for a session open and records what each plugin attached. The result
    * replaces the running session's record once `sessionLaunched` reports that its provider launch took over.
    */
+  preflightSession?(request: SessionOpenWireRequest): Promise<boolean>;
   openSession(request: SessionOpenWireRequest): Promise<PluginSessionOpenResult>;
   /** The provider session launched with the last open's result. */
   sessionLaunched(agentId: string): void;
