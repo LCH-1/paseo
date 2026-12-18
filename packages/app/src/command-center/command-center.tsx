@@ -140,8 +140,12 @@ import {
 } from "./sections";
 import { getCommandCenterIcon } from "./icon";
 import { useCommandCenterArchiveSearch, type CommandCenterArchiveSearch } from "./search";
-import type { CommandCenterActionPresentation, CommandCenterSublist } from "./contributions";
-import { resolveCommandCenterSublist } from "./sublist";
+import type {
+  CommandCenterActionPresentation,
+  CommandCenterContribution,
+  CommandCenterSublist,
+} from "./contributions";
+import { PROJECT_WORKSPACES_PREFIX, resolveCommandCenterSublist } from "./sublist";
 import {
   availableCommandCenterTabs,
   resolveCommandCenterTab,
@@ -214,6 +218,7 @@ function titledAgents(
 
 interface WorkspaceRows {
   active: CommandCenterWorkspaceResult[];
+  projects: ReturnType<typeof useProjects>["projects"];
   /** The row for an archived workspace a search found. The same hit gives the same row. */
   archivedResult(hit: ArchivedWorkspaceHit): CommandCenterWorkspaceResult;
   /** The workspace list has not loaded yet, so rows are still arriving. */
@@ -376,7 +381,10 @@ function useWorkspaceRows(open: boolean): WorkspaceRows {
   // are no sign that the list is complete.
   const loading = agentsLoading || projectsLoading || workspacesArriving;
   // A new object would rebuild every section, and every mounted row, on each render.
-  return useMemo(() => ({ active, archivedResult, loading }), [active, archivedResult, loading]);
+  return useMemo(
+    () => ({ active, projects, archivedResult, loading }),
+    [active, archivedResult, loading, projects],
+  );
 }
 
 /**
@@ -816,6 +824,36 @@ function useCommandCenterState(
     (state) => state.commandCenterArchivedAgentsExpanded,
   );
   const snapshot = useCommandCenterContributions();
+  const workspaceRows = useWorkspaceRows(open);
+  const projectContributions = useMemo<CommandCenterContribution[]>(
+    () =>
+      workspaceRows.projects.map((project, rank) => ({
+        id: `${PROJECT_WORKSPACES_PREFIX}${project.viewKey}`,
+        group: "projects",
+        groupRank: -1,
+        rank,
+        visibility: "query",
+        keywords: project.hosts.map((host) => host.repoRoot),
+        presentation: {
+          kind: "action",
+          title: project.projectName,
+          sectionTitle: t("sidebar.projects"),
+          testId: "command-center-project-result",
+        },
+        sublist: {
+          kind: "project-workspaces",
+          id: `${PROJECT_WORKSPACES_PREFIX}${project.viewKey}`,
+          title: project.projectName,
+          placeholder: t("shell.commandCenter.workspacePlaceholder"),
+          projectViewKey: project.viewKey,
+        },
+      })),
+    [t, workspaceRows.projects],
+  );
+  const contributions = useMemo(
+    () => [...projectContributions, ...snapshot.contributions],
+    [projectContributions, snapshot.contributions],
+  );
   // Only the query: rows read the active row and hover themselves (see `./row-state`), so moving
   // the active row does not re-render the command center.
   const query = useSyncExternalStore(interaction.subscribe, () => interaction.getSnapshot().query);
@@ -829,12 +867,14 @@ function useCommandCenterState(
     () =>
       resolveCommandCenterSublist({
         activeSublist: requestedSublist,
-        contributions: snapshot.contributions,
+        contributions,
       }),
-    [requestedSublist, snapshot.contributions],
+    [requestedSublist, contributions],
   );
   const showBackground = useSidebarViewStore((state) => state.showBackground);
-  const listsWorkspaces = !activeSublist && (tab === "all" || tab === "workspaces");
+  const listsWorkspaces =
+    activeSublist?.kind === "project-workspaces" ||
+    (!activeSublist && (tab === "all" || tab === "workspaces"));
   const isFileSublist = activeSublist?.kind === "workspace-files";
   const isArchivedTab = !activeSublist && tab === "archived";
   const { search: archive, loadMore: loadMoreArchived } = useCommandCenterArchiveSearch({
@@ -860,7 +900,6 @@ function useCommandCenterState(
   // so a search matches them on the keystroke and Archived opens on them without asking.
   useHoldArchivedWorkspaceHeads();
   useHoldArchivedAgentHead(activeWorkspace);
-  const workspaceRows = useWorkspaceRows(open);
   const [rankWorkspaces] = useState(createWorkspaceRanker);
   const currentWorkspaceId = workspaceResultId(activeWorkspace);
   const {
@@ -907,7 +946,7 @@ function useCommandCenterState(
             showAll,
             showBackground,
             currentWorkspaceId,
-            contributions: snapshot.contributions,
+            contributions,
             files,
             titles: {
               recentWorkspaces: t("shell.commandCenter.recentWorkspaces"),
@@ -934,7 +973,7 @@ function useCommandCenterState(
       rankWorkspaces,
       showAll,
       showBackground,
-      snapshot.contributions,
+      contributions,
       t,
       tab,
       workspaceRows,

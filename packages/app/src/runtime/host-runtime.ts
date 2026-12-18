@@ -56,6 +56,7 @@ import { resolveAppVersion } from "@/utils/app-version";
 import { resolveAppClientIdentity } from "@/devices/client-info";
 import { ConnectionOfferSchema, type ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import { HostConfirmations, type HostConfirmationRequest } from "./host-confirmation";
+import { fetchManagedRelayHosts, mergeManagedRelayHosts } from "./managed-relay-hosts";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { isWeb } from "@/constants/platform";
 import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemon-connection";
@@ -981,6 +982,15 @@ export class HostRuntimeController {
   ensureConnected(options?: { verify?: boolean }): void {
     if (options?.verify) {
       this.resetInactiveOnlineProbeBackoff();
+      if (
+        process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY === "1" &&
+        this.started &&
+        (!this.activeClient || this.activeClient.getConnectionState().status === "disposed")
+      ) {
+        this.connectionLastProbedAt.clear();
+        void this.runProbeCycleNow();
+        return;
+      }
     }
     this.activeClient?.ensureConnected(options);
   }
@@ -2045,6 +2055,8 @@ interface AgentDirectoryRefreshInput {
 }
 
 export class HostRuntimeStore {
+  private managedHostRefresh: Promise<void> | null = null;
+  private nextManagedHostRefreshAt = 0;
   private controllers = new Map<string, HostRuntimeController>();
   private hostObservations = new Map<
     string,
@@ -2154,7 +2166,7 @@ export class HostRuntimeStore {
 
     if (override) {
       this.bootstrapConfiguredOverride(override);
-    } else {
+    } else if (process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY !== "1") {
       await this.bootstrapDefaultLocalhost();
     }
   }
@@ -2185,8 +2197,14 @@ export class HostRuntimeStore {
         }
       }
       projectIconCache.setHosts(profiles.map((profile) => profile.serverId));
-      await projectIconCache.restore();
+      const managedRelay = process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY === "1";
+      const iconRestore = projectIconCache.restore();
+      if (!managedRelay) await iconRestore;
       this.setHostsAndSync(profiles);
+      if (managedRelay) {
+        const refresh = this.refreshManagedHosts();
+        if (profiles.length === 0) await refresh;
+      }
     } catch (error) {
       console.error("[HostRuntime] Failed to load host registry from storage", error);
     } finally {
@@ -2206,6 +2224,37 @@ export class HostRuntimeStore {
     }
     this.hostRegistryLoaded = true;
     this.emitHostList();
+  }
+
+  private refreshManagedHosts(): Promise<void> {
+    if (this.managedHostRefresh) return this.managedHostRefresh;
+    if (Date.now() < this.nextManagedHostRefreshAt) return Promise.resolve();
+    this.managedHostRefresh = this.loadManagedHosts().finally(() => {
+      this.managedHostRefresh = null;
+    });
+    return this.managedHostRefresh;
+  }
+
+  private async loadManagedHosts(): Promise<void> {
+    const managed = await fetchManagedRelayHosts();
+    this.nextManagedHostRefreshAt = managed.length ? Date.now() + 60_000 : 0;
+    const next = mergeManagedRelayHosts(
+      this.hosts,
+      managed.filter(
+        ({ offer }) =>
+          !this.unreadableHosts.hosts.some(
+            (row) =>
+              row && typeof row === "object" && Reflect.get(row, "serverId") === offer.serverId,
+          ),
+      ),
+    );
+    if (next === this.hosts) return;
+    this.setHostsAndSync(next);
+    try {
+      await this.persistHosts();
+    } catch {
+      console.warn("[HostRuntime] Could not save managed hosts");
+    }
   }
 
   private async bootstrapDefaultLocalhost(): Promise<void> {
@@ -3194,6 +3243,9 @@ export class HostRuntimeStore {
     }
 
     this.ensureConnectedAll({ verify: true });
+    if (this.hostRegistryLoaded && process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY === "1") {
+      void this.refreshManagedHosts();
+    }
   }
 
   runProbeCycleNow(serverId?: string, options?: { clearRefusals?: boolean }): Promise<void> {

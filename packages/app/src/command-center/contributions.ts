@@ -21,6 +21,13 @@ export type CommandCenterSublist =
       items: readonly CommandCenterContribution[];
     }
   | {
+      kind: "project-workspaces";
+      id: string;
+      title: string;
+      placeholder: string;
+      projectViewKey: string;
+    }
+  | {
       kind: "workspace-files";
       id: string;
       title: string;

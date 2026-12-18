@@ -40,6 +40,7 @@ import type { ReplicaRow, ReplicaRowSize, ReplicaRowStore } from "./replica-cach
 
 import { subscriptionFixture } from "./subscription-fixture";
 import { readDesktopManagedLocalCredential } from "@/desktop/daemon/local-credential";
+import { projectIconCache } from "@/projects/icon-cache";
 import type { HostConfirmationRequest } from "./host-confirmation";
 
 it("requests the managed connection credential through desktop main without a web hint", async () => {
@@ -6271,6 +6272,39 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     );
 
     store.syncHosts([]);
+  });
+
+  it("reconnects a saved PWA host without waiting for the icon cache", async () => {
+    vi.stubEnv("EXPO_PUBLIC_SAME_ORIGIN_RELAY", "1");
+    const profile = makeHost();
+    const host = { ...profile, connections: profile.connections.slice(0, 1) };
+    const iconCache = createDeferred<void>();
+    const restore = vi.spyOn(projectIconCache, "restore").mockReturnValue(iconCache.promise);
+    const deps = makeDeps({}, []);
+    const probe = vi.spyOn(deps, "connectToDaemon").mockRejectedValueOnce(new Error("offline"));
+    const storage = createMemoryHostRuntimeStorage({ [REGISTRY_KEY]: JSON.stringify([host]) });
+    const store = new HostRuntimeStore({ storage, deps });
+    try {
+      await store.boot();
+      expect(store.isHostRegistryLoaded()).toBe(true);
+      expect(restore).toHaveBeenCalledOnce();
+      await store.runProbeCycleNow(host.serverId);
+      expect(probe).toHaveBeenCalledOnce();
+      probe.mockResolvedValueOnce({
+        client: makeConnectedProbeClient(25) as unknown as DaemonClient,
+        serverId: host.serverId,
+        hostname: host.label,
+      });
+      store.setAppVisible(true);
+      await store.runProbeCycleNow(host.serverId);
+      expect(probe).toHaveBeenCalledTimes(2);
+      expect(store.getSnapshot(host.serverId)?.connectionStatus).toBe("online");
+    } finally {
+      iconCache.resolve();
+      store.syncHosts([]);
+      restore.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("does not infer window.location.host when no explicit hint is present", async () => {

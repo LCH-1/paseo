@@ -16,6 +16,7 @@ import {
 import { createSearchSession, type SearchSession, type SearchSnapshot } from "@/search";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import type { CommandCenterInteraction } from "./interaction";
+import { PROJECT_WORKSPACES_PREFIX } from "./sublist";
 import { availableCommandCenterTabs, resolveCommandCenterTab, type CommandCenterTab } from "./tabs";
 
 export type ArchiveHit = ArchivedWorkspaceHit | ArchivedAgent;
@@ -34,7 +35,7 @@ export interface CommandCenterArchiveSearch {
 
 interface View {
   tab: CommandCenterTab;
-  inSublist: boolean;
+  sublistId: string | null;
   query: string;
 }
 
@@ -67,11 +68,15 @@ const IDLE: CommandCenterArchiveSearch = {
 
 /**
  * All and Workspaces search the archive once something is typed. Archived lists it, and the open
- * workspace's archived agents, with or without a query. Actions and sub-lists never ask.
+ * workspace's archived agents, with or without a query. A project view lists its archives too.
  */
 function scopeFor(view: View, context: OpenContext): CommandCenterSearchScope | null {
-  if (view.inSublist) return null;
   const typed = view.query.trim() !== "";
+  if (view.sublistId) {
+    return view.sublistId.startsWith(PROJECT_WORKSPACES_PREFIX)
+      ? { includeBackground: typed || context.showBackground, agentsOf: null }
+      : null;
+  }
   if (view.tab === "archived") {
     // Someone searching for a workspace wants it whether or not it ran in the background.
     return { includeBackground: typed || context.showBackground, agentsOf: context.workspace };
@@ -84,7 +89,7 @@ function scopeFor(view: View, context: OpenContext): CommandCenterSearchScope | 
 
 /** The view that ends with the archived preview, or null when it shows none. */
 function previewOf(view: View): CommandCenterTab | null {
-  if (view.inSublist || view.query.trim() !== "") return null;
+  if (view.sublistId || view.query.trim() !== "") return null;
   return view.tab === "all" || view.tab === "workspaces" ? view.tab : null;
 }
 
@@ -188,7 +193,7 @@ function readView(interaction: CommandCenterInteraction): View {
   const store = useKeyboardShortcutsStore.getState();
   return {
     tab: resolveCommandCenterTab(store.commandCenterTab, availableCommandCenterTabs()),
-    inSublist: store.commandCenterSublist !== null,
+    sublistId: store.commandCenterSublist?.id ?? null,
     query: interaction.getSnapshot().query,
   };
 }

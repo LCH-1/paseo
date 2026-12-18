@@ -30,6 +30,7 @@
     "test:e2e:ui": "playwright test --ui",
     "build": "npm run build:web",
     "build:web": "npm --prefix ../.. run build:app-deps && expo export --platform web",
+    "build:pwa": "cross-env EXPO_PUBLIC_SAME_ORIGIN_RELAY=1 npm run build:web",
     "check:web-size": "node ../../scripts/check-web-export-size.mjs dist",
     "profile:composer-typing": "node ./scripts/profile-composer-typing.mjs",
     "profile:explorer-toggle": "node ./scripts/profile-explorer-toggle.mjs",

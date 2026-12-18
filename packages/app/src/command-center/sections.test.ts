@@ -164,6 +164,40 @@ function listed(
 }
 
 describe("command center tabs", () => {
+  it("finds a project in All and Workspaces and keeps active and archived results scoped", () => {
+    const sublist = {
+      kind: "project-workspaces",
+      id: "project:project",
+      title: "Project Alpha",
+      placeholder: "Search workspaces",
+      projectViewKey: "project",
+    } satisfies CommandCenterSublist;
+    const contribution = {
+      ...action("Project Alpha", "projects", "query"),
+      run: undefined,
+      sublist,
+    } satisfies CommandCenterContribution;
+    for (const tab of ["all", "workspaces"] as const) {
+      expect(listed(tab, "alpha", { extraContributions: [contribution] })).toContain(
+        "Project Alpha",
+      );
+    }
+    expect(listed("actions", "alpha", { extraContributions: [contribution] })).not.toContain(
+      "Project Alpha",
+    );
+    const unrelated = {
+      ...workspace("other", { title: "Billing cleanup", archived: true }),
+      project: { viewKey: "other", name: "Other", iconDataUri: null },
+    };
+    expect(
+      listed("all", "billing", {
+        sublist,
+        archived: [...archived, unrelated],
+        extraWorkspaces: [{ ...unrelated, archived: false }],
+      }),
+    ).toEqual(["# Archived", "workspace:server:billing"]);
+  });
+
   it("All leads with the three most recent workspaces, then actions, before a query", () => {
     expect(listed("all", "")).toEqual([
       "# Recent workspaces",

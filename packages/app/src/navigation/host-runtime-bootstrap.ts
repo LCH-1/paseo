@@ -257,10 +257,38 @@ export function resolveStartupRoute(input: ResolveStartupRouteInput): StartupRou
 export function bindHostRuntimeAppState(
   store: { setAppVisible: (visible: boolean) => void },
   appState: Pick<typeof AppState, "currentState" | "addEventListener">,
+  page: Pick<EventTarget, "addEventListener" | "removeEventListener"> | undefined = process.env
+    .EXPO_PUBLIC_SAME_ORIGIN_RELAY === "1" && typeof window !== "undefined"
+    ? window
+    : undefined,
 ): () => void {
-  const subscription = appState.addEventListener("change", (state) => {
-    store.setAppVisible(state === "active");
+  let state = appState.currentState;
+  let pageHidden = false;
+  const visible = () => state === "active" && !pageHidden;
+  const subscription = appState.addEventListener("change", (next) => {
+    state = next;
+    store.setAppVisible(visible());
   });
-  store.setAppVisible(appState.currentState === "active");
-  return () => subscription.remove();
+  const hide = () => {
+    pageHidden = true;
+    store.setAppVisible(false);
+  };
+  const show = () => {
+    if (!pageHidden) return;
+    pageHidden = false;
+    store.setAppVisible(visible());
+  };
+  const online = () => {
+    if (visible()) store.setAppVisible(true);
+  };
+  page?.addEventListener("pagehide", hide);
+  page?.addEventListener("pageshow", show);
+  page?.addEventListener("online", online);
+  store.setAppVisible(visible());
+  return () => {
+    subscription.remove();
+    page?.removeEventListener("pagehide", hide);
+    page?.removeEventListener("pageshow", show);
+    page?.removeEventListener("online", online);
+  };
 }

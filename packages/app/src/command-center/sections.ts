@@ -222,6 +222,17 @@ export function buildCommandCenterSections(
     if (input.sublist.kind === "workspace-files") {
       return [filesSection(input, { hideTitle: true })];
     }
+    if (input.sublist.kind === "project-workspaces") {
+      const key = input.sublist.projectViewKey;
+      const scoped = {
+        ...input,
+        workspaces: input.workspaces.filter((row) => row.project.viewKey === key),
+        archived: input.archived.filter(
+          ({ value }) => value.kind === "workspace" && value.project.viewKey === key,
+        ),
+      };
+      return [workspacesSection(scoped), ...archivedSections(scoped)];
+    }
     return buildContributionSections(input.sublist.items, input.query, {
       includeQueryOnly: true,
       hideSectionTitle: true,
@@ -244,7 +255,13 @@ export function buildCommandCenterSections(
       return [recentWorkspacesSection(input), ...present(archivedPreview), ...actions];
     }
     case "workspaces": {
-      if (input.query.trim()) return [workspacesSection(input), ...archivedSections(input)];
+      if (input.query.trim()) {
+        const projects = buildContributionSections(
+          input.contributions.filter((item) => item.sublist?.kind === "project-workspaces"),
+          input.query,
+        );
+        return [...projects, workspacesSection(input), ...archivedSections(input)];
+      }
       const archivedPreview = archivedPreviewSection({
         workspaces: input.archivedPreview,
         limit: WORKSPACES_ARCHIVED_PREVIEW_LIMIT,
@@ -258,8 +275,10 @@ export function buildCommandCenterSections(
     case "archived":
       return archivedSections(input);
     case "actions":
-      return buildContributionSections(input.contributions, input.query, {
-        includeQueryOnly: true,
-      });
+      return buildContributionSections(
+        input.contributions.filter((item) => item.sublist?.kind !== "project-workspaces"),
+        input.query,
+        { includeQueryOnly: true },
+      );
   }
 }

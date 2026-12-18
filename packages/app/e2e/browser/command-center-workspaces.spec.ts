@@ -114,6 +114,19 @@ test.describe("Command center workspaces", () => {
         await expect(row).not.toBeVisible();
       });
 
+      await test.step("a project result opens a project-scoped workspace list", async () => {
+        const input = panel.getByTestId("command-center-input");
+        await input.fill(seeded.projectDisplayName);
+        await panel
+          .getByTestId("command-center-project-result")
+          .filter({ hasText: seeded.projectDisplayName })
+          .click();
+        await expect(row).toBeVisible();
+        await expect(panel.getByRole("button", { name: "Workspaces", exact: true })).toHaveCount(0);
+        await page.keyboard.press("Backspace");
+        await expectCommandCenterTab(panel, "Workspaces");
+      });
+
       await test.step("an agent title finds its workspace and names the agent", async () => {
         await panel.getByTestId("command-center-input").fill(AGENT_TITLE);
         await expect(agentLine).toHaveText(AGENT_TITLE);
@@ -190,6 +203,9 @@ test.describe("Command center workspaces", () => {
         title: "Audit invoice totals",
       });
       expect((await archived.client.archiveWorkspace(archived.workspaceId)).error).toBeNull();
+      expect(
+        (await archived.client.listArchivedWorkspaces({ limit: 10 })).workspaces,
+      ).toContainEqual(expect.objectContaining({ workspaceId: archived.workspaceId }));
       await gotoAppShell(page);
       const panel = await openCommandCenter(page);
       const input = panel.getByTestId("command-center-input");
@@ -216,6 +232,21 @@ test.describe("Command center workspaces", () => {
         const activeTop = (await activeRow.boundingBox())?.y ?? Number.NaN;
         const archivedTop = (await archivedRow.boundingBox())?.y ?? Number.NaN;
         expect(archivedTop).toBeGreaterThan(activeTop);
+      });
+
+      await test.step("a project result scopes both workspace and archive rows", async () => {
+        await input.fill(active.projectDisplayName);
+        await panel
+          .getByTestId("command-center-project-result")
+          .filter({ hasText: active.projectDisplayName })
+          .click();
+        await expect(activeRow).toBeVisible();
+        await input.fill("billing");
+        await expect(activeRow).toBeVisible();
+        await expect(archivedRow).toHaveCount(0);
+        await input.fill("");
+        await page.keyboard.press("Backspace");
+        await expectCommandCenterTab(panel, "Workspaces");
       });
 
       await test.step("an agent title finds the archived workspace on All", async () => {

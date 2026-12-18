@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   resolveStartupBlocker,
   resolveStartupNavigationReady,
@@ -442,6 +442,23 @@ describe("resolveHostIndexRoute", () => {
 });
 
 describe("host runtime app lifecycle", () => {
+  it("flushes a hidden page and retries when it or the network returns", () => {
+    const page = new EventTarget();
+    const setAppVisible = vi.fn();
+    const dispose = bindHostRuntimeAppState(
+      { setAppVisible },
+      { currentState: "active", addEventListener: () => ({ remove: () => undefined }) },
+      page,
+    );
+    page.dispatchEvent(new Event("pagehide"));
+    page.dispatchEvent(new Event("online"));
+    page.dispatchEvent(new Event("pageshow"));
+    page.dispatchEvent(new Event("online"));
+    dispose();
+    page.dispatchEvent(new Event("online"));
+    expect(setAppVisible.mock.calls).toEqual([[true], [false], [true], [true]]);
+  });
+
   it.each(["inactive", "background"] as const)(
     "applies initial visibility and forwards lifecycle changes when mounted %s",
     (currentState) => {
