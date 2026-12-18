@@ -34,6 +34,7 @@ import {
 } from "electron";
 import { registerDaemonManager } from "./daemon/daemon-manager.js";
 import { createDesktopAttachmentManager } from "./features/attachments.js";
+import { configureDesktopDownloads } from "./features/downloads.js";
 import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli/passthrough.js";
 import { closeAllTransportSessions } from "./daemon/local-transport.js";
 import {
@@ -1233,6 +1234,7 @@ async function bootstrap(): Promise<void> {
   });
 
   await applyAppIcon();
+  configureDesktopDownloads(session.defaultSession, app.getPath("desktop"));
   setupApplicationMenu({
     onNewWindow: () => {
       void desktopWindowOwner.openAdditional().catch((error) => {

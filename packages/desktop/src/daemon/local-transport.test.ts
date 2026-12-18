@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import type { WebContents } from "electron";
 import {
   buildSshArgs,
   buildSshSpawnEnv,
@@ -52,6 +54,7 @@ function createManagerHarness(
   sockets: TransportWebSocket[],
 ) {
   const events: TransportEventPayload[] = [];
+  const eventOwners: Array<WebContents | undefined> = [];
   const scheduledTimeouts: ScheduledTimeout[] = [];
   const createWebSocket = vi.fn(() => {
     const socket = sockets.shift();
@@ -70,9 +73,12 @@ function createManagerHarness(
         scheduled.cancelled = true;
       };
     },
-    emitEvent: (event) => events.push(event),
+    emitEvent: (event, owner) => {
+      events.push(event);
+      eventOwners.push(owner);
+    },
   });
-  return { createWebSocket, events, manager, scheduledTimeouts };
+  return { createWebSocket, events, eventOwners, manager, scheduledTimeouts };
 }
 
 describe("Remote SSH desktop transport", () => {
@@ -149,6 +155,37 @@ describe("Remote SSH desktop transport", () => {
 });
 
 describe("local transport session lifecycle", () => {
+  it("routes messages to their owner and releases the tunnel on document reload", async () => {
+    const owner = new EventEmitter() as EventEmitter & WebContents;
+    const other = new EventEmitter() as EventEmitter & WebContents;
+    const socket = Object.assign(new EventEmitter(), {
+      readyState: 1,
+      close: vi.fn(),
+      terminate: vi.fn(),
+      send: vi.fn(),
+    });
+    const endpoint = createEndpoint();
+    const { events, eventOwners, manager } = createManagerHarness(async () => endpoint, [socket]);
+    manager.open(SESSION_INPUT, owner);
+    await Promise.resolve();
+    socket.emit("open");
+    socket.emit("message", Buffer.from('{"type":"pong"}'), false);
+    socket.emit("message", [Buffer.of(0), Buffer.of(255, 128)], true);
+    const { sessionId } = SESSION_INPUT;
+    expect(events).toEqual([
+      { sessionId, kind: "open" },
+      { sessionId, kind: "message", text: '{"type":"pong"}' },
+      { sessionId, kind: "message", binaryBase64: "AP+A" },
+    ]);
+    expect(eventOwners).toEqual([owner, owner, owner]);
+    await expect(manager.send({ sessionId, text: "foreign" }, other)).rejects.toThrow("not found");
+    manager.close(sessionId, other);
+    owner.emit("did-start-navigation", {}, "paseo://app/#section", true, true);
+    expect(endpoint.close).not.toHaveBeenCalled();
+    owner.emit("did-start-navigation", {}, "paseo://app/reloaded", false, true);
+    expect(endpoint.close).toHaveBeenCalledOnce();
+  });
+
   it("releases an opening transport when its setup deadline expires", async () => {
     const firstEndpoint = createEndpoint();
     const secondEndpoint = createEndpoint();

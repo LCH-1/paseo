@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
 import {
@@ -11,6 +11,7 @@ import type {
   DirectTcpHostConnection,
   HostProfile,
   RelayHostConnection,
+  RemoteSshHostConnection,
 } from "@/types/host-connection";
 
 const FILE_BYTES = new TextEncoder().encode("relay download payload");
@@ -36,6 +37,14 @@ const localTcpConnection: DirectTcpHostConnection = {
   id: "direct:localhost:6767",
   type: "directTcp",
   endpoint: "localhost:6767",
+};
+
+const sshConnection: RemoteSshHostConnection = {
+  id: "ssh:build-box",
+  type: "remoteSsh",
+  host: "build-box",
+  sshPort: 2222,
+  daemonPort: 6768,
 };
 
 function profileWith(connections: HostProfile["connections"]): HostProfile {
@@ -118,6 +127,44 @@ async function startDownload(input: StartInput): Promise<Download | undefined> {
 describe("download store transport selection", () => {
   beforeEach(() => {
     useDownloadStore.setState({ downloads: new Map(), activeDownloadId: null });
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("hands a large file to the active desktop SSH connection", async () => {
+    const invoke = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("window", { paseoDesktop: { invoke } });
+    const reader = createFileReader(async () => {
+      throw new Error("Unexpected memory transfer");
+    });
+    const download = await startDownload({
+      profile: profileWith([relayConnection, sshConnection]),
+      activeConnectionId: sshConnection.id,
+      token: createTokenRequest(80 * 1024 * 1024),
+      reader,
+    });
+    expect(invoke).toHaveBeenCalledWith("download_ssh_file", {
+      target: { transportType: "ssh", host: "build-box", sshPort: 2222, daemonPort: 6768 },
+      token: "tok",
+      fileName: FILE_NAME,
+    });
+    expect(reader.requested).toEqual([]);
+    expect(download?.status).toBe("complete");
+  });
+
+  it("falls back to the session for small files on an older desktop host", async () => {
+    const invoke = vi
+      .fn()
+      .mockRejectedValue(new Error("Unknown desktop command: download_ssh_file"));
+    vi.stubGlobal("window", { paseoDesktop: { invoke } });
+    const saver = createFileSaver();
+    const download = await startDownload({
+      profile: profileWith([sshConnection]),
+      activeConnectionId: sshConnection.id,
+      saver,
+    });
+    expect(saver.savedFiles[0]?.bytes).toEqual(FILE_BYTES);
+    expect(download?.status).toBe("complete");
   });
 
   it("downloads over the session when the active connection is the relay", async () => {

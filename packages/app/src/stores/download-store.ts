@@ -6,6 +6,7 @@ import type { HostProfile } from "@/types/host-connection";
 import { buildDaemonWebSocketUrl } from "@/utils/daemon-endpoints";
 import { isWeb } from "@/constants/platform";
 import { i18n } from "@/i18n/i18next";
+import { getElectronHost } from "@/desktop/electron/host";
 
 interface DownloadProgress {
   percent: number;
@@ -72,6 +73,39 @@ function generateDownloadId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+async function tryDesktopSshDownload(
+  profile: HostProfile | undefined,
+  activeConnectionId: string | null,
+  token: string,
+  fileName: string,
+): Promise<boolean> {
+  const connection = profile?.connections.find((candidate) => candidate.id === activeConnectionId);
+  if (connection?.type !== "remoteSsh") return false;
+  const desktop = getElectronHost();
+  if (!desktop?.invoke) return false;
+  try {
+    await desktop.invoke("download_ssh_file", {
+      target: {
+        transportType: "ssh",
+        host: connection.host,
+        sshPort: connection.sshPort,
+        daemonPort: connection.daemonPort,
+      },
+      token,
+      fileName,
+    });
+    return true;
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.includes("Unknown desktop command: download_ssh_file")
+    ) {
+      return false;
+    }
+    throw error;
+  }
+}
+
 export const useDownloadStore = create<DownloadState>()((set, get) => ({
   downloads: new Map(),
   activeDownloadId: null,
@@ -110,6 +144,17 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
       }
 
       const resolvedFileName = tokenResponse.fileName ?? fileName;
+      if (
+        await tryDesktopSshDownload(
+          daemonProfile,
+          activeConnectionId,
+          tokenResponse.token,
+          resolvedFileName,
+        )
+      ) {
+        get().completeDownload(id);
+        return;
+      }
       const downloadTarget = resolveDaemonDownloadTarget(daemonProfile, activeConnectionId);
       if (!downloadTarget) {
         // Relay, SSH, socket and pipe hosts have no HTTP endpoint: read the file over the

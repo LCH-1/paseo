@@ -1,7 +1,9 @@
 import type { DesktopSettingsStore } from "./desktop-settings.js";
+import type { WebContents } from "electron";
 
 export interface DesktopCommandContext {
   senderWebContentsId?: number;
+  sender?: WebContents;
 }
 
 export type DesktopCommandHandler = (

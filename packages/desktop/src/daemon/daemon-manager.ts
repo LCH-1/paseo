@@ -33,6 +33,7 @@ import {
   sendLocalTransportMessage,
   closeLocalTransportSession,
 } from "./local-transport.js";
+import { downloadSshFile } from "../features/downloads.js";
 import { createNodeEntrypointInvocation, resolveDaemonRunnerEntrypoint } from "./runtime-paths.js";
 import {
   ExternalCliCommandError,
@@ -549,18 +550,21 @@ export function createDaemonCommandHandlers(options?: {
       attachments.deleteManagedAttachmentFile(args ?? {}, context?.senderWebContentsId),
     garbage_collect_attachment_files: (args, context) =>
       attachments.garbageCollectManagedAttachmentFiles(args ?? {}, context?.senderWebContentsId),
-    open_local_daemon_transport: async (args) => await openLocalTransportSession(args),
-    send_local_daemon_transport_message: async (args) => {
+    open_local_daemon_transport: (args, context) =>
+      openLocalTransportSession(args, context?.sender),
+    download_ssh_file: (args) => downloadSshFile(app.getPath("desktop"), args),
+    send_local_daemon_transport_message: async (args, context) => {
       await sendLocalTransportMessage(
         args as { sessionId: string; text?: string; binaryBase64?: string },
+        context?.sender,
       );
     },
-    close_local_daemon_transport: (args) => {
+    close_local_daemon_transport: (args, context) => {
       const sessionId =
         typeof args === "object" && args !== null && "sessionId" in args
           ? (args as { sessionId: string }).sessionId
           : "";
-      if (sessionId) closeLocalTransportSession(sessionId);
+      if (sessionId) closeLocalTransportSession(sessionId, context?.sender);
     },
     check_app_update: async (args) => {
       const currentVersion = resolveDesktopAppVersion();
@@ -598,6 +602,6 @@ export function registerDaemonManager(options?: { attachments?: DesktopAttachmen
     if (!handler) {
       throw new Error(`Unknown desktop command: ${command}`);
     }
-    return await handler(args, { senderWebContentsId: event.sender.id });
+    return await handler(args, { senderWebContentsId: event.sender.id, sender: event.sender });
   });
 }

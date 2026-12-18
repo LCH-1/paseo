@@ -1,5 +1,5 @@
 import { validatePort, validateSshHost } from "@getpaseo/protocol/ssh-transport";
-import { BrowserWindow } from "electron";
+import type { WebContents } from "electron";
 import { WebSocket, type RawData } from "ws";
 import {
   buildSshProxyArgs,
@@ -35,6 +35,7 @@ export interface TransportEventPayload {
 interface Session {
   id: string;
   target: TransportTarget;
+  owner?: WebContents;
   ws: TransportWebSocket | null;
   state: "opening" | "open" | "closed";
   closeTarget: (() => void) | null;
@@ -67,22 +68,25 @@ export interface LocalTransportManagerDependencies {
   resolveEndpoint(target: TransportTarget): Promise<TransportEndpoint>;
   createWebSocket(url: string): TransportWebSocket;
   scheduleTimeout(callback: () => void, delayMs: number): () => void;
-  emitEvent(payload: TransportEventPayload): void;
+  emitEvent(payload: TransportEventPayload, owner?: WebContents): void;
 }
 
 export interface LocalTransportManager {
-  open(rawInput: unknown): void;
-  send(input: { sessionId: string; text?: string; binaryBase64?: string }): Promise<void>;
-  close(sessionId: string): void;
+  open(rawInput: unknown, owner?: WebContents): void;
+  send(
+    input: { sessionId: string; text?: string; binaryBase64?: string },
+    owner?: WebContents,
+  ): Promise<void>;
+  close(sessionId: string, owner?: WebContents): void;
   closeAll(): void;
 }
 
 const WS_ENDPOINT_PATH = "/ws";
 export const LOCAL_TRANSPORT_SETUP_TIMEOUT_MS = 30_000;
 
-function emitTransportEvent(payload: TransportEventPayload): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send("paseo:event:local-daemon-transport-event", payload);
+function emitTransportEvent(payload: TransportEventPayload, owner?: WebContents): void {
+  if (owner && !owner.isDestroyed()) {
+    owner.send("paseo:event:local-daemon-transport-event", payload);
   }
 }
 
@@ -201,20 +205,43 @@ function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function asFrameBuffer(data: RawData): Buffer {
+  if (Buffer.isBuffer(data)) return data;
+  return Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+}
+
 export function createLocalTransportManager(
   deps: LocalTransportManagerDependencies,
 ): LocalTransportManager {
   const sessions = new Map<string, Session>();
+  const observedOwners = new WeakSet<WebContents>();
+  const ownerSessions = new Map<WebContents, Set<string>>();
+
+  function trackOwner(owner: WebContents, sessionId: string): void {
+    const owned = ownerSessions.get(owner) ?? new Set<string>();
+    owned.add(sessionId);
+    ownerSessions.set(owner, owned);
+    if (observedOwners.has(owner)) return;
+    observedOwners.add(owner);
+    const closeOwned = () => {
+      for (const id of ownerSessions.get(owner) ?? []) close(id, owner);
+    };
+    owner.once("destroyed", closeOwned);
+    owner.on("render-process-gone", closeOwned);
+    owner.on("did-start-navigation", (_event, _url, isSameDocument, isMainFrame) => {
+      if (isMainFrame && !isSameDocument) closeOwned();
+    });
+  }
 
   function isCurrent(session: Session): boolean {
     return sessions.get(session.id) === session && session.state !== "closed";
   }
 
-  function emitEvent(payload: TransportEventPayload): void {
+  function emitEvent(session: Session, payload: Omit<TransportEventPayload, "sessionId">): void {
     try {
-      deps.emitEvent(payload);
+      deps.emitEvent({ ...payload, sessionId: session.id }, session.owner);
     } catch {
-      // A renderer may disappear while the main process is broadcasting an event.
+      // A renderer may disappear before the IPC event is delivered.
     }
   }
 
@@ -232,6 +259,11 @@ export function createLocalTransportManager(
     session.cancelSetupDeadline = () => undefined;
     if (sessions.get(session.id) === session) {
       sessions.delete(session.id);
+    }
+    if (session.owner) {
+      const owned = ownerSessions.get(session.owner);
+      owned?.delete(session.id);
+      if (owned?.size === 0) ownerSessions.delete(session.owner);
     }
 
     const ws = session.ws;
@@ -262,7 +294,7 @@ export function createLocalTransportManager(
       return;
     }
     disposeSession(session);
-    emitEvent({ sessionId: session.id, kind: "error", error: message });
+    emitEvent(session, { kind: "error", error: message });
   }
 
   async function connectSession(session: Session): Promise<void> {
@@ -314,27 +346,25 @@ export function createLocalTransportManager(
       session.cancelSetupDeadline();
       session.cancelSetupDeadline = () => undefined;
       session.state = "open";
-      emitEvent({ sessionId: session.id, kind: "open" });
+      emitEvent(session, { kind: "open" });
     });
 
     ws.on("message", (data: RawData, isBinary: boolean) => {
       if (!isCurrent(session) || session.state !== "open") {
         return;
       }
-      if (isBinary || data instanceof Buffer) {
-        const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
-        emitEvent({
-          sessionId: session.id,
+      const bytes = asFrameBuffer(data);
+      if (isBinary) {
+        emitEvent(session, {
           kind: "message",
-          binaryBase64: buf.toString("base64"),
+          binaryBase64: bytes.toString("base64"),
         });
         return;
       }
 
-      emitEvent({
-        sessionId: session.id,
+      emitEvent(session, {
         kind: "message",
-        text: data.toString(),
+        text: bytes.toString(),
       });
     });
 
@@ -353,8 +383,7 @@ export function createLocalTransportManager(
       }
 
       disposeSession(session);
-      emitEvent({
-        sessionId: session.id,
+      emitEvent(session, {
         kind: "close",
         code,
         reason: reason ? String(reason) : "",
@@ -375,11 +404,11 @@ export function createLocalTransportManager(
         return;
       }
 
-      emitEvent({ sessionId: session.id, kind: "error", error: detail });
+      emitEvent(session, { kind: "error", error: detail });
     });
   }
 
-  function open(rawInput: unknown): void {
+  function open(rawInput: unknown, owner?: WebContents): void {
     const { sessionId, target } = parseOpenTransportSessionInput(rawInput);
     if (sessions.has(sessionId)) {
       throw new Error(`Local transport session already exists: ${sessionId}`);
@@ -388,12 +417,14 @@ export function createLocalTransportManager(
     const session: Session = {
       id: sessionId,
       target,
+      owner,
       ws: null,
       state: "opening",
       closeTarget: null,
       cancelSetupDeadline: () => undefined,
     };
     sessions.set(sessionId, session);
+    if (owner) trackOwner(owner, sessionId);
     session.cancelSetupDeadline = deps.scheduleTimeout(() => {
       failOpeningSession(
         session,
@@ -403,13 +434,12 @@ export function createLocalTransportManager(
     void connectSession(session);
   }
 
-  async function send(input: {
-    sessionId: string;
-    text?: string;
-    binaryBase64?: string;
-  }): Promise<void> {
+  async function send(
+    input: { sessionId: string; text?: string; binaryBase64?: string },
+    owner?: WebContents,
+  ): Promise<void> {
     const session = sessions.get(input.sessionId);
-    if (!session) {
+    if (!session || session.owner !== owner) {
       throw new Error(`Local transport session not found: ${input.sessionId}`);
     }
 
@@ -434,9 +464,9 @@ export function createLocalTransportManager(
     });
   }
 
-  function close(sessionId: string): void {
+  function close(sessionId: string, owner?: WebContents): void {
     const session = sessions.get(sessionId);
-    if (session) {
+    if (session && session.owner === owner) {
       disposeSession(session);
     }
   }
@@ -461,20 +491,19 @@ const localTransportManager = createLocalTransportManager({
   emitEvent: emitTransportEvent,
 });
 
-export function openLocalTransportSession(rawInput: unknown): void {
-  localTransportManager.open(rawInput);
+export function openLocalTransportSession(rawInput: unknown, owner?: WebContents): void {
+  localTransportManager.open(rawInput, owner);
 }
 
-export async function sendLocalTransportMessage(input: {
-  sessionId: string;
-  text?: string;
-  binaryBase64?: string;
-}): Promise<void> {
-  await localTransportManager.send(input);
+export async function sendLocalTransportMessage(
+  input: { sessionId: string; text?: string; binaryBase64?: string },
+  owner?: WebContents,
+): Promise<void> {
+  await localTransportManager.send(input, owner);
 }
 
-export function closeLocalTransportSession(sessionId: string): void {
-  localTransportManager.close(sessionId);
+export function closeLocalTransportSession(sessionId: string, owner?: WebContents): void {
+  localTransportManager.close(sessionId, owner);
 }
 
 export function closeAllTransportSessions(): void {

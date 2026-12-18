@@ -93,7 +93,10 @@ export function createSshProxy(target: SshProxyTarget): Promise<SshProxyEndpoint
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });
-      child.stdin.on("error", () => undefined);
+      child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+        if (error.code !== "EPIPE") acceptedSocket.destroy(error);
+      });
+      child.stdout.on("error", (error) => acceptedSocket.destroy(error));
       child.stderr.on("data", (chunk: Buffer | string) => {
         stderr = `${stderr}${chunk.toString()}`.slice(-SSH_STDERR_LIMIT);
       });
@@ -105,7 +108,7 @@ export function createSshProxy(target: SshProxyTarget): Promise<SshProxyEndpoint
         if (code !== 0 || signal) {
           failure = formatSshFailure(stderr, code, signal);
         }
-        acceptedSocket.destroy(failure ? new Error(failure) : undefined);
+        // Let stdout drain its last frame before the pipe ends the socket.
       });
 
       acceptedSocket.on("error", () => undefined);
