@@ -325,6 +325,22 @@ describe("resolveDirectoryLabel", () => {
   });
 });
 
+it("recognizes drive and UNC worktrees without rewriting POSIX filenames", () => {
+  expect(
+    resolveDirectoryLabel("C:\\work\\app\\worktrees\\test", [
+      { rootPath: "C:/work/app/", name: "app" },
+    ]),
+  ).toEqual({ name: "app", detail: "worktrees/test" });
+  expect(
+    resolveDirectoryLabel("\\\\server\\share\\app\\sub", [
+      { rootPath: "\\\\server\\share\\app", name: "remote" },
+    ]),
+  ).toEqual({ name: "remote", detail: "sub" });
+  expect(resolveDirectoryLabel("/srv/a\\b", [{ rootPath: "/srv/a", name: "a" }])).toEqual({
+    name: "/srv/a\\b",
+  });
+});
+
 describe("formatDirectoryLabel", () => {
   it("shows the project name alone at its root", () => {
     expect(formatDirectoryLabel({ name: "paseo" })).toBe("paseo");

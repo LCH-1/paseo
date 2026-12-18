@@ -181,16 +181,21 @@ function withoutTrailingSlash(path: string): string {
   return path.length > 1 ? path.replace(/\/+$/, "") : path;
 }
 
-/** The project's name when the app knows the directory, else the directory itself. */
+function displayDirectory(path: string): string {
+  const windows = /^[a-z]:[\\/]/i.test(path) || path.startsWith("\\\\");
+  return withoutTrailingSlash(windows ? path.replaceAll("\\", "/") : path);
+}
+
+/** Resolve a display label without changing the directory sent to the daemon. */
 export function resolveDirectoryLabel(
   directory: string,
   projects: ReadonlyArray<DirectoryProject>,
 ): DirectoryLabel {
-  const normalized = withoutTrailingSlash(directory);
+  const normalized = displayDirectory(directory);
   let bestRoot: string | null = null;
   let bestName: string | null = null;
   for (const project of projects) {
-    const root = withoutTrailingSlash(project.rootPath);
+    const root = displayDirectory(project.rootPath);
     if (!root) continue;
     if (bestRoot !== null && root.length <= bestRoot.length) continue;
     if (normalized !== root && !normalized.startsWith(`${root}/`)) continue;
