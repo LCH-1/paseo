@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PluginExecutionApprovals } from "./store";
+import { PluginExecutionApprovals, verifySuiteClients } from "./store";
 import type { PluginExecutionApprovalStorage } from "./storage";
 
 class MemoryStorage implements PluginExecutionApprovalStorage {
@@ -403,5 +403,39 @@ describe("PluginExecutionApprovals", () => {
     await expect(approvals.setBypassEnabled(false)).resolves.toBeUndefined();
     expect(approvals.isBypassDisableUnsaved()).toBe(false);
     expect(values.has("@paseo:plugin-execution-approval-bypass")).toBe(false);
+  });
+});
+
+describe("Suite client verification", () => {
+  it("rejects unknown code, duplicate IDs and host-provided digests", async () => {
+    const forged = {
+      id: "aster",
+      clientBundle: "modified",
+      clientBundleHash: "ec79bf40d12cfc62c209bc1988ae34be00cf73bf12e9d0d24fdbb112bf944e9a",
+    };
+    expect((await verifySuiteClients([forged])).size).toBe(0);
+    expect((await verifySuiteClients([forged, forged])).size).toBe(0);
+  });
+  it("limits implicit approval to exact bytes, respects blocks and re-prompts after replacement", async () => {
+    const storage = new MemoryStorage();
+    const store = new PluginExecutionApprovals(storage);
+    await store.load();
+    const verified = new Map([["aster", "original"]]);
+    store.reconcileHostPlugins("a", ["aster"]);
+    store.reconcileHostPlugins("a", ["aster"], verified);
+    expect(store.getQueueState().current).toBeNull();
+    expect(store.isApproved("a", "aster", "original")).toBe(true);
+    expect(store.isApproved("a", "aster", "changed")).toBe(false);
+    expect(store.isApproved("a", "aster")).toBe(false);
+    expect(store.isApproved("b", "aster", "original")).toBe(false);
+    await store.flushPersistence();
+    expect(storage.writes).toBe(0);
+    store.reconcileHostPlugins("a", ["aster"]);
+    expect(store.getQueueState().current?.pluginId).toBe("aster");
+    store.setDecision("a", "aster", "declined");
+    store.reconcileHostPlugins("a", ["aster"], verified);
+    expect(store.isApproved("a", "aster", "original")).toBe(false);
+    store.clearHost("a");
+    expect(store.isApproved("a", "aster", "original")).toBe(false);
   });
 });

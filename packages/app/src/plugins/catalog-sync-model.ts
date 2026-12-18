@@ -2,7 +2,7 @@ import { CancelledError } from "@tanstack/react-query";
 import type { AudioEngine } from "@/audio";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { fetchProvidersSnapshot } from "@/data/providers-snapshot";
-import type { PluginExecutionApprovals } from "./execution-approval/store";
+import { type PluginExecutionApprovals, verifySuiteClients } from "./execution-approval/store";
 import type { PluginRegistry } from "./registry";
 import type { ServerChannel } from "./server-channel";
 import { pluginSettingsKey, pluginSettingsPrefix } from "./settings/query";
@@ -72,6 +72,7 @@ export function syncPluginCatalog({
   let cancelled = false;
   const abortController = new AbortController();
   let latestCatalog: CatalogPlugin[] | null = null;
+  let verified = new Map<string, string>();
   let applying = false;
   let refreshQueue = Promise.resolve();
   async function prepareProviderIcons() {
@@ -99,7 +100,8 @@ export function syncPluginCatalog({
             (entry) => Boolean(entry.clientBundle) && (registry.isCompatible?.(entry) ?? true),
           )
           .map((entry) => entry.id);
-        approvals.reconcileHostPlugins(serverId, promptableIds);
+        if (verified.size) approvals.reconcileHostPlugins(serverId, promptableIds, verified);
+        else approvals.reconcileHostPlugins(serverId, promptableIds);
       }
       registry.installCatalog(serverId, latestCatalog, { ...installationOptions, replacePluginId });
     } finally {
@@ -137,6 +139,8 @@ export function syncPluginCatalog({
             }
           }
         }
+        verified = await verifySuiteClients(catalog);
+        if (cancelled) return undefined;
         latestCatalog = catalog;
         applyCatalog(replacePluginId);
         registry.setCatalogStatus(serverId, "ready");

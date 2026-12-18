@@ -6,11 +6,8 @@ import { router, usePathname } from "expo-router";
 import { SidebarViewSlot } from "@/plugins/sidebar-view";
 import { useAddHost } from "@/hosts/add-host";
 import type { LucideIcon } from "lucide-react-native";
-import Archive from "lucide-react-native/icons/archive";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import GitBranch from "lucide-react-native/icons/git-branch";
-import Server from "lucide-react-native/icons/server";
-import Settings from "lucide-react-native/icons/settings";
 import { useTranslation } from "react-i18next";
 import {
   memo,
@@ -19,7 +16,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ComponentType,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -44,7 +40,6 @@ import {
   SIDEBAR_CONTENT_END_INSET,
   trailingRailMargin,
 } from "@/components/sidebar/sidebar-metrics";
-import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { SidebarListTopScrimProvider } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarToastRegion, SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { SidebarSelectionHost } from "@/sidebar-selection";
@@ -54,10 +49,7 @@ import {
   useVisibleSidebarNavItems,
 } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarFooterIconHighlight } from "@/components/sidebar/sidebar-footer-icon-highlight";
-import { SidebarHelpMenu } from "@/components/sidebar/sidebar-help-menu";
-import { SidebarHostPicker } from "@/components/sidebar/sidebar-host-picker";
 import { SidebarFooterOverflowMenu } from "@/components/sidebar/sidebar-footer-overflow-menu";
-import type { SidebarFooterAction } from "@/components/sidebar-footer-layout";
 import { ICON_BUTTON_SIZES, iconSizeFor, mapLayout } from "@/components/ui/control-geometry";
 import { iconButtonChromeHang, useIconButtonChromeStyle } from "@/components/ui/icon-button-chrome";
 import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
@@ -86,7 +78,6 @@ import {
   builtinSidebarNavShortcutAction,
   shownSidebarItems,
   useSidebarArrangement,
-  type BuiltinSidebarItemId,
 } from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { usePanelStore } from "@/stores/panel-store";
@@ -392,20 +383,44 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     desktopTopScrimHeight = hasDesktopNavRows ? SPACING[2] : SPACING[4];
   }
 
+  const menu = useMemo(
+    () =>
+      isCompactLayout ? null : (
+        <SidebarFooterOverflowMenu
+          labels={labels}
+          onArchived={handleArchived}
+          onSchedules={handleSchedules}
+          onSettings={handleSettings}
+          onAddHost={handleAddHost}
+          onManageHosts={handleManageHosts}
+          onOpenHostSettings={handleOpenHostSettings}
+        />
+      ),
+    [
+      isCompactLayout,
+      labels,
+      handleAddHost,
+      handleArchived,
+      handleManageHosts,
+      handleOpenHostSettings,
+      handleSchedules,
+      handleSettings,
+    ],
+  );
   const renderSidebarContent = useCallback(
     (phoneListTop: ReactNode) => {
-      let listLeading = (
-        <>
-          {phoneListTop}
-          <HistorySidebarRow onBeforeNavigate={closeSidebar} />
-        </>
-      ) as ReactNode;
-      if (!isCompactLayout) {
-        listLeading = hasDesktopNavRows ? undefined : desktopListTopGapNode;
-      }
+      const listLeading =
+        !isCompactLayout && !hasDesktopNavRows ? desktopListTopGapNode : undefined;
       return (
         <>
-          {!isCompactLayout ? <DesktopSidebarNavRows onBeforeNavigate={closeSidebar} /> : null}
+          {isCompactLayout ? (
+            <SidebarNavScroll>
+              {phoneListTop}
+              <HistorySidebarRow onBeforeNavigate={closeSidebar} />
+            </SidebarNavScroll>
+          ) : (
+            <DesktopSidebarNavRows onBeforeNavigate={closeSidebar} menu={menu} />
+          )}
 
           <SidebarListTopScrimProvider height={desktopTopScrimHeight}>
             <SidebarWorkspaceBody
@@ -423,13 +438,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
           {!isCompactLayout ? (
             <SidebarFooter
               handleOpenProject={handleOpenProject}
-              handleArchived={handleArchived}
-              handleSchedules={handleSchedules}
-              handleSettings={handleSettings}
               labels={labels}
-              handleAddHost={handleAddHost}
-              handleManageHosts={handleManageHosts}
-              handleOpenHostSettings={handleOpenHostSettings}
               onBeforeNavigate={closeSidebar}
             />
           ) : null}
@@ -441,16 +450,11 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
       closeGestureRef,
       closeSidebar,
       desktopTopScrimHeight,
-      handleAddHost,
-      handleArchived,
-      handleManageHosts,
-      handleOpenHostSettings,
       handleOpenProject,
-      handleSchedules,
-      handleSettings,
       hasDesktopNavRows,
       isCompactLayout,
       labels,
+      menu,
       openImportSession,
     ],
   );
@@ -507,7 +511,13 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
 
 type SidebarWorkspaceListProps = React.ComponentProps<typeof SidebarWorkspaceList>;
 
-function HistorySidebarRow({ onBeforeNavigate }: { onBeforeNavigate: () => void }) {
+function HistorySidebarRow({
+  onBeforeNavigate,
+  menu,
+}: {
+  onBeforeNavigate: () => void;
+  menu?: ReactNode;
+}) {
   const { t } = useTranslation();
   const pathname = usePathname();
   const active = pathname === "/sessions";
@@ -527,6 +537,7 @@ function HistorySidebarRow({ onBeforeNavigate }: { onBeforeNavigate: () => void 
         isActive={active}
         variant="compact"
         testID="sidebar-sessions"
+        trailing={menu}
         onPress={openHistory}
       />
       <SidebarHeaderRow
@@ -541,10 +552,16 @@ function HistorySidebarRow({ onBeforeNavigate }: { onBeforeNavigate: () => void 
   );
 }
 
-function DesktopSidebarNavRows({ onBeforeNavigate }: { onBeforeNavigate: () => void }) {
+function DesktopSidebarNavRows({
+  onBeforeNavigate,
+  menu,
+}: {
+  onBeforeNavigate: () => void;
+  menu: ReactNode;
+}) {
   return (
     <SidebarNavScroll>
-      <HistorySidebarRow onBeforeNavigate={onBeforeNavigate} />
+      <HistorySidebarRow onBeforeNavigate={onBeforeNavigate} menu={menu} />
       <SidebarNavRows style={styles.sidebarHeaderGroup} onBeforeNavigate={onBeforeNavigate} />
     </SidebarNavScroll>
   );
@@ -818,44 +835,6 @@ function FooterIconButton({
   );
 }
 
-function SidebarFooterHostPicker({
-  label,
-  onAddHost,
-  onManageHosts,
-  onOpenHostSettings,
-}: {
-  label: string;
-  onAddHost: () => void;
-  onManageHosts: () => void;
-  onOpenHostSettings: (serverId: string) => void;
-}) {
-  const triggerRef = useRef<View | null>(null);
-  const [isOpen, setIsOpen] = useState(false);
-  const handleOpen = useCallback(() => setIsOpen(true), []);
-
-  return (
-    <SidebarHostPicker
-      label={label}
-      open={isOpen}
-      onOpenChange={setIsOpen}
-      anchorRef={triggerRef}
-      onAddHost={onAddHost}
-      onManageHosts={onManageHosts}
-      onOpenHostSettings={onOpenHostSettings}
-    >
-      <FooterIconButton
-        buttonRef={triggerRef}
-        onPress={handleOpen}
-        testID="sidebar-hosts-trigger"
-        label={label}
-        icon={Server}
-        // Server's two boxes fill more of the square than the other glyphs.
-        iconSizeAdjustment={-1}
-      />
-    </SidebarHostPicker>
-  );
-}
-
 function IconTooltipContent({
   label,
   shortcutKeys,
@@ -873,110 +852,37 @@ function IconTooltipContent({
 
 export function SidebarFooter({
   handleOpenProject,
-  handleArchived,
-  handleSchedules,
-  handleSettings,
   labels,
-  handleAddHost,
-  handleManageHosts,
-  handleOpenHostSettings,
   onBeforeNavigate,
 }: {
   handleOpenProject: () => void;
-  handleArchived: () => void;
-  handleSchedules: () => void;
-  handleSettings: () => void;
-  labels: {
-    addProject: string;
-    archived: string;
-    hosts: string;
-    schedules: string;
-    settings: string;
-    searchHosts: string;
-    usage: string;
-  };
-  handleAddHost: () => void;
-  handleManageHosts: () => void;
-  handleOpenHostSettings: (serverId: string) => void;
+  labels: { addProject: string; usage: string };
   onBeforeNavigate?: () => void;
 }) {
   const newAgentKeys = useShortcutKeys("paseo/project.open");
-  const settingsKeys = useShortcutKeys("paseo/settings.toggle");
-  const { footerInlineActions: inline, footerOverflowActions: overflow } = useLeadingRegionLayout();
-  const isInline = (action: SidebarFooterAction) => inline.includes(action);
-
-  // One line of icons: Add project, Usage (unless the Usage item above opens it), Hosts,
-  // Schedules, Archived, then Help and Settings at the end. Actions that don't fit move behind
-  // a caret before Settings.
+  const { footerInlineActions, footerOverflowActions } = useLeadingRegionLayout();
+  const showUsageIcon =
+    footerInlineActions.includes("usage") || footerOverflowActions.includes("usage");
   return (
     <UsageSidebarRoot>
       <View style={styles.footerContainer} testID="sidebar-footer">
         <SidebarFooterRows onBeforeNavigate={onBeforeNavigate} />
         <View style={styles.sidebarFooter} testID="sidebar-footer-bottom-line">
-          {isInline("add-project") ? (
-            <FooterIconButton
-              onPress={handleOpenProject}
-              testID="sidebar-add-project"
-              label={labels.addProject}
-              icon={FolderPlus}
-              shortcutKeys={newAgentKeys}
-            />
-          ) : null}
-          {isInline("usage") ? <SidebarUsageIcon label={labels.usage} /> : null}
-          {isInline("hosts") ? (
-            <SidebarFooterHostPicker
-              label={labels.hosts}
-              onAddHost={handleAddHost}
-              onManageHosts={handleManageHosts}
-              onOpenHostSettings={handleOpenHostSettings}
-            />
-          ) : null}
-          {isInline("schedules") ? (
-            <FooterIconButton
-              onPress={handleSchedules}
-              testID="sidebar-schedules"
-              label={labels.schedules}
-              icon={builtinSidebarNavIcon("schedules")}
-            />
-          ) : null}
-          {isInline("archived") ? (
-            <FooterIconButton
-              onPress={handleArchived}
-              testID="sidebar-archived"
-              label={labels.archived}
-              icon={Archive}
-            />
-          ) : null}
-          <View style={styles.footerSpacer} />
-          {isInline("help") ? <SidebarHelpMenu /> : null}
-          {overflow.length > 0 ? (
-            <SidebarFooterOverflowMenu
-              actions={overflow}
-              labels={labels}
-              onAddProject={handleOpenProject}
-              onArchived={handleArchived}
-              onSchedules={handleSchedules}
-              onSettings={handleSettings}
-              onAddHost={handleAddHost}
-              onManageHosts={handleManageHosts}
-              onOpenHostSettings={handleOpenHostSettings}
-            />
-          ) : null}
-          {isInline("settings") ? (
-            <FooterIconButton
-              onPress={handleSettings}
-              testID="sidebar-settings"
-              label={labels.settings}
-              icon={Settings}
-              shortcutKeys={settingsKeys}
-            />
-          ) : null}
+          <FooterIconButton
+            onPress={handleOpenProject}
+            testID="sidebar-add-project"
+            label={labels.addProject}
+            icon={FolderPlus}
+            shortcutKeys={newAgentKeys}
+          />
+          <View style={styles.footerUsage} testID="sidebar-footer-usage">
+            {showUsageIcon ? <SidebarUsageIcon label={labels.usage} /> : <UsageSidebarItem />}
+          </View>
         </View>
       </View>
     </UsageSidebarRoot>
   );
 }
-
 function SidebarUsageIcon({ label }: { label: string }) {
   const openUsage = useOpenSidebarUsage();
   return (
@@ -989,37 +895,27 @@ function SidebarUsageIcon({ label }: { label: string }) {
   );
 }
 
-/** A row for each built-in item of the footer. */
-const FOOTER_BUILTIN_ROWS: Record<BuiltinSidebarItemId<"footer">, ComponentType> = {
-  usage: UsageSidebarItem,
-};
-
-/**
- * The footer rows in the user's `sidebarFooterItems` order: the Usage item and plugin rows. Each
- * row the user keeps on is there from the first frame, whatever its data.
- */
+// Keep contributed rows above the single, fixed project and usage row.
 function SidebarFooterRows({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
   const { arrangement } = useSidebarArrangement("wide");
   const rowsRef = useRef<View | null>(null);
-  const visibleItems = shownSidebarItems(arrangement.footer);
+  const visibleItems = shownSidebarItems(arrangement.footer).filter(
+    (item) => item.kind === "plugin",
+  );
   if (visibleItems.length === 0) return null;
   return (
     <>
       <View ref={rowsRef} collapsable={false} style={styles.footerRows}>
         {visibleItems.map((item) => {
-          if (item.kind === "plugin") {
-            return (
-              <PluginSidebarItem
-                key={item.key}
-                group={item.group}
-                section="footer"
-                fallbackAnchorRef={rowsRef}
-                onBeforeNavigate={onBeforeNavigate}
-              />
-            );
-          }
-          const Row = FOOTER_BUILTIN_ROWS[item.id];
-          return <Row key={item.key} />;
+          return (
+            <PluginSidebarItem
+              key={item.key}
+              group={item.group}
+              section="footer"
+              fallbackAnchorRef={rowsRef}
+              onBeforeNavigate={onBeforeNavigate}
+            />
+          );
         })}
       </View>
       <View style={styles.footerRowsSpacer} />
@@ -1027,34 +923,27 @@ function SidebarFooterRows({ onBeforeNavigate }: { onBeforeNavigate?: () => void
   );
 }
 
-// The capped, scrolling nav block above the wide list, with the divider below it. The divider is
-// a sibling because Unistyles does not patch the gesture-handler ScrollView.
 function SidebarNavScroll({ children }: { children: ReactNode }) {
-  return (
-    <>
-      {platformIsNative ? (
-        <GHScrollView
-          // Keep vertical scroll and the sidebar close pan mutually exclusive: whichever activates
-          // first cancels the other so slow vertical drift during a close drag never scrolls nav rows.
-          style={styles.navScroll}
-          showsVerticalScrollIndicator={false}
-          alwaysBounceVertical={false}
-          testID="sidebar-nav-scroll"
-        >
-          {children}
-        </GHScrollView>
-      ) : (
-        <ScrollView
-          style={styles.navScroll}
-          showsVerticalScrollIndicator={false}
-          alwaysBounceVertical={false}
-          testID="sidebar-nav-scroll"
-        >
-          {children}
-        </ScrollView>
-      )}
-      <SidebarSeparator testID="sidebar-nav-separator" />
-    </>
+  return platformIsNative ? (
+    <GHScrollView
+      // Keep vertical scroll and the sidebar close pan mutually exclusive: whichever activates
+      // first cancels the other so slow vertical drift during a close drag never scrolls nav rows.
+      style={styles.navScroll}
+      showsVerticalScrollIndicator={false}
+      alwaysBounceVertical={false}
+      testID="sidebar-nav-scroll"
+    >
+      {children}
+    </GHScrollView>
+  ) : (
+    <ScrollView
+      style={styles.navScroll}
+      showsVerticalScrollIndicator={false}
+      alwaysBounceVertical={false}
+      testID="sidebar-nav-scroll"
+    >
+      {children}
+    </ScrollView>
   );
 }
 
@@ -1145,11 +1034,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: FOOTER_ROW_PADDING,
     paddingVertical: theme.spacing[1.5],
   },
-  // Pushes Help and Settings to the end of the icon line.
-  footerSpacer: {
-    flex: 1,
-  },
-  // Usage and plugin rows sit above the footer's icon line, spaced like the header nav rows.
+  footerUsage: { minWidth: 0, flex: 1 },
+  // Plugin rows sit above the footer's icon line, spaced like the header nav rows.
   footerRows: {
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1.5],

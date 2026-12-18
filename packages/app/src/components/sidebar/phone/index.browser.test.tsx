@@ -1007,15 +1007,18 @@ describe("Phone sidebar usage strip", () => {
     await act(async () => {
       releaseReports({ reports: makeUsageReports(2) });
     });
-    await expect.poll(() => usage.getAttribute("aria-busy")).toBe("false");
-    expect(usage.querySelector('[data-testid="sidebar-usage-skeleton"]')).toBeNull();
     await expect
-      .poll(
-        () => container.querySelectorAll('[data-testid="sidebar-usage-pinned-value"]').length > 0,
+      .poll(() =>
+        container.querySelector('[data-testid="sidebar-usage"]')?.getAttribute("aria-busy"),
       )
+      .toBe("false");
+    const loaded = container.querySelector<HTMLElement>('[data-testid="sidebar-usage"]')!;
+    expect(loaded.querySelector('[data-testid="sidebar-usage-skeleton"]')).toBeNull();
+    await expect
+      .poll(() => container.querySelectorAll('[data-testid="sidebar-usage-meter"]').length > 0)
       .toBe(true);
 
-    expect(usage.getBoundingClientRect().height).toBeCloseTo(loadingUsageRect.height, 0.5);
+    expect(loaded.getBoundingClientRect().height).toBeCloseTo(loadingUsageRect.height, 0.5);
     expect(pluginsHeader.getBoundingClientRect().top).toBeCloseTo(loadingPluginsRect.top, 0.5);
     expect(workspacesTitle.getBoundingClientRect().top).toBeCloseTo(loadingWorkspacesTop, 0.5);
     const firstSource = container.querySelector<HTMLElement>(
@@ -1030,7 +1033,7 @@ describe("Phone sidebar usage strip", () => {
     expect(getTopOverlayLayer()).toBeGreaterThanOrEqual(20);
   });
 
-  it("holds 0px shift across 0-provider entry and multi-line wrapped summaries", async () => {
+  it("holds 0px shift across 0-provider entry and six account meters", async () => {
     pointerControl.setPointerMode("touch");
     let reports: UsageReportEntry[] = [];
     await act(async () => {
@@ -1058,8 +1061,7 @@ describe("Phone sidebar usage strip", () => {
       entry.container.remove();
     }
 
-    // Now simulate 6 providers wrapping onto two lines: settles at 44px max, and once remembered,
-    // a cold load with held reports holds the 44px height with 0px shift on Workspaces.
+    // The Suite keeps six account meters on a single touch row.
     reports = makeUsageReports(6);
     let releaseWrapped!: (result: { reports: UsageReportEntry[] }) => void;
     const wrappedPromise = new Promise<{ reports: UsageReportEntry[] }>((resolve) => {
@@ -1072,17 +1074,14 @@ describe("Phone sidebar usage strip", () => {
       });
     });
     const containerWrapped = await mountCompactSidebar();
-    const wrappedUsage = containerWrapped.querySelector<HTMLElement>(
-      '[data-testid="sidebar-usage"]',
-    )!;
     await expect
-      .poll(
-        () =>
-          containerWrapped.querySelectorAll('[data-testid="sidebar-usage-pinned-value"]').length,
-      )
+      .poll(() => containerWrapped.querySelectorAll('[data-testid="sidebar-usage-meter"]').length)
       .toBeGreaterThanOrEqual(4);
-    expect(wrappedUsage.getBoundingClientRect().height).toBeCloseTo(44, 0.5);
-    await expect.poll(() => useUsageSummaryLines.getState().lines).toBe(2);
+    expect(
+      containerWrapped.querySelector('[data-testid="sidebar-usage"]')!.getBoundingClientRect()
+        .height,
+    ).toBeCloseTo(44, 0.5);
+    await expect.poll(() => useUsageSummaryLines.getState().lines).toBe(1);
 
     // Unmount before remounting with held reports.
     for (const entry of mounted.splice(0)) {
@@ -1110,8 +1109,15 @@ describe("Phone sidebar usage strip", () => {
     await act(async () => {
       releaseWrapped({ reports });
     });
-    await expect.poll(() => reloadedUsage.getAttribute("aria-busy")).toBe("false");
-    expect(reloadedUsage.getBoundingClientRect().height).toBeCloseTo(44, 0.5);
+    await expect
+      .poll(() =>
+        containerReloaded.querySelector('[data-testid="sidebar-usage"]')?.getAttribute("aria-busy"),
+      )
+      .toBe("false");
+    expect(
+      containerReloaded.querySelector('[data-testid="sidebar-usage"]')!.getBoundingClientRect()
+        .height,
+    ).toBeCloseTo(44, 0.5);
     expect(reloadedWorkspacesTitle.getBoundingClientRect().top).toBeCloseTo(loadingTop, 0.5);
   });
 
@@ -1135,7 +1141,12 @@ describe("Phone sidebar usage strip", () => {
     const workspacesHeader = container.querySelector<HTMLElement>(
       '[data-testid="sidebar-workspaces-section-header"]',
     )!;
-    expect(workspacesHeader.getBoundingClientRect().top).toBeCloseTo(
+    const history = container.querySelector('[data-testid="sidebar-sessions"]')!;
+    const filters = container.querySelector('[data-testid="sidebar-activity-filter-section"]')!;
+    expect(workspacesHeader.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      filters.getBoundingClientRect().bottom,
+    );
+    expect(history.getBoundingClientRect().top).toBeCloseTo(
       leadingLine.getBoundingClientRect().bottom +
         parseFloat(getComputedStyle(leadingLine).marginBottom),
       0.5,

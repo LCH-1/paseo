@@ -205,7 +205,7 @@ export const PhoneListTopView = memo(function PhoneListTopView({
       </View>
       {showUsage ? (
         <View style={styles.usageStrip}>
-          <UsageSidebarItem />
+          <UsageSidebarItem phone />
         </View>
       ) : null}
       {hasPlugins ? (

@@ -114,6 +114,7 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   borderless: {
+    borderBottomWidth: 0,
     borderBottomColor: "transparent",
   },
 }));

@@ -1,3 +1,4 @@
+import { TOUCH_TARGET } from "@/components/ui/control-geometry";
 import {
   createContext,
   Fragment,
@@ -97,7 +98,7 @@ function useTypographyKey(): string {
   return `${uiBaseFontSize}:${uiFontFamily ?? ""}`;
 }
 
-export function UsageSidebarItem() {
+export function UsageSidebarItem({ phone = false }: { phone?: boolean }) {
   const { t } = useTranslation();
   const state = useUsageSidebarItemState();
   const openUsage = useOpenSidebarUsage();
@@ -108,6 +109,7 @@ export function UsageSidebarItem() {
   ) {
     return (
       <UsageGauges
+        phone={phone}
         sources={state.sources}
         label={t(builtinSidebarNavLabelKey("usage"))}
         errorLabel={t("providerUsage.refreshFailed")}
@@ -117,6 +119,7 @@ export function UsageSidebarItem() {
   }
   return (
     <UsageItemButton
+      phone={phone}
       label={t(builtinSidebarNavLabelKey("usage"))}
       state={state}
       errorLabel={t("providerUsage.refreshFailed")}
@@ -128,16 +131,26 @@ export function UsageSidebarItem() {
 
 /** Keep individual account shares, grouping only the provider icon. */
 export function UsageGauges({
+  phone = false,
   sources,
   label,
   errorLabel,
   onPress,
 }: {
+  phone?: boolean;
   sources: readonly PinnedUsageSource[];
   label: string;
   errorLabel: string;
   onPress: () => void;
 }) {
+  const gaugeTriggerStyle = useCallback(
+    ({ hovered }: HoverablePressState) => [
+      styles.trigger,
+      phone && styles.phoneTrigger,
+      hovered && styles.triggerHovered,
+    ],
+    [phone],
+  );
   const groups = new Map<string, PinnedUsageSource[]>();
   for (const source of sources) {
     const id = usageSourceIdentity(source.key.split(":")[0]!);
@@ -150,6 +163,7 @@ export function UsageGauges({
       <TooltipTrigger asChild>
         <Pressable
           testID="sidebar-usage"
+          aria-busy={false}
           accessibilityRole="button"
           accessibilityLabel={pinnedUsageLabel(label, sources, errorLabel)}
           onPress={onPress}
@@ -196,9 +210,6 @@ export function UsageGauges({
   );
 }
 
-function gaugeTriggerStyle({ hovered }: HoverablePressState) {
-  return [styles.trigger, hovered && styles.triggerHovered];
-}
 function renderGauge({ meter }: PinnedUsageValue) {
   return meter ? <UsageMeter percent={meter.percent} tone={meter.tone} /> : null;
 }
@@ -521,6 +532,7 @@ function UsageSummaryMeasureCopies({
  * whole. Until a summary is final, the loading line holds the row (see `useShownSummary`).
  */
 export const UsageItemButton = memo(function UsageItemButton({
+  phone = false,
   label,
   state,
   errorLabel,
@@ -531,6 +543,7 @@ export const UsageItemButton = memo(function UsageItemButton({
   state: UsageSidebarItemState;
   errorLabel: string;
   onPress: () => void;
+  phone?: boolean;
   typographyKey?: string;
 }) {
   const entry = state.kind === "entry";
@@ -540,10 +553,11 @@ export const UsageItemButton = memo(function UsageItemButton({
   const style = useCallback(
     (pressState: HoverablePressState) => [
       styles.trigger,
+      phone && styles.phoneTrigger,
       lines === 2 && styles.triggerTwoLines,
       pressState.hovered && styles.triggerHovered,
     ],
-    [lines],
+    [lines, phone],
   );
   const renderEntry = useCallback(
     (pressState: HoverablePressState) => (
@@ -653,6 +667,7 @@ const PinnedUsageLine = memo(function PinnedUsageLine({
 });
 
 const styles = StyleSheet.create((theme) => ({
+  phoneTrigger: { minHeight: TOUCH_TARGET },
   gaugeLine: { gap: theme.spacing[2] },
   share: { flex: 1, minWidth: 0 },
   details: { gap: theme.spacing[2], padding: theme.spacing[1] },

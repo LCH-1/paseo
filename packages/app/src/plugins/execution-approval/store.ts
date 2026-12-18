@@ -52,6 +52,8 @@ export class PluginExecutionApprovals {
   private nextRequestId = 1;
   private completedInBatch = 0;
   private hydrated = false;
+  private readFailed = false;
+  private readonly verified = new Map<string, Map<string, string>>();
   private bypass = false;
   private loadPromise: Promise<void> | null = null;
   /** Local edits recorded before storage hydration finishes win over older stored entries. */
@@ -150,7 +152,10 @@ export class PluginExecutionApprovals {
   }
 
   getEffectiveDecision(serverId: string, pluginId: string): PluginExecutionDecision | null {
-    return this.bypass ? null : this.getDecision(serverId, pluginId);
+    return this.bypass
+      ? null
+      : (this.getDecision(serverId, pluginId) ??
+          (this.verified.get(serverId)?.has(pluginId) ? "approved" : null));
   }
 
   getDecidedPluginIds(serverId: string): string[] {
@@ -158,7 +163,7 @@ export class PluginExecutionApprovals {
     return hostMap ? [...hostMap.keys()] : [];
   }
 
-  isApproved(serverId: string, pluginId: string): boolean {
+  isApproved(serverId: string, pluginId: string, bundle?: string | null): boolean {
     if (!this.hydrated) {
       if (this.preHydrationBypass === true) {
         return true;
@@ -171,15 +176,34 @@ export class PluginExecutionApprovals {
     if (this.bypass) {
       return true;
     }
-    return this.getDecision(serverId, pluginId) === "approved";
+    const decision = this.getDecision(serverId, pluginId);
+    if (decision !== null) return decision === "approved";
+    return !!bundle && this.verified.get(serverId)?.get(pluginId) === bundle;
   }
 
   /**
    * Aligns queued prompts for `serverId` with the host's current compatible client plugins.
    * Plugins no longer present are pruned; unreviewed plugins are enqueued in arrival order.
    */
-  reconcileHostPlugins(serverId: string, pluginIds: readonly string[]): void {
+  reconcileHostPlugins(
+    serverId: string,
+    pluginIds: readonly string[],
+    bundles?: ReadonlyMap<string, string>,
+  ): void {
     if (!this.hydrated) return;
+    const previous = this.verified.get(serverId);
+    const verified = new Map<string, string>();
+    if (!this.readFailed && bundles) {
+      for (const id of pluginIds) {
+        const bundle = bundles.get(id);
+        if (bundle) verified.set(id, bundle);
+      }
+    }
+    if (verified.size) this.verified.set(serverId, verified);
+    else this.verified.delete(serverId);
+    const visibilityChanged =
+      (previous?.size ?? 0) !== verified.size ||
+      Array.from(verified.keys()).some((id) => !previous?.has(id));
     if (this.bypass) {
       if (this.pruneQueue((item) => item.serverId === serverId)) {
         this.publish();
@@ -187,11 +211,14 @@ export class PluginExecutionApprovals {
       return;
     }
     const activeIds = new Set(pluginIds);
-    let changed = this.pruneQueue(
-      (item) => item.serverId === serverId && !activeIds.has(item.pluginId),
-    );
+    let changed =
+      this.pruneQueue(
+        (item) =>
+          item.serverId === serverId &&
+          (!activeIds.has(item.pluginId) || verified.has(item.pluginId)),
+      ) || visibilityChanged;
     for (const pluginId of pluginIds) {
-      if (this.getDecision(serverId, pluginId) !== null) continue;
+      if (this.getEffectiveDecision(serverId, pluginId) !== null) continue;
       if (this.queue.some((item) => item.serverId === serverId && item.pluginId === pluginId)) {
         continue;
       }
@@ -247,11 +274,12 @@ export class PluginExecutionApprovals {
 
   /** Clears a plugin's saved decision and any pending prompt (e.g. after explicit uninstall). */
   clearPlugin(serverId: string, pluginId: string): void {
+    const removedVerified = this.verified.get(serverId)?.delete(pluginId);
     const hadDecision = this.removeDecision(serverId, pluginId);
     const removedPending = this.pruneQueue(
       (item) => item.serverId === serverId && item.pluginId === pluginId,
     );
-    if (!hadDecision && !removedPending) return;
+    if (!removedVerified && !hadDecision && !removedPending) return;
     this.schedulePersist();
     this.publish();
   }
@@ -264,6 +292,8 @@ export class PluginExecutionApprovals {
   pruneHostPlugins(serverId: string, installedPluginIds: readonly string[]): void {
     if (!this.hydrated) return;
     const installed = new Set(installedPluginIds);
+    const bundles = this.verified.get(serverId);
+    for (const id of bundles?.keys() ?? []) if (!installed.has(id)) bundles?.delete(id);
     let hadDecision = false;
     const hostMap = this.decisions.get(serverId);
     if (hostMap) {
@@ -297,7 +327,8 @@ export class PluginExecutionApprovals {
         }
       }
     }
-    const hadDecisions = this.decisions.delete(serverId);
+    const hadDecisions = this.decisions.delete(serverId) || this.verified.has(serverId);
+    this.verified.delete(serverId);
     const removedPending = this.pruneQueue((item) => item.serverId === serverId);
     if (!hadDecisions && !removedPending) return;
     this.schedulePersist();
@@ -312,6 +343,7 @@ export class PluginExecutionApprovals {
   private async hydrate(): Promise<void> {
     const [loaded, loadedBypass] = await Promise.all([
       loadPluginExecutionApprovals(this.storage).catch((error) => {
+        this.readFailed = true;
         console.warn("[Plugins] Failed to load client execution approvals", error);
         return {} as StoredPluginExecutionApprovals;
       }),
@@ -439,4 +471,56 @@ export class PluginExecutionApprovals {
       listener();
     }
   }
+}
+
+// Compiled Suite clients for 0.21.6 and 0.12 hosts (Aster 0.3.38, Sync 0.6.11, Tabs 1.0.47).
+// Never grant persistent ID-based permission from these pins or trust a host-supplied digest.
+const suitePins = new Map<string, readonly string[]>([
+  [
+    "aster",
+    [
+      "ec79bf40d12cfc62c209bc1988ae34be00cf73bf12e9d0d24fdbb112bf944e9a",
+      "093eba899560ff2e09b61971efa089167ee23edb1ac320c863550b3bd24f9a27",
+    ],
+  ],
+  [
+    "settings-sync",
+    [
+      "0eac331cf1b2731bcb75e7415cb030c3f652471d6d161282443bddfae3525e1f",
+      "fd8ded120c4e04fbc1757ff79799493f690e1a0ee8e7e62685bb09a3fe3b723c",
+    ],
+  ],
+  [
+    "terminal-tabs",
+    [
+      "c5e01283ac801ad68c76f0464cf226babdc1bd1d975f19ae1aa1534516dfaa67",
+      "edd32b33d94c14408cd3cddce53098a43f8e070f1d1a5e1e9e4ef027c1fae520",
+    ],
+  ],
+]);
+export async function verifySuiteClients(
+  catalog: readonly { id: string; clientBundle?: string | null }[],
+) {
+  const verified = new Map<string, string>();
+  if (!globalThis.crypto?.subtle) return verified;
+  await Promise.all(
+    Array.from(suitePins, async ([id, pins]) => {
+      const matches = catalog.filter((entry) => entry.id === id);
+      const code = matches[0]?.clientBundle;
+      if (matches.length !== 1 || !code) return;
+      try {
+        const bytes = await globalThis.crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(code),
+        );
+        const digest = Array.from(new Uint8Array(bytes), (b) =>
+          b.toString(16).padStart(2, "0"),
+        ).join("");
+        if (pins.includes(digest)) verified.set(id, code);
+      } catch (error) {
+        console.warn("[Plugins] Suite client verification unavailable", error);
+      }
+    }),
+  );
+  return verified;
 }

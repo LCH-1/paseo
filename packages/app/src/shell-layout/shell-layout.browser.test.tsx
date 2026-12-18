@@ -131,16 +131,7 @@ function SidebarFooterHarness({ queryClient }: { queryClient: QueryClient }) {
     <TabRailProviders queryClient={queryClient}>
       <ViewportProvider>
         <ShellLayoutProvider intent={FOOTER_TEST_INTENT} reconcileOverlayStore={false}>
-          <SidebarFooter
-            handleOpenProject={NOOP}
-            handleSchedules={NOOP}
-            handleArchived={NOOP}
-            handleSettings={NOOP}
-            labels={FOOTER_LABELS}
-            handleAddHost={NOOP}
-            handleManageHosts={NOOP}
-            handleOpenHostSettings={NOOP}
-          />
+          <SidebarFooter handleOpenProject={NOOP} labels={FOOTER_LABELS} />
         </ShellLayoutProvider>
       </ViewportProvider>
     </TabRailProviders>
@@ -169,16 +160,7 @@ function SyncShellHarness({
     <TabRailProviders queryClient={queryClient}>
       <ViewportProvider>
         <ShellLayoutProvider intent={intent}>
-          <SidebarFooter
-            handleOpenProject={NOOP}
-            handleSchedules={NOOP}
-            handleArchived={NOOP}
-            handleSettings={NOOP}
-            labels={FOOTER_LABELS}
-            handleAddHost={NOOP}
-            handleManageHosts={NOOP}
-            handleOpenHostSettings={NOOP}
-          />
+          <SidebarFooter handleOpenProject={NOOP} labels={FOOTER_LABELS} />
           <AdaptiveWorkspaceChrome compactHeader={COMPACT_HEADER_LABEL}>
             {FULL_HEADER_LABEL}
           </AdaptiveWorkspaceChrome>
@@ -315,7 +297,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     expect(container.querySelector('[data-testid="header-compact"]')).toBeNull();
   });
 
-  it("renders real SidebarFooter inline buttons and overflow trigger on Frame 1 without an empty rowWidth=0 pass", async () => {
+  it("keeps only project and usage controls in the footer even at narrow widths", async () => {
     await setBrowserViewport(600, 800);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
@@ -323,14 +305,19 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       root.render(<SidebarFooterHarness queryClient={queryClient} />);
     });
 
-    // At 200px wide on touch (44px controls, 1px right border -> 199px), Frame 1 immediately
-    // renders add-project, hosts, overflow trigger, and settings without waiting for onLayout.
-    expect(container.querySelector('[data-testid="sidebar-add-project"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="sidebar-hosts-trigger"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="sidebar-footer-overflow"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="sidebar-settings"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="sidebar-usage-icon"]')).toBeNull();
-    expect(container.querySelector('[data-testid="sidebar-help"]')).toBeNull();
+    const line = container.querySelector('[data-testid="sidebar-footer-bottom-line"]')!;
+    expect(line.querySelector('[data-testid="sidebar-add-project"]')).not.toBeNull();
+    expect(line.querySelector('[data-testid="sidebar-footer-usage"]')).not.toBeNull();
+    for (const id of [
+      "hosts-trigger",
+      "settings",
+      "footer-overflow",
+      "help",
+      "archived",
+      "schedules",
+    ]) {
+      expect(container.querySelector('[data-testid="sidebar-' + id + '"]')).toBeNull();
+    }
   });
 
   it("mounts FloatingHeaderLayout with deterministic Frame-1 topOverlayInset (never bounces from 0)", async () => {
