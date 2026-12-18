@@ -5,6 +5,31 @@ import { openAgentRoute } from "../support/helpers/mock-agent";
 import { getServerId } from "../support/helpers/server-id";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 
+test("project context menu saves the project name across reload", async ({ page }) => {
+  const workspace = await seedWorkspace({ repoPrefix: "project-context-rename-" });
+  try {
+    await gotoAppShell(page);
+    const rows = page.getByTestId(/^sidebar-project-row-/);
+    const row = rows.filter({ hasText: workspace.projectDisplayName });
+    await expect(row).toBeVisible({ timeout: 30_000 });
+    await row.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Rename project", exact: true }).click();
+    const input = page.getByTestId(/^sidebar-project-rename-modal-.*-input$/);
+    await expect(input).toHaveValue(workspace.projectDisplayName);
+    await input.fill("Renamed project");
+    await page.getByTestId(/^sidebar-project-rename-modal-.*-submit$/).click();
+    const renamed = rows.filter({ hasText: "Renamed project" });
+    await expect(renamed).toBeVisible();
+    await expect(page.getByTestId(workspaceRowTestId(workspace.workspaceId))).toContainText(
+      workspace.workspaceName,
+    );
+    await page.reload();
+    await expect(renamed).toBeVisible({ timeout: 30_000 });
+  } finally {
+    await workspace.cleanup();
+  }
+});
+
 function workspaceRowTestId(workspaceId: string): string {
   return `sidebar-workspace-row-${getServerId()}:${workspaceId}`;
 }
