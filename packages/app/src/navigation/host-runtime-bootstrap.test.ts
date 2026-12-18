@@ -522,4 +522,31 @@ describe("host runtime app lifecycle", () => {
     page.dispatchEvent(new Event("online"));
     expect(visibility).toEqual([true, false, true, true]);
   });
+
+  it("rechecks a managed PWA on visible focus and resume without relying on AppState", () => {
+    const page = new EventTarget();
+    const document = Object.assign(new EventTarget(), {
+      visibilityState: "visible" as DocumentVisibilityState,
+    });
+    const changes: boolean[] = [];
+    const dispose = bindHostRuntimeAppState(
+      { setAppVisible: (visible) => changes.push(visible) },
+      { currentState: "background", addEventListener: () => ({ remove: () => {} }) },
+      page,
+      { isLocked: () => false, subscribe: () => () => {} },
+      document,
+    );
+    page.dispatchEvent(new Event("focus"));
+    document.visibilityState = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    page.dispatchEvent(new Event("focus"));
+    page.dispatchEvent(new Event("online"));
+    document.visibilityState = "visible";
+    document.dispatchEvent(new Event("resume"));
+    expect(changes).toEqual([true, true, false, true]);
+    dispose();
+    page.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("resume"));
+    expect(changes).toEqual([true, true, false, true]);
+  });
 });

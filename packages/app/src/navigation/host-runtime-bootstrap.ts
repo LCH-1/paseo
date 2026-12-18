@@ -271,6 +271,13 @@ export function resolveStartupRoute(input: ResolveStartupRouteInput): StartupRou
 }
 
 type PageLifecycleTarget = Pick<EventTarget, "addEventListener" | "removeEventListener">;
+type PageVisibilityTarget = PageLifecycleTarget & Pick<Document, "visibilityState">;
+
+function getManagedPageVisibility(): PageVisibilityTarget | null {
+  return process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY === "1" && typeof document !== "undefined"
+    ? document
+    : null;
+}
 
 function getPageLifecycleTarget(): PageLifecycleTarget | null {
   return typeof window !== "undefined" && typeof window.addEventListener === "function"
@@ -293,15 +300,19 @@ export function bindHostRuntimeAppState(
   appState: Pick<typeof AppState, "currentState" | "addEventListener">,
   page: PageLifecycleTarget | null = getPageLifecycleTarget(),
   screenLock: ScreenLockSource = desktopScreenLock,
+  visibility: PageVisibilityTarget | null = getManagedPageVisibility(),
 ): () => void {
   let state = appState.currentState;
   let pageHidden = false;
   // A window on a locked desktop session is hidden even when Chromium still calls it visible.
-  const isVisible = () => state === "active" && !pageHidden && !screenLock.isLocked();
+  const isVisible = () =>
+    (visibility ? visibility.visibilityState === "visible" : state === "active") &&
+    !pageHidden &&
+    !screenLock.isLocked();
   const publish = () => store.setAppVisible(isVisible());
   const subscription = appState.addEventListener("change", (nextState) => {
     state = nextState;
-    publish();
+    if (!visibility) publish();
   });
   const stopWatchingScreenLock = screenLock.subscribe(publish);
   // A closing window is about to lose whatever is still waiting to be written.
@@ -317,6 +328,11 @@ export function bindHostRuntimeAppState(
   const handleOnline = () => {
     if (isVisible()) store.setAppVisible(true);
   };
+  // Installed browser apps can regain focus without an AppState transition.
+  // An OS-frozen tab can also resume before a fresh visibility event arrives.
+  visibility?.addEventListener("visibilitychange", publish);
+  visibility?.addEventListener("resume", handleOnline);
+  if (visibility) page?.addEventListener("focus", handleOnline);
   page?.addEventListener("pagehide", handlePageHide);
   page?.addEventListener("pageshow", handlePageShow);
   page?.addEventListener("online", handleOnline);
@@ -327,5 +343,8 @@ export function bindHostRuntimeAppState(
     page?.removeEventListener("pagehide", handlePageHide);
     page?.removeEventListener("pageshow", handlePageShow);
     page?.removeEventListener("online", handleOnline);
+    visibility?.removeEventListener("visibilitychange", publish);
+    visibility?.removeEventListener("resume", handleOnline);
+    if (visibility) page?.removeEventListener("focus", handleOnline);
   };
 }
