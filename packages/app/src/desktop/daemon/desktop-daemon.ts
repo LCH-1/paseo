@@ -187,7 +187,21 @@ export async function getDesktopDaemonStatus(): Promise<DesktopDaemonStatus> {
 }
 
 export async function startDesktopDaemon(): Promise<DesktopDaemonStatus> {
-  return parseDesktopDaemonStatus(await invokeDesktopCommand("start_desktop_daemon"));
+  // Older Suite shells compare the installer version to the Core daemon version
+  // inside start_desktop_daemon and stop a healthy worker on every window reload.
+  // Serialize the probe and cold start across windows. Only an explicit stopped
+  // response permits startup; a failed probe must never double as a restart.
+  const ensureRunning = async () => {
+    const raw = await invokeDesktopCommand<unknown>("desktop_daemon_status");
+    const current = parseDesktopDaemonStatus(raw);
+    if (current.status !== "stopped") return current;
+    if (!isRecord(raw) || raw.status !== "stopped") {
+      throw new Error("Unable to confirm the local daemon is stopped.");
+    }
+    return parseDesktopDaemonStatus(await invokeDesktopCommand("start_desktop_daemon"));
+  };
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request("paseo-local-daemon-start", ensureRunning) : ensureRunning();
 }
 
 export async function stopDesktopDaemon(
