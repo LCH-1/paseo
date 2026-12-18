@@ -34,6 +34,7 @@ export interface PinnedUsageValue {
   shortLabel: string;
   /** Bare period token ("5h", "wk", "mo") used when full short labels overflow the sidebar row. */
   compactLabel: string;
+  resetsAt?: string;
   /** A window's share, under the user's used/remaining preference. Balances have no meter. */
   meter: { percent: number; tone: UsageTone } | null;
 }
@@ -173,6 +174,7 @@ function pinnedWindow(
     valueText: formatPct(percent),
     shortLabel,
     compactLabel: compactShortLabel(shortLabel),
+    ...(window.resetsAt ? { resetsAt: window.resetsAt } : {}),
     meter: { percent, tone: windowTone(window) },
   };
 }

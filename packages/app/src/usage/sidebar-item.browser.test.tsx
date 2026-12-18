@@ -5,7 +5,7 @@ import { View } from "react-native";
 import { i18n } from "@/i18n/i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PinnedUsageSource, UsageSidebarItemState } from "./pinned";
-import { UsageItemButton } from "./sidebar-item";
+import { UsageGauges, UsageItemButton } from "./sidebar-item";
 import { useUsageSummaryLines } from "./summary-lines";
 
 beforeEach(() => vi.stubGlobal("React", React));
@@ -280,4 +280,20 @@ describe("UsageItemButton measurement and hover stability", () => {
     expect(twoLineSkeleton.children.length).toBe(2);
     expect(trigger.getBoundingClientRect().height).toBeCloseTo(44, 0.5);
   });
+});
+
+it("keeps a separate gauge per account and groups icons even on narrow sidebars", () => {
+  const accounts = ["claude:first", "claude:second", "codex:third"].map((key) =>
+    Object.assign(makeSource("31%"), { key }),
+  );
+  const container = mount(
+    <View style={WIDTH_90}>
+      <UsageGauges sources={accounts} label="Usage" errorLabel="Error" onPress={NOOP} />
+    </View>,
+  );
+  expect(container.querySelectorAll('[data-testid="sidebar-usage-source"]')).toHaveLength(2);
+  const meters = container.querySelectorAll('[data-testid="sidebar-usage-meter"]');
+  expect(meters).toHaveLength(3);
+  for (const meter of meters) expect(meter.getBoundingClientRect().width).toBeGreaterThan(0);
+  expect(container.textContent).not.toContain("31%");
 });

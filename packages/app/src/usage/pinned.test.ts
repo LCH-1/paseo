@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_USAGE_PREFERENCES, type UsagePreferences } from "./preferences";
+import {
+  uniqueUsageReports,
+  DEFAULT_USAGE_PREFERENCES,
+  type UsagePreferences,
+} from "./preferences";
 import {
   canPinBalance,
   choosePinnedUsageLayout,
@@ -593,5 +597,32 @@ describe("pinned balances", () => {
     expect(
       resolvePinnedUsage([codexCredits], preferences([{ sourceId: "codex", balanceId: "empty" }])),
     ).toEqual([]);
+  });
+});
+
+describe("Suite alias reports", () => {
+  const win = { ...claude, sourceId: "claude-windows", id: "claude-windows:default" };
+  const profile = { ...claude, sourceId: "claude-profiles", id: "claude-profiles:default" };
+  const second = { ...claude, id: "claude:second.org" };
+  it("deduplicates all three aliases in any order without merging another org or provider", () => {
+    expect(uniqueUsageReports([win, profile, second, claude, codex])).toEqual([
+      claude,
+      second,
+      codex,
+    ]);
+    expect(uniqueUsageReports([claude, win, profile])).toEqual([claude]);
+    expect(uniqueUsageReports([profile])).toEqual([profile]);
+  });
+  it("keeps the successful alias and its refresh id when the primary is missing", () => {
+    expect(uniqueUsageReports([{ ...claude, report: { status: "not_fetched" } }, win])).toEqual([
+      win,
+    ]);
+  });
+  it("uses old pins and card visibility on the canonical entry", () => {
+    const prefs = preferences([{ sourceId: win.sourceId, windowId: "weekly" }]);
+    expect(windows([claude, second], prefs)).toHaveLength(2);
+    expect(
+      windows([claude, second], { ...prefs, cardVisibility: { [win.id]: false } }),
+    ).toHaveLength(1);
   });
 });

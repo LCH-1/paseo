@@ -22,6 +22,7 @@ import {
 } from "@/runtime/host-runtime";
 import { useSessionStore, type SessionState } from "@/stores/session-store";
 import { useUsageSetting } from "./setting";
+import { uniqueUsageReports } from "./preferences";
 import { usageCopy } from "./copy";
 import {
   acknowledgeDeferredRefresh,
@@ -228,7 +229,11 @@ function toQueryState(query: {
   error: unknown;
   isFetching: boolean;
 }): UsageQueryState {
-  return { data: query.data, error: query.error, isFetching: query.isFetching };
+  return {
+    data: query.data && uniqueUsageReports(query.data),
+    error: query.error,
+    isFetching: query.isFetching,
+  };
 }
 
 /** Usage reports for one host, as shown on its settings page. */
@@ -298,12 +303,16 @@ export function useUsageHostReports({ serverId, shouldPoll = false }: UsageHostR
     refetchInterval: shouldPoll ? pollDelay : false,
   });
   useLiveUsageReports(serverId, setting.enabled);
+  const visibleReports = useMemo(
+    () => (query.data ? uniqueUsageReports(query.data) : NO_REPORTS),
+    [query.data],
+  );
   if (serverId === null || !setting.ready) {
     return { reports: NO_REPORTS, settled: serverId === null };
   }
   if (!setting.enabled) return { reports: NO_REPORTS, settled: true };
   return {
-    reports: query.data ?? NO_REPORTS,
+    reports: visibleReports,
     settled: query.dataUpdatedAt > 0 || query.errorUpdatedAt > 0,
   };
 }

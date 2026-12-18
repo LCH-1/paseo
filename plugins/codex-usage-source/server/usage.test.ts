@@ -1002,3 +1002,39 @@ test("suppresses local Codex credentials for env-token overrides and wrapper com
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test("Aster managed stock CLI reports host usage only, retaining isolation checks", async () => {
+  const proxy = "/release/plugins/aster/server/codex-proxy.mjs";
+  const stock = "/home/test/.paseo/aster/tools/codex-0.177.4/bin/codex";
+  const env = { HOME: fixtureHome, CODEX_HOME: fixtureHome };
+  const launch = { command: "node", args: [proxy, JSON.stringify([stock])], env };
+  const globalUsage = (input: typeof launch) =>
+    discover({ kind: "global", launch: input }, { home: fixtureHome, env });
+  expect(await globalUsage(launch)).toHaveLength(1);
+  expect(
+    await globalUsage({
+      command: "powershell.exe",
+      args: [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "C:/Users/Test/.paseo/aster/codex-node.ps1",
+        proxy,
+        JSON.stringify(["C:/Users/Test/.paseo/aster/tools/codex-0.177.4/codex.cmd"]),
+      ],
+      env,
+    }),
+  ).toHaveLength(1);
+  expect(await globalUsage({ ...launch, env: { ...env, CODEX_API_KEY: "test" } })).toHaveLength(0);
+  for (const args of [
+    [proxy, "invalid"],
+    [proxy, JSON.stringify([stock, "--profile", "another"])],
+    ["/other/codex-proxy.mjs", JSON.stringify([stock])],
+    [proxy, JSON.stringify(["/usr/bin/custom"])],
+  ]) {
+    expect(await globalUsage({ ...launch, args })).toHaveLength(0);
+  }
+});

@@ -12,6 +12,7 @@ import {
 import { useTranslation } from "react-i18next";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
 import {
+  Pressable,
   Text,
   useWindowDimensions,
   View,
@@ -47,6 +48,9 @@ import {
   type UsageSidebarItemState,
 } from "./pinned";
 import { useUsageSummaryLines, type UsageSummaryLines } from "./summary-lines";
+import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
+import { usageSourceIdentity } from "./preferences";
+import { formatResetLabel, formatResetTime } from "./format";
 import { UsageModal } from "./usage-modal";
 
 const ThemedTriangleAlert = withUnistyles(TriangleAlert);
@@ -71,7 +75,7 @@ function useUsageSidebarItemState(): UsageSidebarItemState {
   });
   const { preferences } = useUsageDisplay(reports);
   const sources = useMemo(
-    () => resolvePinnedUsage(reports, preferences, t),
+    () => resolvePinnedUsage(reports, { ...preferences, displayAs: "used" }, t),
     [preferences, reports, t],
   );
   return useMemo(
@@ -98,6 +102,19 @@ export function UsageSidebarItem() {
   const state = useUsageSidebarItemState();
   const openUsage = useOpenSidebarUsage();
   const typographyKey = useTypographyKey();
+  if (
+    state.kind === "summary" &&
+    state.sources.every((source) => source.values.every((value) => value.meter))
+  ) {
+    return (
+      <UsageGauges
+        sources={state.sources}
+        label={t(builtinSidebarNavLabelKey("usage"))}
+        errorLabel={t("providerUsage.refreshFailed")}
+        onPress={openUsage}
+      />
+    );
+  }
   return (
     <UsageItemButton
       label={t(builtinSidebarNavLabelKey("usage"))}
@@ -106,6 +123,116 @@ export function UsageSidebarItem() {
       onPress={openUsage}
       typographyKey={typographyKey}
     />
+  );
+}
+
+/** Keep individual account shares, grouping only the provider icon. */
+export function UsageGauges({
+  sources,
+  label,
+  errorLabel,
+  onPress,
+}: {
+  sources: readonly PinnedUsageSource[];
+  label: string;
+  errorLabel: string;
+  onPress: () => void;
+}) {
+  const groups = new Map<string, PinnedUsageSource[]>();
+  for (const source of sources) {
+    const id = usageSourceIdentity(source.key.split(":")[0]!);
+    const group = groups.get(id) ?? [];
+    group.push(source);
+    groups.set(id, group);
+  }
+  return (
+    <Tooltip delayDuration={250}>
+      <TooltipTrigger asChild>
+        <Pressable
+          testID="sidebar-usage"
+          accessibilityRole="button"
+          accessibilityLabel={pinnedUsageLabel(label, sources, errorLabel)}
+          onPress={onPress}
+          style={gaugeTriggerStyle}
+        >
+          <View style={[styles.line, styles.gaugeLine]}>
+            {[...groups].map(([id, accounts]) => (
+              <Fragment key={id}>
+                <View testID="sidebar-usage-source">
+                  <UsageSourceIcon svg={accounts[0]!.icon} size={SOURCE_ICON_SIZE} />
+                </View>
+                {accounts.map((account) => (
+                  <Fragment key={account.key}>
+                    {account.hasError ? (
+                      <ThemedTriangleAlert size={12} uniProps={errorIconColor} />
+                    ) : null}
+                    {account.values.map((value) => (
+                      <View
+                        key={value.key}
+                        testID="sidebar-usage-meter"
+                        accessibilityLabel={value.label}
+                        style={styles.share}
+                      >
+                        {renderGauge(value)}
+                      </View>
+                    ))}
+                  </Fragment>
+                ))}
+              </Fragment>
+            ))}
+          </View>
+        </Pressable>
+      </TooltipTrigger>
+      <TooltipContent
+        side="top"
+        align="start"
+        offset={8}
+        maxWidth={430}
+        testID="sidebar-usage-details"
+      >
+        <UsageGaugeDetails sources={[...groups.values()].flat()} errorLabel={errorLabel} />
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function gaugeTriggerStyle({ hovered }: HoverablePressState) {
+  return [styles.trigger, hovered && styles.triggerHovered];
+}
+function renderGauge({ meter }: PinnedUsageValue) {
+  return meter ? <UsageMeter percent={meter.percent} tone={meter.tone} /> : null;
+}
+function UsageGaugeDetails({
+  sources,
+  errorLabel,
+}: {
+  sources: readonly PinnedUsageSource[];
+  errorLabel: string;
+}) {
+  const { t } = useTranslation();
+  const now = Date.now();
+  return (
+    <View style={styles.details}>
+      {sources.map((source) => (
+        <View key={source.key}>
+          {source.values.map((value) => {
+            const reset = [
+              formatResetLabel(value.resetsAt, source.hasError, now, t),
+              formatResetTime(value.resetsAt, now, t),
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            return (
+              <View key={value.key}>
+                <Text style={styles.detailLabel}>{value.label}</Text>
+                {reset ? <Text style={styles.detailTime}>{reset}</Text> : null}
+              </View>
+            );
+          })}
+          {source.hasError ? <Text style={styles.detailTime}>{errorLabel}</Text> : null}
+        </View>
+      ))}
+    </View>
   );
 }
 
@@ -526,6 +653,11 @@ const PinnedUsageLine = memo(function PinnedUsageLine({
 });
 
 const styles = StyleSheet.create((theme) => ({
+  gaugeLine: { gap: theme.spacing[2] },
+  share: { flex: 1, minWidth: 0 },
+  details: { gap: theme.spacing[2], padding: theme.spacing[1] },
+  detailLabel: { color: theme.colors.foreground, fontSize: 13, fontWeight: "600" },
+  detailTime: { color: theme.colors.foregroundMuted, fontSize: 12 },
   container: {
     width: "100%",
     overflow: "hidden",

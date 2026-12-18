@@ -96,8 +96,37 @@ function isWindowPin(pin: UsagePin): pin is UsageWindowPin {
   return "windowId" in pin;
 }
 
+// Older Windows hosts and Aster can report the same login under another source.
+// Only the source prefix is interchangeable. The entire account/org key must match.
+export function usageSourceIdentity(id: string): string {
+  return id === "claude-windows" || id === "claude-profiles" ? "claude" : id;
+}
+function cardIdentity(id: string): string {
+  return id.replace(/^claude-(?:windows|profiles):(?=.)/, "claude:");
+}
+
+/** Project one host's cache for display. Keep real IDs in the cache for targeted refreshes. */
+export function uniqueUsageReports(reports: readonly UsageReportEntry[]): UsageReportEntry[] {
+  const matches = new Map<string, UsageReportEntry>();
+  for (const entry of reports) {
+    const key = entry.id.startsWith(entry.sourceId + ":") ? cardIdentity(entry.id) : entry.id;
+    const prior = matches.get(key);
+    if (
+      !prior ||
+      score(entry) > score(prior) ||
+      (score(entry) === score(prior) && entry.sourceId === "claude")
+    )
+      matches.set(key, entry);
+  }
+  return [...matches.values()];
+}
+function score(entry: UsageReportEntry) {
+  if (entry.report.status === "available") return 2;
+  return entry.lastSuccessful ? 1 : 0;
+}
+
 export function sameUsagePin(a: UsagePin, b: UsagePin): boolean {
-  if (a.sourceId !== b.sourceId) return false;
+  if (usageSourceIdentity(a.sourceId) !== usageSourceIdentity(b.sourceId)) return false;
   if (isWindowPin(a)) return isWindowPin(b) && a.windowId === b.windowId;
   return !isWindowPin(b) && a.balanceId === b.balanceId;
 }
@@ -178,10 +207,10 @@ export function arrangeUsageReports(
   reports: readonly UsageReportEntry[],
   preferences: UsagePreferences,
 ): UsageReportEntry[] {
-  const rank = new Map(preferences.cardOrder.map((id, index) => [id, index]));
+  const rank = new Map(preferences.cardOrder.map((id, index) => [cardIdentity(id), index]));
   return [...reports].sort((a, b) => {
-    const rankA = rank.get(a.id);
-    const rankB = rank.get(b.id);
+    const rankA = rank.get(cardIdentity(a.id));
+    const rankB = rank.get(cardIdentity(b.id));
     if (rankA !== undefined && rankB !== undefined) return rankA - rankB;
     if (rankA !== undefined) return -1;
     if (rankB !== undefined) return 1;
@@ -233,7 +262,13 @@ export function isUsageCardOn(
   preferences: UsagePreferences,
   entry: Pick<UsageReportEntry, "id" | "defaultEnabled">,
 ): boolean {
-  const explicit = preferences.cardVisibility[entry.id];
+  const id = cardIdentity(entry.id);
+  const explicit =
+    preferences.cardVisibility[id] ??
+    (id.startsWith("claude:")
+      ? (preferences.cardVisibility[id.replace("claude:", "claude-windows:")] ??
+        preferences.cardVisibility[id.replace("claude:", "claude-profiles:")])
+      : undefined);
   if (explicit !== undefined) return explicit;
   return entry.defaultEnabled !== false;
 }
@@ -245,6 +280,6 @@ export function setUsageCardOn(
 ): UsagePreferences {
   return {
     ...preferences,
-    cardVisibility: { ...preferences.cardVisibility, [reportId]: on },
+    cardVisibility: { ...preferences.cardVisibility, [cardIdentity(reportId)]: on },
   };
 }

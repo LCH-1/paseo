@@ -117,6 +117,39 @@ export async function discover(
   return present;
 }
 
+// Aster wraps the stock CLI to route sessions. Only unwrap its exact managed
+// invocation for host usage. A session can be routed to a different account.
+function hostUsageLaunch(launch: UsageScope["launch"]) {
+  if (!launch) return launch;
+  const { args, command } = launch;
+  const slash = (s: string) => s.replaceAll("\\", "/");
+  const binary = slash(command).split("/").pop()?.toLowerCase();
+  const node = (binary === "node" || binary === "node.exe") && args.length === 2;
+  const windows =
+    binary === "powershell.exe" &&
+    args.length === 9 &&
+    args.slice(0, 6).join(" ") ===
+      "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File" &&
+    slash(args[6]!).endsWith("/.paseo/aster/codex-node.ps1");
+  if (!(node || windows) || !slash(args.at(-2)!).endsWith("/plugins/aster/server/codex-proxy.mjs"))
+    return launch;
+  try {
+    const original: unknown = JSON.parse(args.at(-1)!);
+    if (
+      Array.isArray(original) &&
+      original.length === 1 &&
+      typeof original[0] === "string" &&
+      /\/\.paseo\/aster\/tools\/codex-[\d.]+\/(?:bin\/)?codex(?:\.cmd|\.exe)?$/.test(
+        slash(original[0]),
+      )
+    )
+      return { ...launch, command: original[0], args: [] };
+  } catch {
+    /* Unknown launcher: keep wrapper suppression. */
+  }
+  return launch;
+}
+
 function globalRoutes(
   scope: Extract<UsageScope, { kind: "global" }>,
   lookup: StoreLookup,
@@ -126,7 +159,7 @@ function globalRoutes(
   const codexEnv = scope.launch ? { ...lookup.env, ...scope.launch.env } : env;
   const codexHome = scope.launch ? codexEnv.HOME || codexEnv.USERPROFILE || home : home;
   const candidates: CodexUsageInput[] = [];
-  if (!shouldSuppressLocalCodexAuth(codexEnv, scope.launch)) {
+  if (!shouldSuppressLocalCodexAuth(codexEnv, hostUsageLaunch(scope.launch))) {
     const paths = [
       ...(codexEnv.CODEX_HOME ? [join(codexEnv.CODEX_HOME, "auth.json")] : []),
       join(codexHome, ".codex", "auth.json"),
