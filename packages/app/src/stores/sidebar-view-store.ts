@@ -7,7 +7,7 @@ import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 
 /** "none" is one flat list with no group headers. */
-export type SidebarGroupMode = "project" | "status" | "none";
+export type SidebarGroupMode = "host" | "project" | "status" | "none";
 
 const SIDEBAR_VIEW_STORAGE_KEY = "sidebar-view";
 const LEGACY_SIDEBAR_GROUP_MODE_STORAGE_KEY = "sidebar-group-mode";
@@ -88,7 +88,7 @@ interface SidebarViewPersistedState {
   labelFilter: SidebarLabelFilter;
 }
 
-const PersistedSidebarGroupModeSchema = z.enum(["project", "status", "none", "label"]);
+const PersistedSidebarGroupModeSchema = z.enum(["host", "project", "status", "none", "label"]);
 const SidebarLabelFilterSchema = z.object({
   labels: z.array(z.string()),
 });
@@ -115,12 +115,15 @@ function readLegacyGroupMode(persistedState: SidebarViewStorageState): SidebarGr
 
   const modes = Object.values(groupModeByServerId);
   if (modes.length === 0) return null;
+  if (modes.includes("host")) return "host";
   return modes.includes("status") ? "status" : "project";
 }
 
 // A persisted legacy `"label"` value folds to project.
 function readGroupMode(groupMode: SidebarViewStorageState["groupMode"]): SidebarGroupMode {
-  return groupMode === "status" || groupMode === "none" ? groupMode : "project";
+  return groupMode === "host" || groupMode === "status" || groupMode === "none"
+    ? groupMode
+    : "project";
 }
 
 // Reads the host filter from any persisted shape: the current `hostFilters` array, or the
@@ -203,7 +206,7 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
   persist(
     (set) => ({
       showBackground: false,
-      groupMode: "project",
+      groupMode: "host",
       workspaceSort: "created",
       hostFilters: [],
       projectFilters: [],

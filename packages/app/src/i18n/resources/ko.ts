@@ -1402,6 +1402,9 @@ export const ko: TranslationResources = {
         updateHost: "작업 공간을 정렬하려면 호스트를 업데이트하세요",
       },
       grouping: {
+        expandAll: "다 열기",
+        collapseAll: "다 접기",
+        host: "호스트별 프로젝트",
         label: "그룹화",
         project: "프로젝트",
         status: "상태",

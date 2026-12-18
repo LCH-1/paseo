@@ -1379,6 +1379,9 @@ export const ar: TranslationResources = {
         updateHost: "حدّث المضيفين لترتيب مساحات العمل",
       },
       grouping: {
+        host: "المشاريع حسب المضيف",
+        expandAll: "توسيع الكل",
+        collapseAll: "طي الكل",
         label: "التجميع",
         project: "المشروع",
         status: "الحالة",

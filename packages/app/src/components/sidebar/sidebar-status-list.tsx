@@ -784,10 +784,6 @@ function StatusWorkspaceRowWithMenu({
     clipboard.copyPath(workspace);
   }, [clipboard, workspace]);
 
-  const handleCopyBranchName = useCallback(() => {
-    clipboard.copyBranchName(workspace);
-  }, [clipboard, workspace]);
-
   const isPinned = workspace.pinnedAt != null;
   const handleTogglePin = useCallback(() => {
     onToggleWorkspacePin(workspace);
@@ -830,7 +826,6 @@ function StatusWorkspaceRowWithMenu({
         archivePendingLabel={t("sidebar.workspace.actions.archiving")}
         onSelectWorkspace={handleSelectWorkspace}
         onArchive={handleArchive}
-        onCopyBranchName={workspace.projectKind === "git" ? handleCopyBranchName : undefined}
         onCopyPath={handleCopyPath}
         onRename={rename.begin}
         titleEditor={rename.titleEditor}
@@ -865,7 +860,6 @@ interface StatusWorkspaceRowInnerProps {
   archivePendingLabel?: string;
   onSelectWorkspace?: () => void;
   onArchive?: () => void;
-  onCopyBranchName?: () => void;
   onCopyPath?: () => void;
   onRename?: () => void;
   /** Present while the row is renamed in place: the row stops pressing, dragging and hovering. */
@@ -914,7 +908,6 @@ function StatusWorkspaceRowInnerContent({
   archivePendingLabel,
   onSelectWorkspace,
   onArchive,
-  onCopyBranchName,
   onCopyPath,
   onRename,
   titleEditor = null,
@@ -1034,7 +1027,6 @@ function StatusWorkspaceRowInnerContent({
               serviceSummary={serviceSummary}
               workspaceKey={workspace.workspaceKey}
               onCopyPath={onCopyPath}
-              onCopyBranchName={onCopyBranchName}
               onRename={onRename}
               onMarkAsRead={onMarkAsRead}
               onMarkAsUnread={onMarkAsUnread}
@@ -1094,7 +1086,6 @@ function StatusWorkspaceRowInnerContent({
                     isPinned={isPinned}
                     onTogglePin={onTogglePin}
                     onCopyPath={onCopyPath}
-                    onCopyBranchName={onCopyBranchName}
                     onRename={onRename}
                     onMarkAsRead={onMarkAsRead}
                     onMarkAsUnread={onMarkAsUnread}
@@ -1129,7 +1120,6 @@ function StatusWorkspaceActionSlot({
   isPinned,
   onTogglePin,
   onCopyPath,
-  onCopyBranchName,
   onRename,
   onMarkAsRead,
   onMarkAsUnread,
@@ -1152,7 +1142,6 @@ function StatusWorkspaceActionSlot({
   isPinned?: boolean;
   onTogglePin?: () => void;
   onCopyPath?: () => void;
-  onCopyBranchName?: () => void;
   onRename?: () => void;
   onMarkAsRead?: () => void;
   onMarkAsUnread?: () => void;
@@ -1188,7 +1177,6 @@ function StatusWorkspaceActionSlot({
             workspaceId={workspace.workspaceId}
             workspaceLabels={workspace.labels}
             onCopyPath={onCopyPath}
-            onCopyBranchName={onCopyBranchName}
             onRename={onRename}
             onMarkAsRead={onMarkAsRead}
             onMarkAsUnread={onMarkAsUnread}

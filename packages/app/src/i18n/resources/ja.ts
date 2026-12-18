@@ -1388,6 +1388,9 @@ export const ja: TranslationResources = {
         updateHost: "ワークスペースを並べ替えるにはホストを更新してください",
       },
       grouping: {
+        host: "ホスト別プロジェクト",
+        expandAll: "すべて展開",
+        collapseAll: "すべて折りたたむ",
         label: "グループ化",
         project: "プロジェクト",
         status: "ステータス",

@@ -183,6 +183,7 @@ function buildWorkspaceGroups(
   unpinnedWorkspaces: SidebarWorkspaceEntry[],
 ): SidebarWorkspaceGroup[] {
   switch (input.groupMode) {
+    case "host":
     case "project":
       return EMPTY_WORKSPACE_GROUPS;
     case "status":

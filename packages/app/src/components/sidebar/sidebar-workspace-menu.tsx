@@ -127,7 +127,6 @@ export interface SidebarWorkspaceMenuProps {
   workspaceId?: string;
   workspaceLabels?: readonly string[];
   onCopyPath?: () => void;
-  onCopyBranchName?: () => void;
   onRename?: () => void;
   onMarkAsRead?: () => void;
   onMarkAsUnread?: () => void;
@@ -176,7 +175,6 @@ function SidebarWorkspaceMenuItems({
   serverId,
   workspaceId,
   onCopyPath,
-  onCopyBranchName,
   onRename,
   onMarkAsRead,
   onMarkAsUnread,
@@ -210,16 +208,6 @@ function SidebarWorkspaceMenuItems({
           onSelect={onCopyPath}
         >
           {t("sidebar.workspace.actions.copyPath")}
-        </WorkspaceMenuItem>
-      ) : null}
-      {onCopyBranchName ? (
-        <WorkspaceMenuItem
-          surface={surface}
-          testID={`sidebar-workspace-menu-copy-branch-name-${workspaceKey}`}
-          leading={copyLeadingIcon}
-          onSelect={onCopyBranchName}
-        >
-          {t("sidebar.workspace.actions.copyBranchName")}
         </WorkspaceMenuItem>
       ) : null}
       {onRename ? (
@@ -310,7 +298,6 @@ export function SidebarWorkspaceMenu({
   workspaceId,
   workspaceLabels,
   onCopyPath,
-  onCopyBranchName,
   onRename,
   onMarkAsRead,
   onMarkAsUnread,
@@ -357,7 +344,6 @@ export function SidebarWorkspaceMenu({
           workspaceId={workspaceId}
           workspaceLabels={workspaceLabels}
           onCopyPath={onCopyPath}
-          onCopyBranchName={onCopyBranchName}
           onRename={onRename}
           onMarkAsRead={onMarkAsRead}
           onMarkAsUnread={onMarkAsUnread}
@@ -391,7 +377,6 @@ export function SidebarWorkspaceContextMenu({
   serviceSummary,
   workspaceKey,
   onCopyPath,
-  onCopyBranchName,
   onRename,
   onMarkAsRead,
   onMarkAsUnread,
@@ -507,7 +492,6 @@ export function SidebarWorkspaceContextMenu({
             workspaceId={workspace.workspaceId}
             workspaceLabels={workspace.labels ?? []}
             onCopyPath={onCopyPath}
-            onCopyBranchName={onCopyBranchName}
             onRename={onRename}
             onMarkAsRead={onMarkAsRead}
             onMarkAsUnread={onMarkAsUnread}

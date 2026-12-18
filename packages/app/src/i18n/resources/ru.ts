@@ -1394,6 +1394,9 @@ export const ru: TranslationResources = {
         updateHost: "Обновите хосты для сортировки рабочих пространств",
       },
       grouping: {
+        host: "Проекты по хостам",
+        expandAll: "Развернуть все",
+        collapseAll: "Свернуть все",
         label: "Группировка",
         project: "Проект",
         status: "Статус",

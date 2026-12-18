@@ -1404,6 +1404,9 @@ export const fr: TranslationResources = {
         updateHost: "Mettez les hôtes à jour pour trier les espaces de travail",
       },
       grouping: {
+        host: "Projets par hôte",
+        expandAll: "Tout déplier",
+        collapseAll: "Tout replier",
         label: "Regroupement",
         project: "Projet",
         status: "Statut",

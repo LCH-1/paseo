@@ -30,6 +30,7 @@ const UNGROUPED_SORTS = [
 ] as const satisfies readonly UngroupedSort[];
 
 const OFFERED_SORTS: Record<SidebarGroupMode, readonly SidebarSort[]> = {
+  host: PROJECT_SORTS,
   project: PROJECT_SORTS,
   // Status grouping has one fixed order, so it offers no choice.
   status: [],
@@ -57,7 +58,7 @@ export function resolveSidebarSort(
   mode: SidebarGroupMode,
   stored: SidebarSort,
 ): SidebarSort | null {
-  if (mode === "project") return resolveProjectSort(stored);
+  if (mode === "project" || mode === "host") return resolveProjectSort(stored);
   if (mode === "none") return resolveUngroupedSort(stored);
   return null;
 }

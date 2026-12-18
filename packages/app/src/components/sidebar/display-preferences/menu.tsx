@@ -1,3 +1,4 @@
+import ServerIcon from "lucide-react-native/icons/server";
 import {
   useCallback,
   useMemo,
@@ -106,6 +107,7 @@ type OptionIcon = ComponentType<{
 // Options carry icons; the root rows deliberately do not. The root is four labels with their
 // current values, and a column of icons there would be decoration competing with the values.
 const GROUPING_ICONS: Record<SidebarGroupMode, OptionIcon> = {
+  host: withUnistyles(ServerIcon),
   project: withUnistyles(Folder),
   status: withUnistyles(CircleDashed),
   none: withUnistyles(List),
@@ -142,11 +144,12 @@ const TRAILING_ICONS: Record<SidebarTrailingChoice, OptionIcon> = {
   timestamp: withUnistyles(Clock),
 };
 
-const GROUPING_MODES: readonly SidebarGroupMode[] = ["project", "status", "none"];
+const GROUPING_MODES: readonly SidebarGroupMode[] = ["host", "project", "status", "none"];
 const TITLE_SOURCES: readonly WorkspaceTitleSource[] = ["title", "branch"];
 const TRAILING_CHOICES: readonly SidebarTrailingChoice[] = ["diff", "timestamp"];
 
 const GROUPING_LABEL_KEYS: Record<SidebarGroupMode, string> = {
+  host: "sidebar.display.grouping.host",
   project: "sidebar.display.grouping.project",
   status: "sidebar.display.grouping.status",
   none: "sidebar.display.grouping.none",

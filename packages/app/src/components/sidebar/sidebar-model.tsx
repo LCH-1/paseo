@@ -169,7 +169,9 @@ export function SidebarModelProvider({
   const modelActive = active !== false || keyboardNavigationActive;
   const list = useSidebarWorkspacesList({ enabled: modelActive });
   const showBackground = useSidebarViewStore((state) => state.showBackground);
-  const groupMode = useSidebarViewStore((state) => state.groupMode);
+  const groupMode = useSidebarViewStore((state) =>
+    state.groupMode === "host" ? "project" : state.groupMode,
+  );
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);
   const projectFilters = useSidebarViewStore((state) => state.projectFilters);

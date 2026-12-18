@@ -1365,6 +1365,9 @@ export const zhCN: TranslationResources = {
         updateHost: "请更新主机以排序工作区",
       },
       grouping: {
+        host: "按主机分组的项目",
+        expandAll: "全部展开",
+        collapseAll: "全部折叠",
         label: "分组",
         project: "项目",
         status: "状态",

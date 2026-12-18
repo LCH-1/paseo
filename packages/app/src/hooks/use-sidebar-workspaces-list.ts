@@ -161,7 +161,8 @@ export function useSidebarWorkspacesList(options?: {
   const workspaceSortSupported = ![...sortSupport.values()].includes(false);
   const projectSort = resolveProjectSort(workspaceSort);
   const sort =
-    groupMode === "project" && (projectSort === "manual" || workspaceSortSupported)
+    (groupMode === "project" || groupMode === "host") &&
+    (projectSort === "manual" || workspaceSortSupported)
       ? projectSort
       : undefined;
   const { projects: hostProjects } = useWorkspaceStructure(directoryServerIds, sort);

@@ -239,6 +239,12 @@ describe("sidebar view store", () => {
     });
   });
 
+  it("restores host grouping and preserves explicit project grouping", () => {
+    for (const mode of ["host", "project"]) {
+      expect(migrateSidebarViewState({ groupMode: mode })).toMatchObject({ groupMode: mode });
+    }
+  });
+
   it("never keeps project filters from state the schema rejects", () => {
     expect(migrateSidebarViewState({ projectFilters: "project-a" })).toEqual({
       workspaceSort: "created",

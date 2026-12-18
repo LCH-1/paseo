@@ -1406,6 +1406,9 @@ export const en = {
         updateHost: "Update hosts to sort workspaces",
       },
       grouping: {
+        expandAll: "Expand all",
+        collapseAll: "Collapse all",
+        host: "Projects by host",
         label: "Grouping",
         project: "Project",
         status: "Status",
