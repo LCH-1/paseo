@@ -1346,6 +1346,7 @@ export const ja: TranslationResources = {
         menu: "プロジェクトアクション",
         openSettings: "プロジェクト設定を開く",
         openNewWindow: "新しいウィンドウで開く",
+        rename: "プロジェクト名を変更",
         openProjectWindow: "プロジェクト専用ウィンドウで開く",
         openNewWindowFailed: "新しいウィンドウを開けませんでした",
         openFolder: "Open in file manager",

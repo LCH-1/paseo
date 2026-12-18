@@ -1351,6 +1351,7 @@ export const ru: TranslationResources = {
         menu: "Действия проекта",
         openSettings: "Открыть настройки проекта",
         openNewWindow: "Открыть в новом окне",
+        rename: "Переименовать проект",
         openProjectWindow: "Открыть в окне проекта",
         openNewWindowFailed: "Не удалось открыть новое окно",
         openFolder: "Открыть в файловом менеджере",

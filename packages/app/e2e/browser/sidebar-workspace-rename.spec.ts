@@ -70,6 +70,37 @@ async function rowBox(page: Page, workspaceId: string): Promise<Box> {
   return box;
 }
 
+test("the project context menu renames the project without renaming its workspace", async ({
+  page,
+}) => {
+  const workspace = await seedWorkspace({ repoPrefix: "sidebar-project-rename-" });
+  try {
+    await gotoAppShell(page);
+    const row = page
+      .getByTestId(/^sidebar-project-row-/)
+      .filter({ hasText: workspace.projectDisplayName });
+    await expect(row).toBeVisible({ timeout: 30_000 });
+    await row.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Rename project", exact: true }).click();
+    const input = page.getByTestId(/^sidebar-project-rename-modal-.*-input$/);
+    await expect(input).toHaveValue(workspace.projectDisplayName);
+    await input.fill("Payments project");
+    await page.getByTestId(/^sidebar-project-rename-modal-.*-submit$/).click();
+    await expect(input).toHaveCount(0);
+    const renamed = page
+      .getByTestId(/^sidebar-project-row-/)
+      .filter({ hasText: "Payments project" });
+    await expect(renamed).toBeVisible();
+    await expect(page.getByTestId(workspaceRowTestId(workspace.workspaceId))).toContainText(
+      workspace.workspaceName,
+    );
+    await page.reload();
+    await expect(renamed).toBeVisible({ timeout: 30_000 });
+  } finally {
+    await workspace.cleanup();
+  }
+});
+
 // In Model B the workspace title is its identity: renaming sets a custom title
 // layered over the derived branch/directory name, and reconciliation never
 // touches it. The sidebar row shows the title verbatim — no branch mutation.
