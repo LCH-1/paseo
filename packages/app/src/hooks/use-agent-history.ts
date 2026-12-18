@@ -61,6 +61,7 @@ export type AgentHistoryClient = Pick<DaemonClient, "fetchAgentHistory">;
 export interface AgentHistoryHostError {
   serverId: string;
   serverName: string;
+  connecting?: boolean;
 }
 
 export interface AgentHistoryHost {
@@ -276,8 +277,13 @@ export function useAgentHistory(options: {
     for (const targetServerId of serverIds) {
       const client = runtime.getClient(targetServerId);
       const serverName = serverLabelById.get(targetServerId) ?? targetServerId;
-      if (!client || connectionStatuses.get(targetServerId) !== "online") {
-        unreachable.push({ serverId: targetServerId, serverName });
+      const status = connectionStatuses.get(targetServerId);
+      if (!client || status !== "online") {
+        unreachable.push({
+          serverId: targetServerId,
+          serverName,
+          connecting: status === "connecting",
+        });
         continue;
       }
       hosts.push({ serverId: targetServerId, serverLabel: serverName, client });
@@ -355,11 +361,12 @@ export function useAgentHistory(options: {
   } = historyQuery;
 
   const refreshAll = useCallback(async () => {
-    if (!enabled || targetHosts.length === 0) {
-      return;
-    }
-    await refetch();
-  }, [enabled, refetch, targetHosts.length]);
+    if (!enabled) return;
+    await Promise.allSettled([
+      ...unreachableHosts.map((host) => runtime.runProbeCycleNow(host.serverId)),
+      ...(targetHosts.length > 0 ? [refetch()] : []),
+    ]);
+  }, [enabled, refetch, runtime, targetHosts.length, unreachableHosts]);
 
   const loadMore = useCallback(() => {
     if (!enabled || targetHosts.length === 0 || !hasNextPage || isFetchingNextPage) {

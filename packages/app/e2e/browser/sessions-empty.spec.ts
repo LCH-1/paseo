@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { expect } from "@playwright/test";
 import { metroTest as test } from "../support/fixtures";
 import { expectSessionsEmptyState, openSessions } from "../support/helpers/archive-tab";
 import { gotoAppShell } from "../support/helpers/app";
@@ -36,6 +37,27 @@ test("Sessions shows an empty placeholder when the host has no history", async (
 
     await gotoAppShell(page);
     await openSessions(page);
+    await expectSessionsEmptyState(page);
+    // A restored history page mounts before its host finishes connecting.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.routeWebSocket(
+      (url) => url.port === String(daemon.port),
+      async (socket) => {
+        await gate;
+        socket.connectToServer();
+      },
+    );
+    try {
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(page.getByTestId("sessions-connecting")).toBeVisible();
+      await expect(page.getByTestId("sessions-empty")).toHaveCount(0);
+    } finally {
+      release();
+    }
+    await expect(page.getByTestId("sessions-search-input")).toBeVisible();
     await expectSessionsEmptyState(page);
   } finally {
     await workspace?.cleanup();
