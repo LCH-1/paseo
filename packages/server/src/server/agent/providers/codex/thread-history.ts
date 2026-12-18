@@ -159,6 +159,10 @@ export async function readCodexThreadHistory(
       `run \`codex migrate-rollouts --apply --thread ${threadId}\` (Codex 0.148 or newer), ` +
       `then unarchive the agent.`,
   );
+  return projectCodexThreadRead(response);
+}
+
+export function projectCodexThreadRead(response: unknown): CodexThreadHistoryRead {
   const { thread } = CodexLegacyThreadReadSchema.parse(response);
   return {
     rows: readLegacyRows(thread.turns),

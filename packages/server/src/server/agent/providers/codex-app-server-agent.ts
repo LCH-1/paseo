@@ -122,12 +122,20 @@ import {
   type CodexThreadRollbackResponse,
   type CodexAppServerTraceContext,
 } from "./codex/app-server-transport.js";
+import {
+  CodexHistorySlicer,
+  CodexHistoryLoadAbandonedError,
+  createCodexRolloutDirectoryReader,
+  readCodexThreadFromRollouts,
+  type CodexRolloutProjectionCache,
+} from "./codex/rollout-history.js";
 import { codexAppServerStartup } from "./codex/app-server-startup.js";
 import { type CodexUserMessageTurnIndex, revertCodexConversation } from "./codex/rewind.js";
 import {
   type CodexHistoryRow,
   type CodexHistoryStatus,
   CodexThreadHistoryTooLargeError,
+  projectCodexThreadRead,
   readCodexThreadHistory,
 } from "./codex/thread-history.js";
 import {
@@ -2396,8 +2404,11 @@ function updateHistoricalCollabAgentCalls(
   );
 }
 
+type HistorySource =
+  | CodexAppServerClientLike
+  | ((id: string, readLatestTurn?: boolean) => ReturnType<typeof readCodexThreadHistory>);
 async function loadCodexThreadHistoryTimeline(params: {
-  client: CodexAppServerClientLike;
+  client: HistorySource;
   threadId: string;
   cwd: string | null;
   readLatestTurn?: boolean;
@@ -2406,9 +2417,12 @@ async function loadCodexThreadHistoryTimeline(params: {
   const subAgentsByThreadId = new Map<string, HistoricalCodexSubAgent>();
   let status: CodexHistoryStatus | null = null;
   try {
-    const history = await readCodexThreadHistory(params.client, params.threadId, {
-      readLatestTurn: params.readLatestTurn,
-    });
+    const history =
+      typeof params.client === "function"
+        ? await params.client(params.threadId, params.readLatestTurn)
+        : await readCodexThreadHistory(params.client, params.threadId, {
+            readLatestTurn: params.readLatestTurn,
+          });
     status = history.status;
     await projectCodexThreadHistory(
       { cwd: params.cwd, rows: history.rows },
@@ -4601,8 +4615,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     );
   }
 
-  private async readArchivedHistory(): Promise<CodexThreadHistory> {
-    const { client } = await codexAppServerStartup.start({
+  private async openHistoryServer() {
+    return codexAppServerStartup.start({
       stateDirKey: codexStartupStateDirKey(this.harnessEnvironment),
       spawn: this.spawnAppServer,
       createClient: (child) =>
@@ -4611,18 +4625,45 @@ export class CodexAppServerAgentSession implements AgentSession {
       logger: this.logger,
       signal: this.startupAbort.signal,
     });
+  }
+  private async readArchivedHistory(): Promise<CodexThreadHistory> {
+    // Closed sessions can outlive their account. Read complete local rollouts
+    // first, then use one short-lived server for legacy or unsupported files.
+    const slicer = new CodexHistorySlicer(() => !this.closed);
+    const projections: CodexRolloutProjectionCache = new Map();
+    const readDirectory = createCodexRolloutDirectoryReader();
+    let fallback: ReturnType<typeof this.openHistoryServer> | undefined;
     try {
-      return await this.readThreadHistory(client);
+      return await this.readThreadHistory(async (threadId, readLatestTurn) => {
+        try {
+          const snapshot = await readCodexThreadFromRollouts({
+            codexHome: this.codexHome,
+            threadId,
+            projections,
+            readDirectory,
+            slicer,
+          });
+          return projectCodexThreadRead(snapshot);
+        } catch (error) {
+          if (this.closed || error instanceof CodexHistoryLoadAbandonedError) throw error;
+          this.logger.debug(
+            { threadId, reason: error instanceof Error ? error.name : "unknown" },
+            "Reading Codex thread with app-server",
+          );
+          fallback ??= this.openHistoryServer();
+          const { client } = await fallback;
+          return readCodexThreadHistory(client, threadId, { readLatestTurn });
+        }
+      });
     } finally {
-      await client.dispose();
+      const server = await fallback?.catch(() => undefined);
+      await server?.client.dispose();
     }
   }
 
   // Reads the thread and its sub-agent threads, rebuilding the turn index and
   // sub-agent routes. The caller owns the returned history; nothing retains it.
-  private async readThreadHistory(
-    client: CodexAppServerClientLike | null,
-  ): Promise<CodexThreadHistory> {
+  private async readThreadHistory(client: HistorySource | null): Promise<CodexThreadHistory> {
     const threadId = this.savedCurrentThreadId();
     if (!client || !threadId) {
       return { timeline: [], providerSubagentEvents: [] };
@@ -4663,7 +4704,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private async loadPersistedSubAgentHistories(
-    client: CodexAppServerClientLike,
+    client: HistorySource,
     rootRoutes: readonly PersistedSubAgentRoute[],
   ): Promise<void> {
     const queue = rootRoutes.map((route) => ({

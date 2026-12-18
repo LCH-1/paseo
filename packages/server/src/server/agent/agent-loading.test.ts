@@ -587,3 +587,54 @@ test.each(["mode", "thinking", "rewind"])(
   },
   30000,
 );
+
+test("a cold timeline with an existing cwd is history-only until the first write", async () => {
+  const clients = createTestAgentClients();
+  const base = clients.codex!;
+  const purposes: Array<AgentResumeSessionOptions | undefined> = [];
+  const client: AgentClient = {
+    provider: base.provider,
+    capabilities: base.capabilities,
+    createSession: (config, context) => base.createSession(config, context),
+    resumeSession: (handle, overrides, context, options) => {
+      purposes.push(options);
+      return base.resumeSession(handle, overrides, context, options);
+    },
+    fetchCatalog: (options) => base.fetchCatalog(options),
+    isAvailable: () => base.isAvailable(),
+  };
+
+  const cwd = await mkdtemp(path.join(tmpdir(), "suite-cold-history-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(cwd, "agents"), logger);
+  const start = () => new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const first = start(),
+    id = "00000000-0000-4000-8000-000000000623";
+  let restarted: AgentManager | undefined;
+  try {
+    await first.createAgent({ provider: "codex", cwd }, id, { workspaceId: "workspace-a" });
+    await first.runAgent(id, "existing message");
+    await first.closeAgent(id);
+    await first.flush();
+    await storage.flush();
+    restarted = start();
+    await loadAgentHistory(id, {
+      agentManager: restarted,
+      agentStorage: storage,
+      logger,
+      purpose: "history",
+    });
+    expect(purposes).toEqual([{ purpose: "history" }]);
+    expect((await restarted.getTimeline(id)).length).toBeGreaterThan(0);
+    await restarted.runAgent(id, "new message");
+    // Reload may omit the options object, which defaults to an interactive session.
+    expect(purposes.map((p) => p?.purpose ?? "interactive")).toEqual(["history", "interactive"]);
+  } finally {
+    for (const m of [first, restarted]) {
+      await m?.closeAgent(id).catch(() => {});
+      await m?.flush();
+    }
+    await storage.flush();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

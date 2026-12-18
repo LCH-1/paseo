@@ -363,23 +363,6 @@ interface StopAgentBackgroundWorkOptions {
   canManageAutomation?: boolean;
 }
 
-async function resolveResumePurpose(
-  record: StoredAgentRecord | null,
-  requested: AgentResumePurpose | undefined,
-  cwd: string,
-): Promise<AgentResumePurpose> {
-  if (!record) return requested ?? "interactive";
-  if (record.archivedAt) return "history";
-  if (requested !== "history") return "interactive";
-  try {
-    await stat(cwd);
-    return "interactive";
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "history";
-    throw error;
-  }
-}
-
 interface PreparedSessionConfig {
   storedConfig: AgentSessionConfig;
   launchConfig: AgentSessionConfig;
@@ -2628,7 +2611,9 @@ export class AgentManager {
     // settled before the config is prepared, because a history load reads an archived
     // agent whose working directory may be gone.
     const record = this.registry ? await this.registry.get(resolvedAgentId) : null;
-    const purpose = await resolveResumePurpose(record, resumeOptions?.purpose, mergedConfig.cwd);
+    // Reading an existing directory must not turn a history request into a live
+    // account reservation. The first write upgrades the history session in this lane.
+    const purpose = record?.archivedAt ? "history" : (resumeOptions?.purpose ?? "interactive");
     const currentResumeOptions = { purpose } satisfies AgentResumeSessionOptions;
 
     const launchEnv = record?.launchEnv;
