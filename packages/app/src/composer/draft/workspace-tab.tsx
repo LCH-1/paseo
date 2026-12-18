@@ -1,7 +1,10 @@
 import type { ComposerOptionControls } from "@/agent-controls/option-controls";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { Keyboard, StyleSheet as RNStyleSheet, View } from "react-native";
+import { Keyboard, Text, StyleSheet as RNStyleSheet, View } from "react-native";
+import { Button } from "@/components/ui/button";
+import { completeNewWorkspaceTab } from "@/workspace-tabs/new-workspace-tabs";
+import { useCreationFailureNotice } from "@/composer/draft/creation-failure-notice";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
@@ -26,6 +29,7 @@ import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import { shouldAutoFocusWorkspaceDraftComposer } from "@/screens/workspace/workspace-draft-pane-focus";
 import {
   resolveDraftWorkingDirectory,
+  type CreationFailureNotice,
   shouldAllowEmptyDraftText,
   validateDraftSubmission,
 } from "@/composer/draft/workspace-tab-core";
@@ -47,6 +51,48 @@ import {
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
 import { draftCreationKey } from "@/composer/draft/creation-key";
+
+function CreationFailureCard({
+  notice,
+  onRestore,
+}: {
+  notice: CreationFailureNotice | null;
+  onRestore: (prompt: string) => void;
+}) {
+  const { t } = useTranslation();
+  const prompt = notice?.prompt ?? null;
+  const handleRestore = useCallback(() => {
+    if (prompt) onRestore(prompt);
+  }, [onRestore, prompt]);
+  if (!notice) return null;
+  const blocked = notice.state === "blocked";
+  return (
+    <View
+      style={notice.state === "resolved" ? styles.resolvedContainer : styles.errorContainer}
+      testID="workspace-creation-failure"
+    >
+      <Text style={styles.failureTitle}>
+        {t(
+          blocked
+            ? "workspaceSetup.creationFailure.titleBlocked"
+            : "workspaceSetup.creationFailure.titlePrevious",
+        )}
+      </Text>
+      {notice.error ? (
+        <Text style={styles.errorText}>{notice.error}</Text>
+      ) : (
+        <Text style={styles.failureHint}>{t("workspaceSetup.creationFailure.resolved")}</Text>
+      )}
+      {prompt ? (
+        <Button variant="secondary" size="sm" style={styles.failureAction} onPress={handleRestore}>
+          {t("workspaceSetup.creationFailure.restore")}
+        </Button>
+      ) : (
+        <Text style={styles.failureHint}>{t("workspaceSetup.creationFailure.retype")}</Text>
+      )}
+    </View>
+  );
+}
 
 interface AutoSubmitConfig {
   provider: string;
@@ -486,6 +532,13 @@ export function WorkspaceDraftComposer({
         clearDraftInput("sent");
         clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
         useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
+        completeNewWorkspaceTab({
+          draftId,
+          serverId,
+          workspaceId,
+          tabId,
+          target: { kind: "agent", agentId: result.id },
+        });
         onCreated(result);
       },
     });
@@ -554,6 +607,25 @@ export function WorkspaceDraftComposer({
     focusInputRef.current?.();
   }, []);
   const importPillPress = resolveImportPillPress(onOpenImportSheet, isSubmitting);
+  const creationFailure = useCreationFailureNotice({
+    serverId,
+    workspaceId,
+    client,
+    isConnected,
+    provider: composerState.selectedProvider,
+    model: composerState.effectiveModelId,
+    isModelLoading: composerState.isModelLoading,
+    hasPendingCreation: Boolean(pendingAutoSubmit || pendingCreateAttempt),
+    isSubmitting,
+    formErrorMessage,
+  });
+  const handleRestoreFailedPrompt = useCallback(
+    (prompt: string) => {
+      replaceDraftText(prompt);
+      focusInputRef.current?.();
+    },
+    [replaceDraftText],
+  );
   const composerAgentControls = useMemo(
     () => ({
       ...composerState.agentControls,
@@ -577,6 +649,7 @@ export function WorkspaceDraftComposer({
           </View>
         </View>
       ) : null}
+      <CreationFailureCard notice={creationFailure} onRestore={handleRestoreFailedPrompt} />
       <Composer
         agentId={tabId}
         serverId={serverId}
@@ -635,5 +708,39 @@ const styles = StyleSheet.create((theme) => ({
     width: "100%",
     maxWidth: theme.contentMaxWidth,
     flexDirection: "row",
+  },
+  errorContainer: {
+    marginTop: theme.spacing[2],
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface2,
+    borderWidth: 1,
+    borderColor: theme.colors.destructive,
+  },
+  errorText: {
+    color: theme.colors.destructive,
+  },
+  resolvedContainer: {
+    marginTop: theme.spacing[2],
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface2,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  failureTitle: {
+    color: theme.colors.foreground,
+    fontWeight: theme.fontWeight.medium,
+    marginBottom: theme.spacing[1],
+  },
+  failureHint: {
+    color: theme.colors.foregroundMuted,
+    marginTop: theme.spacing[2],
+  },
+  failureAction: {
+    alignSelf: "flex-start",
+    marginTop: theme.spacing[2],
   },
 }));

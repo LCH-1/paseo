@@ -1,3 +1,4 @@
+import { withNotificationProject } from "@/utils/notification-routing";
 import {
   buildAgentAttentionNotificationPayload,
   type AgentAttentionNotificationPayload,
@@ -167,12 +168,13 @@ export function deliverAgentAttentionOsNotification(input: {
   void input.sendNotification({
     title: notification.title,
     body: notification.body,
-    data: notification.data,
+    data: withNotificationProject(notification.data, input.session),
   });
   return true;
 }
 
 export function deliverTerminalAttentionOsNotification(input: {
+  session?: SessionState;
   serverId: string;
   payload: TerminalAttentionPayload;
   preferences: NotificationPreferences;
@@ -192,12 +194,15 @@ export function deliverTerminalAttentionOsNotification(input: {
   void input.sendNotification({
     title: input.payload.title,
     body: input.payload.body,
-    data: {
-      serverId: input.payload.serverId ?? input.serverId,
-      terminalId: input.payload.terminalId,
-      cwd: input.payload.cwd,
-      ...(input.payload.workspaceId ? { workspaceId: input.payload.workspaceId } : {}),
-    },
+    data: withNotificationProject(
+      {
+        serverId: input.payload.serverId ?? input.serverId,
+        terminalId: input.payload.terminalId,
+        cwd: input.payload.cwd,
+        ...(input.payload.workspaceId ? { workspaceId: input.payload.workspaceId } : {}),
+      },
+      input.session,
+    ),
   });
   return true;
 }

@@ -569,6 +569,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
         return;
       }
       deliverTerminalAttentionOsNotification({
+        session: useSessionStore.getState().sessions[serverId],
         serverId,
         payload: message.payload,
         preferences: getCurrentNotificationPreferences(queryClient),

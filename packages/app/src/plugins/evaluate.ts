@@ -194,7 +194,8 @@ export function runPluginClientBundle(
 ): EvaluatedPlugin {
   const id = installation.pluginId;
   const legacyIds: string[] = [];
-  const collector: Omit<EvaluatedPlugin, "id" | "cleanup"> = {
+  const collector: Omit<EvaluatedPlugin, "id" | "cleanup"> &
+    Required<Pick<EvaluatedPlugin, "agentTabTitleResolvers">> = {
     surfaces: [],
     settingsScreens: [],
     sidebarViews: [],
@@ -208,6 +209,7 @@ export function runPluginClientBundle(
     workspacePanels: [],
     actions: [],
     keybindings: [],
+    agentTabTitleResolvers: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [],
@@ -230,6 +232,7 @@ export function runPluginClientBundle(
   const composerPillItemIds = new Set<string>();
   const newWorkspaceItemIds = new Set<string>();
   const workspacePanelIds = new Set<string>();
+  const agentTabTitleResolverIds = new Set<string>();
   const commandCenterItemIds = new Set<string>();
   const actionIds = new Set<string>();
   const skippedActionIds = new Set<string>();
@@ -434,6 +437,35 @@ export function runPluginClientBundle(
         throw new Error(`Duplicate legacy plugin id: ${alias}`);
       }
       return register(legacyIds, alias, () => undefined);
+    },
+    addAgentTabTitleResolver(contribution) {
+      if (stopped) throw new Error("Plugin has stopped");
+      if (typeof contribution !== "object" || contribution === null) {
+        throw new Error("addAgentTabTitleResolver takes { id, resolve }");
+      }
+      const resolverId = requireId(contribution.id, "agent tab title resolver id");
+      if (agentTabTitleResolverIds.has(resolverId)) {
+        throw new Error(`Duplicate agent tab title resolver: ${resolverId}`);
+      }
+      if (typeof contribution.resolve !== "function") {
+        throw new Error(`Agent tab title resolver ${resolverId} needs a resolve function`);
+      }
+      agentTabTitleResolverIds.add(resolverId);
+      let active = true;
+      const release = register(
+        collector.agentTabTitleResolvers,
+        { id: resolverId, resolve: contribution.resolve },
+        () => {
+          active = false;
+          agentTabTitleResolverIds.delete(resolverId);
+        },
+      );
+      return {
+        invalidate() {
+          if (active && !stopped) notifyChange();
+        },
+        remove: release,
+      };
     },
     addSettingsScreen(contribution) {
       const screenId = requireId(contribution.id, "settings screen id");
@@ -1060,6 +1092,7 @@ export function runPluginClientBundle(
     workspacePanels: collector.workspacePanels as EvaluatedPlugin["workspacePanels"],
     actions: collector.actions,
     keybindings: collector.keybindings,
+    agentTabTitleResolvers: collector.agentTabTitleResolvers,
     commandCenterItems: collector.commandCenterItems,
     clientSlashCommands: collector.clientSlashCommands,
     attachmentSources: collector.attachmentSources,

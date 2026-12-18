@@ -146,6 +146,7 @@ interface ChatAgentStateShape {
 interface ChatAgentSelectedState extends ChatAgentStateShape {
   archivedAt: Date | null;
   requiresAttention: boolean;
+  attentionTimestampMs: number | null;
   attentionReason: Agent["attentionReason"] | null;
 }
 
@@ -176,6 +177,7 @@ const EMPTY_CHAT_AGENT_STATE: ChatAgentSelectedState = {
   lastError: null,
   archivedAt: null,
   requiresAttention: false,
+  attentionTimestampMs: null,
   attentionReason: null,
 };
 
@@ -203,6 +205,7 @@ function selectChatAgentState(
     lastError: agent.lastError ?? null,
     archivedAt: agent.archivedAt ?? null,
     requiresAttention: agent.requiresAttention ?? false,
+    attentionTimestampMs: agent.attentionTimestamp?.getTime() ?? null,
     attentionReason: agent.attentionReason ?? null,
   };
 }
@@ -771,6 +774,10 @@ function AgentLoadingView(props: { serverId: string; agentId: string }) {
   );
 }
 
+function isViewedHistoryReady(visible: boolean, status: string, loaded: number, current: number) {
+  return visible && status === "ready" && loaded === current;
+}
+
 function ChatAgentContent({
   serverId,
   workspaceId,
@@ -899,7 +906,13 @@ function ChatAgentContent({
     agentId,
     client,
     isConnected,
-    isAgentDataReady: agentHistorySyncGeneration === historySyncGeneration,
+    isContentReady: isViewedHistoryReady(
+      isPaneVisible,
+      visibilityCatchUpStatus,
+      agentHistorySyncGeneration,
+      historySyncGeneration,
+    ),
+    attentionTimestamp: agentState.attentionTimestampMs,
     requiresAttention: agentState.requiresAttention,
     attentionReason: agentState.attentionReason,
     isScreenFocused: surfaceClearsAttention(surface, isPaneFocused),

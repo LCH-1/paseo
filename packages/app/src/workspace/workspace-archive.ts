@@ -15,6 +15,7 @@ import {
   resolveWorkspaceMapKeyByIdentity,
 } from "@/utils/workspace-identity";
 import { i18n } from "@/i18n/i18next";
+import { agentTabPresenceBridge } from "@/workspace-tabs/agent-tab-presence";
 
 export interface WorkspaceArchiveTarget {
   serverId: string;
@@ -325,6 +326,7 @@ export async function undoWorkspaceArchiveOptimistically(input: {
   } finally {
     settleWorkspaceArchiveIntent(intent);
   }
+  agentTabPresenceBridge.closeWorkspace(input.workspace);
 }
 
 export async function archiveWorkspacesOptimistically(input: {

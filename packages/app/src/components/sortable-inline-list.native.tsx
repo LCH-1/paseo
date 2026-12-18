@@ -1,5 +1,9 @@
 import type { ReactElement } from "react";
-import type { DraggableRenderItemInfo } from "./draggable-list.types";
+import type {
+  InlineListDrop,
+  InlineListDragPosition,
+  DraggableRenderItemInfo,
+} from "./draggable-list.types";
 
 export function SortableInlineList<T>({
   data,
@@ -9,7 +13,10 @@ export function SortableInlineList<T>({
   data: T[];
   keyExtractor: (item: T, index: number) => string;
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
-  onDragEnd?: (data: T[]) => void;
+  onDragEnd?: (data: T[], drop: InlineListDrop) => void;
+  onDragStartKey?: (key: string) => void;
+  resolveDrop?: (position: InlineListDragPosition) => InlineListDrop;
+  onDragPreview?: (drop: InlineListDrop | null) => void;
   useDragHandle?: boolean;
   disabled?: boolean;
   externalDndContext?: boolean;

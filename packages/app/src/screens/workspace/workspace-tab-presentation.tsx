@@ -13,11 +13,15 @@ import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { hasUnsavedDraft, useDraftStore } from "@/stores/draft-store";
 import { usePanelInstanceAttributes } from "@/panels/panel-instance-attributes";
+import { useAgentTabCompletedAt } from "./agent-tab-completion";
 
 export interface WorkspaceTabPresentation {
   key: string;
   kind: WorkspaceTabDescriptor["kind"];
   label: string;
+  titleLines?: { primaryLabel: string; secondaryLabel: string; completedAt?: number | null };
+  completedAt?: number | null;
+  isPreview?: boolean;
   subtitle: string;
   tooltip: string;
   modified: boolean;
@@ -73,6 +77,11 @@ function WorkspaceTabPresentationResolverInner({
     tabId: tab.tabId,
   });
   const attributes = usePanelInstanceAttributes({ serverId, workspaceId, tabId: tab.tabId });
+  const completedAt = useAgentTabCompletedAt(
+    serverId,
+    tab.target.kind === "agent" ? tab.target.agentId : null,
+  );
+  const displayedCompletedAt = descriptor.statusBucket === "running" ? null : completedAt;
 
   const draftKey =
     tab.target.kind === "draft"
@@ -90,6 +99,11 @@ function WorkspaceTabPresentationResolverInner({
       key: tab.key,
       kind: tab.kind,
       label,
+      titleLines:
+        !attributes.title && descriptor.titleLines
+          ? { ...descriptor.titleLines, completedAt: displayedCompletedAt }
+          : undefined,
+      completedAt: displayedCompletedAt,
       subtitle: descriptor.subtitle,
       tooltip,
       modified,
@@ -101,6 +115,9 @@ function WorkspaceTabPresentationResolverInner({
     [
       descriptor.icon,
       label,
+      attributes.title,
+      descriptor.titleLines,
+      displayedCompletedAt,
       tooltip,
       descriptor.statusBucket,
       descriptor.subtitle,

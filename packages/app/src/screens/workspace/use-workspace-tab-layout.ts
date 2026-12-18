@@ -8,6 +8,7 @@ import {
 
 interface UseWorkspaceTabLayoutInput {
   tabLabelWidths: number[];
+  fixedTabWidths?: (number | null)[];
   viewportWidthOverride?: number | null;
   metrics: WorkspaceTabLayoutMetrics;
   compact: boolean;
@@ -31,10 +32,17 @@ export function useWorkspaceTabLayout(
       computeWorkspaceTabLayout({
         viewportWidth: resolvedViewportWidth,
         tabLabelWidths: input.tabLabelWidths,
+        fixedTabWidths: input.fixedTabWidths,
         metrics: input.metrics,
         compact: input.compact,
       }),
-    [input.compact, input.metrics, input.tabLabelWidths, resolvedViewportWidth],
+    [
+      input.compact,
+      input.metrics,
+      input.tabLabelWidths,
+      input.fixedTabWidths,
+      resolvedViewportWidth,
+    ],
   );
 
   return {

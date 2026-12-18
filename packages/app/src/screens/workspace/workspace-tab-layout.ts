@@ -22,6 +22,7 @@ export interface WorkspaceTabLayoutMetrics {
 export interface WorkspaceTabLayoutInput {
   viewportWidth: number;
   tabLabelWidths: number[];
+  fixedTabWidths?: (number | null)[];
   metrics: WorkspaceTabLayoutMetrics;
   /**
    * Compact layouts are touch-first. Tabs keep their natural width and the row scrolls as soon as
@@ -87,34 +88,35 @@ export function computeWorkspaceTabLayout(
     input.metrics.tabContentGap +
     input.metrics.tabHorizontalPadding * 2 +
     input.metrics.closeButtonWidth;
-  const naturalWidths = input.tabLabelWidths.map((labelWidth) =>
-    clamp(tabChromeWidth + labelWidth, input.metrics.minTabWidth, input.metrics.maxTabWidth),
+  const minimumWidths = input.tabLabelWidths.map(
+    (_, index) => input.fixedTabWidths?.[index] ?? input.metrics.minTabWidth,
+  );
+  const naturalWidths = input.tabLabelWidths.map(
+    (labelWidth, index) =>
+      input.fixedTabWidths?.[index] ??
+      clamp(tabChromeWidth + labelWidth, input.metrics.minTabWidth, input.metrics.maxTabWidth),
   );
   const naturalTotalWidth = naturalWidths.reduce((total, width) => total + width, 0);
-  const minimumTotalWidth = input.metrics.minTabWidth * tabCount;
-  // A row that scrolls has no reason to truncate: the tabs keep their natural widths and the
-  // viewport pans over them. Pointer layouts first shrink toward the clickable minimum and scroll
-  // only once even that does not fit; compact layouts skip the shrink.
+  const minimumTotalWidth = minimumWidths.reduce((total, width) => total + width, 0);
   const requiresHorizontalScrollFallback = input.compact
     ? naturalTotalWidth > availableTabsWidth
     : availableTabsWidth < minimumTotalWidth;
 
   let resolvedWidths = naturalWidths;
-  if (
-    !requiresHorizontalScrollFallback &&
-    !input.compact &&
-    naturalTotalWidth > availableTabsWidth
-  ) {
+  if (!requiresHorizontalScrollFallback && naturalTotalWidth > availableTabsWidth) {
     const widthToRemove = naturalTotalWidth - availableTabsWidth;
     const shrinkCapacity = naturalTotalWidth - minimumTotalWidth;
     const shrinkRatio = widthToRemove / shrinkCapacity;
     resolvedWidths = naturalWidths.map(
-      (width) => width - (width - input.metrics.minTabWidth) * shrinkRatio,
+      (width, index) => width - (width - minimumWidths[index]) * shrinkRatio,
     );
   }
 
-  const roundedWidths = resolvedWidths.map((width) =>
-    Math.round(clamp(width, input.metrics.minTabWidth, input.metrics.maxTabWidth)),
+  const roundedWidths = resolvedWidths.map((width, index) =>
+    Math.round(
+      input.fixedTabWidths?.[index] ??
+        clamp(width, input.metrics.minTabWidth, input.metrics.maxTabWidth),
+    ),
   );
 
   return {

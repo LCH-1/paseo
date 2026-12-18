@@ -1,6 +1,12 @@
 import { describe, expect, test } from "vitest";
 
-import { shouldAllowEmptyDraftText, validateDraftSubmission } from "./workspace-tab-core";
+import {
+  buildDraftCreationKey,
+  resolveCreationFailureNotice,
+  resolveDraftCreationRetry,
+  shouldAllowEmptyDraftText,
+  validateDraftSubmission,
+} from "./workspace-tab-core";
 
 const baseComposerState = {
   providerDefinitions: [{ id: "codewhale" }],
@@ -81,5 +87,81 @@ describe("workspace draft empty text readiness", () => {
         attachments: [],
       }),
     ).toBe(false);
+  });
+});
+
+describe("resolveCreationFailureNotice", () => {
+  const idle = { isSubmitting: false, formErrorMessage: null };
+  test("shows a stored failure on an idle draft and offers its prompt", () => {
+    expect(
+      resolveCreationFailureNotice({ failure: { error: "blocked", prompt: "hello" }, ...idle }),
+    ).toEqual({ state: "previous", error: "blocked", prompt: "hello" });
+  });
+  test("treats a missing or blank prompt as unrecoverable", () => {
+    expect(resolveCreationFailureNotice({ failure: { error: "blocked" }, ...idle })?.prompt).toBe(
+      null,
+    );
+    expect(
+      resolveCreationFailureNotice({ failure: { error: "blocked", prompt: "  " }, ...idle })
+        ?.prompt,
+    ).toBe(null);
+  });
+  test("prefers the re-evaluated state over the stored failure", () => {
+    expect(
+      resolveCreationFailureNotice({
+        failure: { error: "old", recheck: { status: "ready" } },
+        ...idle,
+      }),
+    ).toEqual({ state: "resolved", error: null, prompt: null });
+    expect(
+      resolveCreationFailureNotice({
+        failure: { error: "old", recheck: { status: "blocked", error: "new" } },
+        ...idle,
+      }),
+    ).toEqual({ state: "blocked", error: "new", prompt: null });
+  });
+  test("yields to a live attempt", () => {
+    const failure = { error: "blocked" };
+    expect(resolveCreationFailureNotice({ failure, ...idle, isSubmitting: true })).toBe(null);
+    expect(resolveCreationFailureNotice({ failure, ...idle, formErrorMessage: "new" })).toBe(null);
+    expect(resolveCreationFailureNotice({ failure: null, ...idle })).toBe(null);
+  });
+});
+
+describe("failed draft resubmission", () => {
+  const intent = { config: { provider: "codex", model: "a" }, initialPrompt: "hello" };
+
+  test("keeps one key for the same intent regardless of property order", () => {
+    expect(buildDraftCreationKey("draft", intent)).toBe(
+      buildDraftCreationKey("draft", {
+        initialPrompt: "hello",
+        config: { model: "a", provider: "codex" },
+      }),
+    );
+  });
+
+  test("uses a new key when the provider or prompt changes", () => {
+    const original = buildDraftCreationKey("draft", intent);
+    expect(
+      buildDraftCreationKey("draft", {
+        ...intent,
+        config: { ...intent.config, provider: "claude" },
+      }),
+    ).not.toBe(original);
+    expect(buildDraftCreationKey("draft", { ...intent, initialPrompt: "edited" })).not.toBe(
+      original,
+    );
+  });
+
+  test("adds an agent to the created workspace unless the outcome is unknown", () => {
+    expect(resolveDraftCreationRetry({ createdWorkspaceId: "wks_1", outcomeUnknown: false })).toBe(
+      "create-agent",
+    );
+    expect(resolveDraftCreationRetry({ createdWorkspaceId: "wks_1", outcomeUnknown: true })).toBe(
+      "rejoin-original",
+    );
+    expect(resolveDraftCreationRetry({ createdWorkspaceId: null, outcomeUnknown: false })).toBe(
+      "create-workspace",
+    );
   });
 });

@@ -277,6 +277,7 @@ export class PluginRegistry {
         workspacePanels: [],
         actions: [],
         keybindings: [],
+        agentTabTitleResolvers: [],
         commandCenterItems: [],
         clientSlashCommands: [],
         attachmentSources: [],

@@ -1,9 +1,21 @@
 import { useAddHost } from "@/hosts/add-host";
-import type { CreateWorkspaceRequestOptions } from "@getpaseo/client/internal/daemon-client";
+import type {
+  CreateAgentRequestOptions,
+  CreateWorkspaceRequestOptions,
+} from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload, CreationSnapshot } from "@getpaseo/protocol/messages";
 import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  createNewWorkspaceDraftState,
+  useNewWorkspaceDraftState,
+} from "@/workspace-tabs/new-workspace-draft-state";
+import {
+  completeNewWorkspaceLaunch,
+  completeNewWorkspaceTab,
+  updateNewWorkspaceTabServer,
+} from "@/workspace-tabs/new-workspace-tabs";
 import type { ReactNode } from "react";
 import { useIsFocused } from "expo-router/react-navigation";
 import { useTranslation } from "react-i18next";
@@ -22,9 +34,9 @@ import {
 } from "@/composer/attachments/submit";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 import { MenuHeader } from "@/components/headers/menu-header";
+import { DesktopTopTabsBar } from "@/workspace-tabs/desktop-top-tabs-bar";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
-import { draftCreationKey } from "@/composer/draft/creation-key";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
 import { useForgeSearchQuery } from "@/git/use-forge-search-query";
 import { getForgePresentation } from "@/git/forge";
@@ -54,7 +66,12 @@ import {
 import { normalizeWorkspaceDescriptor, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
 import { buildNewWorkspaceDraftKey, generateDraftId } from "@/stores/draft-keys";
+import {
+  buildDraftCreationKey,
+  resolveDraftCreationRetry,
+} from "@/composer/draft/workspace-tab-core";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
+import { getProjectWindowScope } from "@/project-window/state";
 import { isActiveCreateFlowForDraft, useCreateFlowStore } from "@/stores/create-flow-store";
 import {
   useWorkspaceDraftSubmissionStore,
@@ -144,6 +161,26 @@ import {
   useIsSlotSubmissionInFlight,
 } from "./new-workspace/in-flight-submissions";
 import { useNewWorkspaceScreenPresence } from "./new-workspace/screen-presence";
+
+interface RetainedHostSelection {
+  routeServerId: string;
+  serverId: string;
+}
+
+const retainedAutomaticHost = createNewWorkspaceDraftState<RetainedHostSelection>();
+const retainedManualHost = createNewWorkspaceDraftState<RetainedHostSelection | null>();
+const retainedCreationIdentity = createNewWorkspaceDraftState<{
+  draftId: string;
+  worktreeSlug: string;
+}>();
+const retainedCreationResult = createNewWorkspaceDraftState<
+  WorkspaceCreationResult | { workspace: null }
+>();
+const retainedError = createNewWorkspaceDraftState<string | null>();
+const retainedPendingAction = createNewWorkspaceDraftState<"chat" | "empty" | "terminal" | null>();
+const retainedLaunchTarget = createNewWorkspaceDraftState<LaunchTarget | null>();
+const retainedTerminalPrompt = createNewWorkspaceDraftState<string>();
+const retainedWorkspaceSetup = createNewWorkspaceDraftState<NewWorkspaceSetup>();
 
 function useIsNewWorkspaceDraftHandoffActive(input: {
   draftId: string | undefined;
@@ -239,7 +276,6 @@ function useWorkspaceIsolation(input: {
   const { preferences } = useFormPreferences();
   const { manualIsolation, existingWorktreePath: chosenPath } = useNewWorkspaceSetupState(setup);
   const isolation = manualIsolation ?? preferences.isolation ?? "local";
-  // A worktree that left the list (removed since it was chosen) is no choice.
   const existingWorktreePath =
     canCreateWorktree && existingWorktrees.some((worktree) => worktree.path === chosenPath)
       ? chosenPath
@@ -370,11 +406,11 @@ async function createMultiplicityWorkspace(input: {
     prompt: input.prompt,
     attachments: input.attachments,
   });
-  const request: Omit<CreateWorkspaceRequestOptions, "idempotencyKey" | "onEvent"> = {
+  const intent = {
     agent: input.agent,
     source: isWorktree
       ? {
-          kind: "worktree",
+          kind: "worktree" as const,
           cwd: input.sourceDirectory,
           projectId,
           worktreeSlug: input.worktreeSlug,
@@ -384,20 +420,16 @@ async function createMultiplicityWorkspace(input: {
             : {}),
         }
       : {
-          kind: "directory",
+          kind: "directory" as const,
           path: input.sourceDirectory,
           projectId,
         },
     ...(firstAgentContext ? { firstAgentContext } : {}),
-    ...(Object.keys(input.metadata).length > 0 ? { metadata: { ...input.metadata } } : {}),
   };
   const payload = await input.client.createWorkspace({
-    ...request,
-    idempotencyKey: draftCreationKey(input.idempotencyKey, {
-      request,
-      launchTarget: input.launchTarget,
-    }),
+    idempotencyKey: buildDraftCreationKey(input.idempotencyKey, intent),
     onEvent: input.onEvent,
+    ...intent,
   });
   if (payload.error || !payload.workspace) {
     throw new Error(payload.error ?? input.createFailedMessage);
@@ -526,7 +558,9 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     ...(imagePayload.attachments ?? []),
   ];
   let navigated = false;
-  const delivery: { outcome: SubmitOutcome } = { outcome: "background" };
+  let createdWorkspaceId: string | null = null;
+  let creationOutcomeUnknown = false;
+  let outcome: SubmitOutcome = "background";
   const initialAgent: NonNullable<CreateWorkspaceRequestOptions["agent"]> = {
     config: {
       provider,
@@ -545,18 +579,20 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     ...(imagePayload.images ? { images: imagePayload.images } : {}),
     attachments: mergedAttachments.length > 0 ? mergedAttachments : undefined,
   };
-  const execute = async (): Promise<AgentSnapshotPayload> => {
-    const { agent } = await ensureWorkspace({
+  const execute = async (requestedAgent = initialAgent): Promise<AgentSnapshotPayload> => {
+    const { workspace: createdWorkspace, agent } = await ensureWorkspace({
       cwd,
       prompt: text,
       attachments: workspaceNamingAttachments,
       withInitialAgent: true,
-      agent: initialAgent,
+      agent: requestedAgent,
       onEvent: (snapshot) => {
+        if (snapshot.outcomeUnknown) creationOutcomeUnknown = true;
         if (!snapshot.workspace || navigated) return;
         navigated = true;
         if (!input.isStillOnCreateScreen()) return;
         const workspace = normalizeWorkspaceDescriptor(snapshot.workspace);
+        createdWorkspaceId = workspace.id;
         getHostRuntimeStore().acceptWorkspaceSnapshots(serverId, [
           { ...workspace, status: "running" },
         ]);
@@ -566,7 +602,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
           provider,
           composerState,
         });
-        delivery.outcome = submitWorkspaceDraft({
+        outcome = submitWorkspaceDraft({
           clearConsumedDraft,
           draftKey: input.draftKey,
           draftContextScopeKey: input.draftContextScopeKey,
@@ -587,20 +623,40 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
         });
       },
     });
+    createdWorkspaceId = createdWorkspace.id;
     if (!agent) throw new Error("Workspace creation returned no agent");
     return agent;
   };
-  // A retry after a failed agent start belongs to the ready workspace's draft, not to this creation.
-  const agentCreation = { result: Promise.resolve().then(() => execute()) };
-  try {
-    await agentCreation.result;
-  } catch (error) {
-    // Once handed off to the workspace draft tab, that tab owns surfacing agent startup errors.
-    if (delivery.outcome === "navigated") return delivery.outcome;
-    throw error;
+  const agentCreation = {
+    result: Promise.resolve().then(() => execute()),
+    retry: (request: CreateAgentRequestOptions) => {
+      const mode = resolveDraftCreationRetry({
+        createdWorkspaceId,
+        outcomeUnknown: creationOutcomeUnknown,
+      });
+      if (mode === "create-agent") return input.resolveClient().createAgent(request);
+      if (mode === "rejoin-original") return execute();
+      return execute({
+        ...initialAgent,
+        config: { ...request.config!, cwd },
+        initialPrompt: request.initialPrompt ?? "",
+        clientMessageId: initialAgent.clientMessageId,
+        images: request.images,
+        attachments: request.attachments,
+      });
+    },
+  };
+  const createdAgent = await agentCreation.result;
+  if (input.draftId && createdWorkspaceId) {
+    completeNewWorkspaceTab({
+      draftId: input.draftId,
+      serverId,
+      workspaceId: createdWorkspaceId,
+      target: { kind: "agent", agentId: createdAgent.id },
+    });
   }
-  if (delivery.outcome === "background") clearConsumedDraft();
-  return delivery.outcome;
+  if (outcome === "background") clearConsumedDraft();
+  return outcome;
 }
 
 function buildComposerConfig(input: {
@@ -725,6 +781,7 @@ function submitWorkspaceDraft(input: SubmitDraftInput): SubmitOutcome {
   });
   handOffDraftMetadata({ serverId, draftId, metadata: composerState.metadata });
   clearDraft("sent");
+  completeNewWorkspaceTab({ draftId, serverId, workspaceId, target: submission.target });
   navigateToWorkspace({
     serverId,
     workspaceId,
@@ -761,14 +818,17 @@ function useNewWorkspaceHostSelector(input: {
       input.workspaceMultiplicityByServerId,
     ],
   );
-  const [automaticSelection, setAutomaticSelection] = useState(() => ({
-    routeServerId,
-    serverId: defaultServerId,
-  }));
-  const [manualSelection, setManualSelection] = useState<{
-    routeServerId: string;
-    serverId: string;
-  } | null>(null);
+  const [automaticSelection, setAutomaticSelection] = useNewWorkspaceDraftState(
+    retainedAutomaticHost,
+    () => ({
+      routeServerId,
+      serverId: defaultServerId,
+    }),
+  );
+  const [manualSelection, setManualSelection] = useNewWorkspaceDraftState(
+    retainedManualHost,
+    () => null,
+  );
   const [hostPickerOpen, setHostPickerOpen] = useState(false);
 
   useEffect(() => {
@@ -802,6 +862,7 @@ function useNewWorkspaceHostSelector(input: {
     input.projects,
     input.workspaceMultiplicityByServerId,
     routeServerId,
+    setAutomaticSelection,
   ]);
 
   const automaticServerId =
@@ -820,7 +881,7 @@ function useNewWorkspaceHostSelector(input: {
       setManualSelection({ routeServerId, serverId: id });
       setHostPickerOpen(false);
     },
-    [routeServerId],
+    [routeServerId, setManualSelection],
   );
 
   const handleHostPickerOpenChange = useCallback((open: boolean) => {
@@ -859,7 +920,12 @@ function useNewWorkspaceInitialContext({
   projectId,
   displayName: displayNameProp,
 }: NewWorkspaceScreenProps): NewWorkspaceInitialContextState {
-  const allHosts = useHosts();
+  const hosts = useHosts();
+  const scope = getProjectWindowScope();
+  const allHosts = useMemo(
+    () => (scope ? hosts.filter((host) => host.serverId === scope.serverId) : hosts),
+    [hosts, scope],
+  );
   const allServerIds = useMemo(() => allHosts.map((h) => h.serverId), [allHosts]);
   const projects = useHostProjects(allServerIds);
   const routeDisplayName = displayNameProp?.trim() ?? "";
@@ -931,7 +997,21 @@ function useNewWorkspaceInitialContext({
   };
 }
 
-export function NewWorkspaceScreen({
+export function NewWorkspaceScreen(props: NewWorkspaceScreenProps) {
+  const scope = getProjectWindowScope();
+  const target = scope
+    ? {
+        ...props,
+        serverId: scope.serverId,
+        sourceDirectory: scope.directory,
+        projectId: scope.projectId,
+        displayName: scope.projectName,
+      }
+    : props;
+  return <NewWorkspaceScreenContent {...target} />;
+}
+
+function NewWorkspaceScreenContent({
   serverId,
   sourceDirectory: sourceDirectoryProp,
   projectId,
@@ -967,18 +1047,25 @@ export function NewWorkspaceScreen({
     projectId,
     displayName: displayNameProp,
   });
+  useEffect(() => {
+    if (draftId) updateNewWorkspaceTabServer(draftId, selectedServerId);
+  }, [draftId, selectedServerId]);
   // COMPAT(workspaceMultiplicity): added in v0.1.97, drop the gate when floor >= v0.1.97
   const supportsWorkspaceMultiplicity = useHostFeature(selectedServerId, "workspaceMultiplicity");
   const supportsForgeSearch = useHostFeature(selectedServerId, "forgeSearch");
-  const [creationIdentity] = useState(() => ({
+  const [creationIdentity] = useNewWorkspaceDraftState(retainedCreationIdentity, () => ({
     draftId: draftId ?? generateDraftId(),
     worktreeSlug: createNameId(),
   }));
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [creationResult, setCreationResult] = useState<
-    WorkspaceCreationResult | { workspace: null }
-  >({ workspace: null });
-  const [pendingAction, setPendingAction] = useState<"chat" | "empty" | "terminal" | null>(null);
+  const [errorMessage, setErrorMessage] = useNewWorkspaceDraftState(retainedError, () => null);
+  const [creationResult, setCreationResult] = useNewWorkspaceDraftState(
+    retainedCreationResult,
+    () => ({ workspace: null }),
+  );
+  const [pendingAction, setPendingAction] = useNewWorkspaceDraftState(
+    retainedPendingAction,
+    () => null,
+  );
   const [pickerOpen, setPickerOpen] = useState(false);
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const openAddProjectPicker = useOpenAddProject();
@@ -1015,12 +1102,18 @@ export function NewWorkspaceScreen({
   // reads live from preferences so the async load can't race a frozen
   // initializer. Both go through `resolveLaunchTarget`, so a profile deleted
   // daemon-side falls back to chat rather than leaving a dead selection.
-  const [manualLaunchTarget, setManualLaunchTarget] = useState<LaunchTarget | null>(null);
+  const [manualLaunchTarget, setManualLaunchTarget] = useNewWorkspaceDraftState(
+    retainedLaunchTarget,
+    () => null,
+  );
   const launchTarget = useMemo(
     () => resolveLaunchTarget(manualLaunchTarget ?? formPreferences.launchTarget, terminalProfiles),
     [manualLaunchTarget, formPreferences.launchTarget, terminalProfiles],
   );
-  const [terminalPromptText, setTerminalPromptText] = useState("");
+  const [terminalPromptText, setTerminalPromptText] = useNewWorkspaceDraftState(
+    retainedTerminalPrompt,
+    () => "",
+  );
   const {
     isTerminalLaunch,
     selectedTerminalProfile,
@@ -1170,6 +1263,15 @@ export function NewWorkspaceScreen({
     existingWorktrees,
     projectDirectory: selectedSourceDirectory,
   });
+  const pluginScreen = useMemo<NewWorkspaceItemsScreen>(
+    () => ({
+      project: pluginProject,
+      isolation: effectiveIsolation,
+      baseItem: setupState.pickerSelection.selectedItem,
+      locked: isPending,
+    }),
+    [effectiveIsolation, isPending, pluginProject, setupState.pickerSelection.selectedItem],
+  );
 
   const {
     branchDetails,
@@ -1218,11 +1320,6 @@ export function NewWorkspaceScreen({
       setPickerOpen(false);
     },
     [setup],
-  );
-
-  const pluginScreen = useMemo<NewWorkspaceItemsScreen>(
-    () => ({ project: pluginProject, isolation: effectiveIsolation, baseItem, locked: isPending }),
-    [baseItem, effectiveIsolation, isPending, pluginProject],
   );
 
   const handleSelectOption = useCallback(
@@ -1392,6 +1489,7 @@ export function NewWorkspaceScreen({
       withConnectedClient,
       workingDirectory,
       workspaceStart,
+      setCreationResult,
     ],
   );
 
@@ -1409,12 +1507,22 @@ export function NewWorkspaceScreen({
             ensureWorkspace: async (request) => (await ensureWorkspace(request)).workspace,
             serverId: selectedServerId,
             navigate: (targetServerId, workspaceId) => {
-              if (!isStillOnCreateScreen()) {
-                return;
-              }
-              outcome = "navigated";
-              leaveFullscreen();
-              navigateToWorkspace({ serverId: targetServerId, workspaceId });
+              completeNewWorkspaceLaunch(
+                {
+                  draftId: creationIdentity.draftId,
+                  serverId: targetServerId,
+                  workspaceId,
+                  target: null,
+                },
+                {
+                  isCurrent: isStillOnCreateScreen,
+                  navigate: () => {
+                    outcome = "navigated";
+                    leaveFullscreen();
+                    navigateToWorkspace({ serverId: targetServerId, workspaceId });
+                  },
+                },
+              );
             },
           });
           // Nothing navigated, so this screen may still be mounted under another route. Release
@@ -1473,6 +1581,8 @@ export function NewWorkspaceScreen({
       toast,
       updateFormPreferences,
       withConnectedClient,
+      setPendingAction,
+      setErrorMessage,
     ],
   );
 
@@ -1524,12 +1634,22 @@ export function NewWorkspaceScreen({
         // navigation costs nothing: it is standalone, and `reconcileTabs` auto-opens standalone
         // terminals when the workspace is next visited.
         navigate: (targetServerId, workspaceId, target) => {
-          if (!isStillOnCreateScreen()) {
-            return;
-          }
-          outcome = "navigated";
-          leaveFullscreen();
-          navigateToWorkspace({ serverId: targetServerId, workspaceId, target });
+          completeNewWorkspaceLaunch(
+            {
+              draftId: creationIdentity.draftId,
+              serverId: targetServerId,
+              workspaceId,
+              target,
+            },
+            {
+              isCurrent: isStillOnCreateScreen,
+              navigate: () => {
+                outcome = "navigated";
+                leaveFullscreen();
+                navigateToWorkspace({ serverId: targetServerId, workspaceId, target });
+              },
+            },
+          );
         },
       });
       if (outcome === "background") {
@@ -1544,6 +1664,7 @@ export function NewWorkspaceScreen({
       }
     }
   }, [
+    workingDirectory,
     ensureWorkspace,
     isStillOnCreateScreen,
     launchTarget,
@@ -1556,7 +1677,9 @@ export function NewWorkspaceScreen({
     leaveFullscreen,
     updateFormPreferences,
     withConnectedClient,
-    workingDirectory,
+    creationIdentity.draftId,
+    setPendingAction,
+    setErrorMessage,
   ]);
 
   const agentControlsWithDisabled = useMemo(
@@ -1789,7 +1912,7 @@ function usePluginSetup(input: {
   };
   // Both are stable for the life of the screen: preferences write through the query client, and
   // the draft is keyed per mount. A command and a pick run the same effects.
-  const [setup] = useState(() =>
+  const [setup] = useNewWorkspaceDraftState(retainedWorkspaceSetup, () =>
     createNewWorkspaceSetup(inputs, {
       persistIsolation: (isolation) => void updatePreferences({ isolation }),
       syncBaseAttachment: (item) =>
@@ -1838,7 +1961,10 @@ function NewWorkspaceLayout({
   children: ReactNode;
 }) {
   // In the header on compact layouts, under the composer otherwise.
-  const importSessionButton = <ImportSessionButton compact={isCompact} onPress={onImportSession} />;
+  const importSessionButton = useMemo(
+    () => <ImportSessionButton compact={isCompact} onPress={onImportSession} />,
+    [isCompact, onImportSession],
+  );
   // Compact has no title: the fields name themselves. The free space above pushes them down onto
   // the composer, where the thumb is.
   const setupFields = isCompact ? (
@@ -1857,11 +1983,10 @@ function NewWorkspaceLayout({
   return (
     <>
       {fullscreen ? null : (
-        <MenuHeader
-          borderless
-          testID="new-workspace-header"
-          rightContent={isCompact ? importSessionButton : undefined}
-        />
+        <>
+          {isCompact ? <MenuHeader borderless rightContent={importSessionButton} /> : null}
+          {isCompact ? null : <DesktopTopTabsBar />}
+        </>
       )}
       <View style={styles.content}>
         <TitlebarDragRegion />

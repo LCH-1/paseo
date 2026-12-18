@@ -324,6 +324,33 @@ export interface PluginClientOpenPanelOptions extends PluginOpenPanelOptions {
   agentId?: string;
 }
 
+export interface PluginAgentTabTitleContext {
+  readonly serverId: string;
+  readonly workspaceId: string;
+  readonly agentId: string;
+  readonly subagentId?: string;
+  readonly defaultLabel: string;
+  readonly sidebarLabel: string | null;
+  readonly projectLabel: string | null;
+}
+
+export interface PluginAgentTabTitleLines {
+  readonly primaryLabel: string;
+  readonly secondaryLabel: string;
+}
+
+export type PluginAgentTabTitleResult = string | PluginAgentTabTitleLines | null;
+
+export interface PluginAgentTabTitleResolverContribution {
+  id: string;
+  resolve(context: PluginAgentTabTitleContext): PluginAgentTabTitleResult;
+}
+
+export interface PluginAgentTabTitleResolverRegistration {
+  invalidate(): void;
+  remove(): void;
+}
+
 // COMPAT(pluginSidebarAliases): added in v0.11.0, remove after 2027-03-29
 interface PluginClientContextAliases {
   /** @deprecated Use `addScreen`. */
@@ -384,6 +411,9 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addAction(contribution: PluginActionContribution<PluginText>): PluginCleanup;
   /** Adds keys that run one of this plugin's actions. Users can change them in Settings. */
   addKeybinding(contribution: PluginKeybindingContribution): PluginCleanup;
+  addAgentTabTitleResolver(
+    contribution: PluginAgentTabTitleResolverContribution,
+  ): PluginAgentTabTitleResolverRegistration;
   addCommandCenterItem(
     contribution: PluginCommandCenterItemContribution<PluginText> | PluginCommandCenterActionItem,
   ): PluginCleanup;
@@ -395,12 +425,12 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
     contribution: PluginComposerPillContribution<PluginText>,
   ): PluginButtonRegistration<PluginText>;
   addComposerPillItem(contribution: PluginComposerPillItemContribution<PluginText>): PluginCleanup;
-  addAttachmentSource(contribution: PluginAttachmentSourceContribution<PluginText>): PluginCleanup;
   addComposerItem(contribution: PluginComposerItemContribution): PluginCleanup;
   addNewWorkspaceItem(contribution: PluginNewWorkspaceItemContribution): PluginCleanup;
-  addTheme(contribution: PluginThemeContribution<PluginText>): PluginCleanup;
+  addAttachmentSource(contribution: PluginAttachmentSourceContribution<PluginText>): PluginCleanup;
   addFilePanel(contribution: PluginFilePanelContribution<PluginText>): PluginCleanup;
   addChatFooterItem(contribution: PluginChatFooterItemContribution): PluginCleanup;
+  addTheme(contribution: PluginThemeContribution<PluginText>): PluginCleanup;
   addTimelineTransformer<ItemType extends AgentTimelineItem["type"]>(
     contribution: PluginTimelineTransformerContribution<ItemType>,
   ): PluginCleanup;
@@ -507,6 +537,8 @@ export interface PluginSettingsScreenContribution<Text extends PluginText = stri
   title: Text;
   icon: PluginIcon;
   Component: ComponentType<PluginSurfaceProps>;
+  /** Gives the screen its own row in the settings sidebar, under the host picker. */
+  showInSettingsSidebar?: boolean;
 }
 
 /** The screen header's title: fixed, or derived from the params the screen was opened with. */

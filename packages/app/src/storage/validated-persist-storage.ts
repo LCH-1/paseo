@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { PersistStorage, StateStorage, StorageValue } from "zustand/middleware";
+import { projectWindowStorageKey } from "@/project-window/state";
 
 export function createValidatedPersistStorage<State>(
   backingStorage: StateStorage,
@@ -37,6 +38,7 @@ export function createValidatedPersistStorage<State>(
 
   return {
     getItem: async (name) => {
+      name = projectWindowStorageKey(name);
       accepted.delete(name);
       reading.add(name);
       try {
@@ -46,18 +48,16 @@ export function createValidatedPersistStorage<State>(
       }
     },
     setItem: async (name, value) => {
-      // A store that changes before hydration settles writes the defaults it started with.
-      // Hydration then merges the stored state in memory without writing it back, so that
-      // write would replace the stored state until the next change.
+      name = projectWindowStorageKey(name);
       if (reading.has(name)) return;
       const previous = accepted.get(name);
       if (
         options.skipUnchanged &&
-        previous &&
-        previous.state === value.state &&
+        previous?.state === value.state &&
         previous.version === value.version
-      )
+      ) {
         return;
+      }
       const result = envelopeSchema.safeParse(value);
       if (!result.success) {
         accepted.delete(name);
@@ -73,6 +73,7 @@ export function createValidatedPersistStorage<State>(
       }
     },
     removeItem: (name) => {
+      name = projectWindowStorageKey(name);
       accepted.delete(name);
       return backingStorage.removeItem(name);
     },

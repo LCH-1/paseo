@@ -1,6 +1,7 @@
 import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
 import { usePanelStore } from "@/stores/panel-store";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { projectWindowStorageKey, isProjectWindowWorkspace } from "@/project-window/state";
 import { useLocalSearchParams, usePathname } from "expo-router";
 import { useEffect, useSyncExternalStore } from "react";
 import {
@@ -13,11 +14,14 @@ import {
   navigateToLastWorkspace as navigateToLastWorkspacePure,
   navigateToWorkspace as navigateToWorkspacePure,
   parseActiveWorkspaceSelection,
+  revealPreferredWorkspaceConversation as revealPreferredWorkspaceConversationPure,
   type NavigateToWorkspaceDeps,
   type NavigateToWorkspaceInput,
 } from "./navigation";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { buildDraftStoreKey } from "@/stores/draft-keys";
+import { useDraftStore } from "@/stores/draft-store";
 import { stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit } from "@/utils/host-route-browser";
 import { navigateToHostWorkspaceRoute } from "@/navigation/workspace-route-navigation";
 import { clearSettingsSidebarVisit } from "@/navigation/settings-presentation/session";
@@ -27,9 +31,11 @@ export type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection
 export type { NavigateToWorkspaceInput } from "./navigation";
 
 const lastWorkspaceSelectionStorage: LastWorkspaceSelectionStorage = {
-  read: () => AsyncStorage.getItem(LAST_WORKSPACE_SELECTION_STORAGE_KEY),
-  write: (value) => AsyncStorage.setItem(LAST_WORKSPACE_SELECTION_STORAGE_KEY, value),
-  clear: () => AsyncStorage.removeItem(LAST_WORKSPACE_SELECTION_STORAGE_KEY),
+  read: () => AsyncStorage.getItem(projectWindowStorageKey(LAST_WORKSPACE_SELECTION_STORAGE_KEY)),
+  write: (value) =>
+    AsyncStorage.setItem(projectWindowStorageKey(LAST_WORKSPACE_SELECTION_STORAGE_KEY), value),
+  clear: () =>
+    AsyncStorage.removeItem(projectWindowStorageKey(LAST_WORKSPACE_SELECTION_STORAGE_KEY)),
 };
 
 const lastWorkspaceSelectionStore = createLastWorkspaceSelectionStore(
@@ -47,7 +53,21 @@ function navigateDeps(): NavigateToWorkspaceDeps {
       else panels.showMobileAgent();
     },
     getSessionWorkspaces: (serverId) => useSessionStore.getState().sessions[serverId]?.workspaces,
+    getSessionAgents: (serverId) =>
+      useSessionStore.getState().sessions[serverId]?.agents.values() ?? [],
     isWorkspaceLayoutHydrated: () => useWorkspaceLayoutStore.persist.hasHydrated(),
+    isConversationDataHydrated: (serverId) =>
+      useSessionStore.getState().sessions[serverId]?.hasHydratedAgents === true &&
+      useDraftStore.persist.hasHydrated(),
+    getWorkspaceLayout: (workspaceKey) =>
+      useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey],
+    hasWorkspaceDraftInput: (serverId, draftId) => {
+      const key = buildDraftStoreKey({ serverId, draftId, agentId: "" });
+      return (
+        !useDraftStore.persist.hasHydrated() ||
+        useDraftStore.getState().drafts[key]?.lifecycle === "active"
+      );
+    },
     deferOpenTab: (input) => useWorkspaceLayoutStore.getState().deferOpenTab(input),
     openTab: (input) => useWorkspaceLayoutStore.getState().openTab(input),
     rememberLastWorkspace: (selection) => {
@@ -74,7 +94,15 @@ export function getIsLastWorkspaceSelectionHydrated(): boolean {
 }
 
 export function navigateToWorkspace(input: NavigateToWorkspaceInput): string {
-  return navigateToWorkspacePure(input, navigateDeps());
+  const workspace = useSessionStore
+    .getState()
+    .sessions[input.serverId]?.workspaces.get(input.workspaceId);
+  if (!isProjectWindowWorkspace(input.serverId, workspace)) {
+    throw new Error("This workspace belongs to another project window");
+  }
+  const route = navigateToWorkspacePure(input, navigateDeps());
+
+  return route;
 }
 
 export function navigateToLastWorkspace(): boolean {
@@ -82,6 +110,10 @@ export function navigateToLastWorkspace(): boolean {
     ...navigateDeps(),
     getLastWorkspaceSelection: () => lastWorkspaceSelectionStore.getSelection(),
   });
+}
+
+export function revealPreferredWorkspaceConversation(selection: ActiveWorkspaceSelection): boolean {
+  return revealPreferredWorkspaceConversationPure(selection, navigateDeps());
 }
 
 export function useActiveWorkspaceSelection(): ActiveWorkspaceSelection | null {

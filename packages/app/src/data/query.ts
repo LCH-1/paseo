@@ -66,8 +66,8 @@ export function useFetchQuery<
 
 export type FetchQueriesInput<TData> = FetchQueryInput<TData, Error, TData, QueryKey>;
 
-export function useFetchQueries<TData>(
-  inputs: FetchQueriesInput<TData>[],
+export function useFetchQueries<TQueryFnData, TData = TQueryFnData>(
+  inputs: FetchQueryInput<TQueryFnData, Error, TData, QueryKey>[],
 ): UseQueryResult<TData, Error>[] {
   return useQueries({ queries: inputs.map((input) => fetchQueryOptions(input)) });
 }

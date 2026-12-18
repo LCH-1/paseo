@@ -7,6 +7,9 @@ import { resolveAgentLabel } from "@/panels/tab-labels";
 import { useSessionStore, selectAgentTurnPresentation, type Agent } from "@/stores/session-store";
 import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
 import { deriveSidebarStateBucket } from "@/utils/sidebar-agent-state";
+import { useAgentFamilyRunning } from "@/subagents/select";
+import { useAgentTabTitle } from "@/plugins/agent-tab-titles/use-title";
+import { applyAgentTabTitle } from "@/plugins/agent-tab-titles/resolve";
 
 export { resolveAgentLabel };
 
@@ -29,7 +32,7 @@ function findAgent(session: SessionAgents | undefined, agentId: string): Agent |
 
 export function useAgentDescriptor(
   target: { kind: "agent"; agentId: string },
-  context: { serverId: string },
+  context: { serverId: string; workspaceId?: string },
 ): PanelDescriptor {
   useTranslation();
   const descriptorState = useSessionStore(
@@ -37,6 +40,7 @@ export function useAgentDescriptor(
       const session = state.sessions[context.serverId];
       const agent = findAgent(session, target.agentId);
       return {
+        workspaceId: agent?.workspaceId,
         provider: agent?.provider ?? "codex",
         title: agent?.title ?? null,
         status: agent?.status ?? null,
@@ -49,8 +53,25 @@ export function useAgentDescriptor(
       };
     }),
   );
+  const familyRunning = useAgentFamilyRunning(context.serverId, target.agentId);
   const icon = useProviderIcon(descriptorState.provider, context.serverId);
-  return buildAgentDescriptor({ ...descriptorState, icon });
+  const descriptor = buildAgentDescriptor({
+    ...descriptorState,
+    isTurnActive:
+      descriptorState.status !== "error" && (descriptorState.isTurnActive || familyRunning),
+    status:
+      descriptorState.status === "running" && !descriptorState.isTurnActive && !familyRunning
+        ? "idle"
+        : descriptorState.status,
+    icon,
+  });
+  const resolvedLabel = useAgentTabTitle({
+    serverId: context.serverId,
+    workspaceId: context.workspaceId ?? descriptorState.workspaceId ?? "",
+    agentId: target.agentId,
+    defaultLabel: descriptor.label,
+  });
+  return applyAgentTabTitle(descriptor, resolvedLabel);
 }
 
 /**

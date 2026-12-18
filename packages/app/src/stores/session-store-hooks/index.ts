@@ -1,5 +1,6 @@
 import type { WorkspaceSort } from "@/projects/workspace-structure";
 import { useMemo } from "react";
+import { filterProjectWindowProjects } from "@/project-window/state";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import {
@@ -118,7 +119,7 @@ export function useWorkspaceStructure(
   return useMemo(
     () =>
       composeWorkspaceStructure({
-        projects,
+        projects: filterProjectWindowProjects(projects),
         projectOrder,
         workspaceOrderByProject,
       }),

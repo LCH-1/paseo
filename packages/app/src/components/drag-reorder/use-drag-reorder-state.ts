@@ -1,3 +1,4 @@
+import type { InlineListDrop } from "../draggable-list.types";
 import { useCallback, useMemo, useReducer } from "react";
 import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core";
 import { dragStateInitial, dragStateReducer, type DroppedOrder } from "./drag-reducer";
@@ -42,12 +43,14 @@ export function useDragReorderState<T>({
   keyExtractor,
   onDragEnd,
   onDragBegin,
+  getMovingKeys,
   disabled = false,
 }: {
   data: T[];
   keyExtractor: (item: T, index: number) => string;
-  onDragEnd?: (items: T[], movedKey: string) => void;
+  onDragEnd?: (items: T[], drop: InlineListDrop) => void;
   onDragBegin?: () => void;
+  getMovingKeys?: (activeKey: string) => string[];
   disabled?: boolean;
 }): DragReorderState<T> {
   const [state, dispatch] = useReducer(dragStateReducer<T>, undefined, dragStateInitial<T>);
@@ -77,24 +80,21 @@ export function useDragReorderState<T>({
   const handleDragEnd = useCallback(
     (event: DragEndEvent) => {
       const { active, over } = event;
-      const activeId = String(active.id);
-      const reordered = disabled
-        ? null
-        : reorderItemsOnDragEnd({
-            items,
-            activeId,
-            overId: over ? String(over.id) : null,
-            keyExtractor,
-          });
-      if (!reordered) {
-        dispatch({ type: "clear" });
-        return;
-      }
-      // The owner's new order can arrive in a later render. Hold the dropped order until it does.
-      dispatch({ type: "drop", dropped: { order: reordered.map(keyExtractor), replaces: keys } });
-      onDragEnd?.(reordered, activeId);
+      const dragged = state.dragItems ?? data;
+      dispatch({ type: "clear" });
+      if (disabled) return;
+
+      const reordered = reorderItemsOnDragEnd({
+        items: dragged,
+        activeId: String(active.id),
+        activeIds: getMovingKeys?.(String(active.id)),
+        overId: over ? String(over.id) : null,
+        keyExtractor,
+      });
+      if (reordered && over)
+        onDragEnd?.(reordered, { activeKey: String(active.id), overKey: String(over.id) });
     },
-    [disabled, items, keyExtractor, keys, onDragEnd],
+    [data, disabled, getMovingKeys, keyExtractor, onDragEnd, state.dragItems],
   );
 
   return {

@@ -10,6 +10,7 @@ import type {
 import type {
   PluginAgentPanelParams,
   PluginAgentPanelProps,
+  PluginAgentTabTitleResolverContribution,
   PluginFilePanelContribution as SDKPluginFilePanelContribution,
   PluginCommandCenterActionItem,
   PluginCommandCenterItemContribution as SDKPluginCommandCenterItemContribution,
@@ -19,8 +20,8 @@ import type {
   PluginComposerPillContribution as SDKPluginComposerPillContribution,
   PluginComposerPillItemContribution as SDKPluginComposerPillItemContribution,
   PluginSidebarContribution as SDKPluginSidebarContribution,
-  PluginSidebarViewContribution,
   PluginSidebarItemContribution as SDKPluginSidebarItemContribution,
+  PluginSidebarViewContribution,
   PluginWorkspaceRowBadgeItemContribution as SDKPluginWorkspaceRowBadgeItemContribution,
   PluginScreenContribution as SDKPluginScreenContribution,
   PluginSettingsScreenContribution as SDKPluginSettingsScreenContribution,
@@ -113,6 +114,7 @@ export interface EvaluatedPlugin {
   workspacePanels: EvaluatedPluginWorkspacePanelContribution[];
   actions: PluginActionEntry[];
   keybindings: PluginKeybindingEntry[];
+  agentTabTitleResolvers?: PluginAgentTabTitleResolverContribution[];
   commandCenterItems: PluginCommandCenterItemContribution[];
   clientSlashCommands: PluginClientSlashCommandContribution[];
   attachmentSources: PluginAttachmentSourceContribution[];

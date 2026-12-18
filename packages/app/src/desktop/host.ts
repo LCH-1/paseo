@@ -123,8 +123,24 @@ export interface DesktopWindowBridge {
   ) => Promise<() => void> | (() => void);
 }
 
+export interface DesktopProjectWindowTarget {
+  serverId: string;
+  projectId: string;
+  projectName: string;
+  directory: string;
+}
+
+export interface DesktopProjectWindowScope extends DesktopProjectWindowTarget {
+  windowId: string;
+}
+
 export interface DesktopWindowModuleBridge {
-  openNew?: (options?: { pendingOpenProjectPath?: string | null }) => Promise<void>;
+  openTabGroup?: (group: { key: string; groupId: string }) => Promise<void>;
+  openProject?: (target: DesktopProjectWindowTarget) => Promise<void>;
+  openNew?: (options?: {
+    pendingOpenProjectPath?: string | null;
+    projectWindow?: DesktopProjectWindowTarget;
+  }) => Promise<void>;
   getCurrentWindow?: () => DesktopWindowBridge;
 }
 
@@ -133,6 +149,7 @@ export interface DesktopEventsBridge {
 }
 
 export interface DesktopAgentNavigationBridge {
+  reportProjectMatch?: (requestId: string, workspaceId: string | null) => Promise<void>;
   ready?: () => Promise<PaseoInternalLinkTarget | { serverId: string; agentId: string } | null>;
 }
 
@@ -259,9 +276,11 @@ export interface DesktopInvokeBridge {
 }
 
 export interface DesktopHostBridge {
+  tabGroupWindow?: { key: string; groupId: string; restored: boolean } | null;
   platform?: string;
   deviceName?: string;
   osVersion?: string;
+  projectWindow?: DesktopProjectWindowScope | null;
   windowChromeMode?: string;
   browserHostLabel?: string;
   browserHostInstanceId?: string;

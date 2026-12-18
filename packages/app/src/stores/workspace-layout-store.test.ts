@@ -23,6 +23,8 @@ import { createViewedTimelineSync } from "@/timeline/viewed-timeline-sync";
 import { buildWorkspaceTabPersistenceKey, type WorkspaceTab } from "@/workspace-tabs/model";
 import { defaultChangesState, type ChangesState } from "@/panels/changes/state";
 import { defaultFileState, type FileState } from "@/panels/file/state";
+import { reopenLastClosedWorkspaceTab } from "@/workspace-tabs/reopen";
+import { useBrowserStore } from "@/desktop/browser/store";
 import {
   canDismissPaneInLayout,
   collectAllPanes,
@@ -43,6 +45,7 @@ import {
   removeTabFromTree,
   selectSheetTab,
   stripEphemeralTabsFromLayout,
+  useWorkspaceLayoutStore,
   type SplitNode,
   type SplitPane,
 } from "@/stores/workspace-layout-store";
@@ -80,37 +83,224 @@ function createDeterministicWorkspaceLayoutIds() {
 const workspaceLayoutIds = createDeterministicWorkspaceLayoutIds();
 const workspaceLayoutStore = createWorkspaceLayoutStore(workspaceLayoutIds);
 
-it("bumps panel params revision when the same tab is opened again", () => {
-  const storage = {
-    getItem: async () => null,
-    setItem: async () => {},
-    removeItem: async () => {},
-  };
-  const store = createWorkspaceLayoutStore(workspaceLayoutIds, storage);
-  const workspaceKey = "server-1:workspace-params";
-  const targets = [
-    { kind: "file" as const, path: "notes.md", lineStart: 3 },
-    {
-      kind: "plugin" as const,
-      pluginId: "notes",
-      panelId: "workspace",
-      context: "workspace" as const,
-    },
-    {
-      kind: "plugin" as const,
-      pluginId: "notes",
-      panelId: "agent",
-      context: "agent" as const,
-      agentId: "agent-1",
-    },
-  ];
-  for (const target of targets) {
-    const first = store.getState().openTab({ workspaceKey, target, intent: "reveal" })!;
-    const revision = store.getState().panelRevisionByWorkspace[workspaceKey][first];
-    const second = store.getState().openTab({ workspaceKey, target, intent: "reveal" });
-    expect(second).toBe(first);
-    expect(store.getState().panelRevisionByWorkspace[workspaceKey][first]).toBe(revision + 1);
-  }
+describe("closed tab history", () => {
+  it("forgets a deleted conversation without closing other chats or another host's tabs", () => {
+    const source = createWorkspaceLayoutStore(workspaceLayoutIds);
+    for (const workspaceKey of ["host:workspace", "other:workspace"]) {
+      source
+        .getState()
+        .openTab({ workspaceKey, target: { kind: "agent", agentId: "deleted" }, intent: "reveal" });
+      source
+        .getState()
+        .openTab({ workspaceKey, target: { kind: "agent", agentId: "kept" }, intent: "new" });
+      source.getState().recordClosedTab(workspaceKey, {
+        tab: {
+          tabId: "old-deleted",
+          target: { kind: "agent", agentId: "deleted" },
+          createdAt: 1,
+        },
+        paneId: null,
+        browserUrl: null,
+      });
+    }
+    source.getState().removeDeletedAgentTabs("host", "deleted");
+    const tabs = (key: string) =>
+      collectAllTabs(source.getState().layoutByWorkspace[key].root).map((tab) => tab.target);
+    expect(tabs("host:workspace")).not.toContainEqual({ kind: "agent", agentId: "deleted" });
+    expect(tabs("host:workspace")).toContainEqual({ kind: "agent", agentId: "kept" });
+    expect(tabs("other:workspace")).toContainEqual({ kind: "agent", agentId: "deleted" });
+    expect(source.getState().closedTabsByWorkspace["host:workspace"]).toEqual([]);
+    expect(source.getState().closedTabsByWorkspace["other:workspace"]).toHaveLength(1);
+  });
+  it("restores bounded close history and its sequence after storage rehydration", async () => {
+    await AsyncStorage.removeItem("workspace-layout-state");
+    const source = createWorkspaceLayoutStore(workspaceLayoutIds);
+    await source.persist.rehydrate();
+    const workspaceKey = "server-1:persisted-close-history";
+    for (let index = 0; index < 35; index += 1) {
+      source.getState().recordClosedTab(workspaceKey, {
+        tab: {
+          tabId: `file-${index}`,
+          target: { kind: "file", path: `file-${index}.txt` },
+          createdAt: index,
+        },
+        paneId: null,
+        browserUrl: null,
+        origin: "global-workspace-tabs",
+        position: index,
+      });
+    }
+    source.getState().recordClosedTab(workspaceKey, {
+      tab: { tabId: "ephemeral", target: { kind: "commit_diff", sha: "outdated" }, createdAt: 36 },
+      paneId: null,
+      browserUrl: null,
+    });
+    const restored = createWorkspaceLayoutStore(workspaceLayoutIds);
+    await restored.persist.rehydrate();
+    expect(restored.getState().closedTabsByWorkspace[workspaceKey]).toHaveLength(29);
+    expect(restored.getState().takeLastClosedTab(workspaceKey)).toMatchObject({
+      tab: { tabId: "file-34" },
+      sequence: 35,
+      origin: "global-workspace-tabs",
+      position: 34,
+    });
+    restored.getState().recordClosedTab(workspaceKey, {
+      tab: { tabId: "later", target: { kind: "file", path: "later.txt" }, createdAt: 37 },
+      paneId: null,
+      browserUrl: null,
+    });
+    expect(restored.getState().takeLastClosedTab(workspaceKey)?.sequence).toBe(37);
+  });
+  it("orders extension tabs and native closes in the same bounded history", () => {
+    const store = createWorkspaceLayoutStore(workspaceLayoutIds);
+    const workspaceKey = "server-1:extension-history";
+    store.getState().recordClosedTab(workspaceKey, {
+      tab: { tabId: "global-agent", target: { kind: "agent", agentId: "external" }, createdAt: 1 },
+      paneId: null,
+      browserUrl: null,
+      origin: "global-workspace-tabs",
+      position: 3,
+    });
+    const tabId = store
+      .getState()
+      .openTab({ workspaceKey, target: { kind: "file", path: "file.txt" }, intent: "reveal" })!;
+    store.getState().closeTab(workspaceKey, tabId);
+    const entries = store.getState().closedTabsByWorkspace[workspaceKey];
+    expect(entries[1].sequence).toBeGreaterThan(entries[0].sequence!);
+    expect(store.getState().takeLastClosedTab(workspaceKey)?.tab.target.kind).toBe("file");
+    expect(store.getState().takeLastClosedTab(workspaceKey)).toMatchObject({
+      origin: "global-workspace-tabs",
+      position: 3,
+    });
+  });
+  it("reopens the same conversation and keeps an archived conversation visible", () => {
+    const workspaceKey = "server-1:reopen-conversation";
+    const store = useWorkspaceLayoutStore.getState();
+    const target = { kind: "agent" as const, agentId: "closed-agent" };
+    const tabId = store.openTab({ workspaceKey, target, intent: "reveal" })!;
+    store.closeTab(workspaceKey, tabId);
+    const reopened = reopenLastClosedWorkspaceTab({ workspaceKey, createTerminal: vi.fn() });
+    const state = useWorkspaceLayoutStore.getState();
+    const layout = state.layoutByWorkspace[workspaceKey];
+    expect(collectAllTabs(layout.root).find((tab) => tab.tabId === reopened)?.target).toEqual(
+      target,
+    );
+    expect(findPaneById(layout.root, layout.focusedPaneId)?.focusedTabId).toBe(reopened);
+    expect(state.pinnedAgentIdsByWorkspace[workspaceKey].has("closed-agent")).toBe(true);
+    expect(reopenLastClosedWorkspaceTab({ workspaceKey, createTerminal: vi.fn() })).toBeNull();
+  });
+
+  it("recreates a closed browser at its last URL", () => {
+    const workspaceKey = "server-1:reopen-browser";
+    const store = useWorkspaceLayoutStore.getState();
+    const browserId = useBrowserStore
+      .getState()
+      .createBrowser({ initialUrl: "https://example.com/last" });
+    const tabId = store.openTab({
+      workspaceKey,
+      target: { kind: "browser", browserId },
+      intent: "new",
+    })!;
+    store.closeTab(workspaceKey, tabId, "https://example.com/last");
+    useBrowserStore.getState().removeBrowser(browserId);
+    const reopened = reopenLastClosedWorkspaceTab({ workspaceKey, createTerminal: vi.fn() });
+    const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+    const target = collectAllTabs(layout.root).find((tab) => tab.tabId === reopened)!.target;
+    expect(target.kind).toBe("browser");
+    if (target.kind !== "browser") throw new Error("Expected restored browser");
+    expect(target.browserId).not.toBe(browserId);
+    expect(useBrowserStore.getState().browsersById[target.browserId].url).toBe(
+      "https://example.com/last",
+    );
+  });
+
+  it("creates a new terminal session instead of revealing a dead terminal id", () => {
+    const workspaceKey = "server-1:reopen-terminal";
+    const store = useWorkspaceLayoutStore.getState();
+    const tabId = store.openTab({
+      workspaceKey,
+      target: { kind: "terminal", terminalId: "dead-terminal" },
+      intent: "reveal",
+    })!;
+    store.closeTab(workspaceKey, tabId);
+    const createTerminal = vi.fn();
+    expect(reopenLastClosedWorkspaceTab({ workspaceKey, createTerminal })).toBeNull();
+    expect(createTerminal).toHaveBeenCalledOnce();
+    expect(
+      collectAllTabs(useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey].root).map(
+        (tab) => tab.target,
+      ),
+    ).not.toContainEqual({ kind: "terminal", terminalId: "dead-terminal" });
+  });
+  it("returns tabs in reverse closing order and isolates workspaces", () => {
+    const store = createWorkspaceLayoutStore(workspaceLayoutIds);
+    const workspaceKey = "server-1:closed-tabs";
+    const first = store.getState().openTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "first" },
+      intent: "reveal",
+    })!;
+    const second = store.getState().openTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "second" },
+      intent: "reveal",
+    })!;
+    store.getState().closeTab(workspaceKey, first);
+    store.getState().closeTab(workspaceKey, second);
+    expect(store.getState().takeLastClosedTab("other:workspace")).toBeNull();
+    expect(store.getState().takeLastClosedTab(workspaceKey)?.tab.target).toEqual({
+      kind: "agent",
+      agentId: "second",
+    });
+    expect(store.getState().takeLastClosedTab(workspaceKey)?.tab.target).toEqual({
+      kind: "agent",
+      agentId: "first",
+    });
+    expect(store.getState().takeLastClosedTab(workspaceKey)).toBeNull();
+  });
+
+  it("retains panel state, pane and last browser URL without recording invalid closes", () => {
+    const store = createWorkspaceLayoutStore(workspaceLayoutIds);
+    const workspaceKey = "server-1:closed-browser";
+    const tabId = store.getState().openTab({
+      workspaceKey,
+      target: { kind: "browser", browserId: "browser-1" },
+      intent: "new",
+      state: { scrollTop: 120 },
+    })!;
+    const paneId = findPaneContainingTab(
+      store.getState().layoutByWorkspace[workspaceKey].root,
+      tabId,
+    )!.id;
+    store.getState().closeTab(workspaceKey, "missing");
+    store.getState().closeTab(workspaceKey, tabId, "https://example.com/last");
+    expect(store.getState().takeLastClosedTab(workspaceKey)).toMatchObject({
+      tab: {
+        tabId,
+        target: { kind: "browser", browserId: "browser-1" },
+        state: { scrollTop: 120 },
+      },
+      paneId,
+      browserUrl: "https://example.com/last",
+    });
+    expect(store.getState().takeLastClosedTab(workspaceKey)).toBeNull();
+  });
+
+  it("bounds history and clears it when the workspace is purged", () => {
+    const store = createWorkspaceLayoutStore(workspaceLayoutIds);
+    const workspaceKey = "server-1:bounded-history";
+    for (let index = 0; index < 35; index++) {
+      const tabId = store.getState().openTab({
+        workspaceKey,
+        target: { kind: "agent", agentId: `agent-${index}` },
+        intent: "reveal",
+      })!;
+      store.getState().closeTab(workspaceKey, tabId);
+    }
+    expect(store.getState().closedTabsByWorkspace[workspaceKey]).toHaveLength(30);
+    store.getState().purgeWorkspace(workspaceKey);
+    expect(store.getState().takeLastClosedTab(workspaceKey)).toBeNull();
+  });
 });
 
 it("observes open chats across unmounted workspaces until their tabs close", () => {
@@ -590,6 +780,8 @@ describe("workspace-layout-store version 2 migration", () => {
       const persisted = JSON.parse((await AsyncStorage.getItem("workspace-layout-state")) ?? "{}");
       expect(persisted.version).toBe(2);
       expect(Object.keys(persisted.state).sort()).toEqual([
+        "closedTabSequence",
+        "closedTabsByWorkspace",
         "explorerPaneIdByWorkspace",
         "explorerSidebarWidthByWorkspace",
         "layoutByWorkspace",
@@ -1261,6 +1453,8 @@ describe("workspace-layout-store actions", () => {
   beforeEach(() => {
     workspaceLayoutIds.reset();
     workspaceLayoutStore.setState({
+      closedTabsByWorkspace: {},
+      closedTabSequence: 0,
       layoutByWorkspace: {},
       splitSizesByWorkspace: {},
       pinnedAgentIdsByWorkspace: {},
@@ -3455,6 +3649,8 @@ describe("workspace-layout-store actions", () => {
     const persisted = partialize(currentState);
 
     expect(persisted).toEqual({
+      closedTabsByWorkspace: {},
+      closedTabSequence: 0,
       layoutByWorkspace: { [workspaceKey]: layout },
       pinnedAgentIdsByWorkspace: {},
       splitSizesByWorkspace: currentState.splitSizesByWorkspace,
@@ -3758,6 +3954,8 @@ describe("workspace-layout-store actions", () => {
     const partialize = workspaceLayoutStore.persist.getOptions().partialize;
     expect(partialize).toBeTypeOf("function");
     expect(partialize?.(state)).toEqual({
+      closedTabsByWorkspace: {},
+      closedTabSequence: 0,
       pullRequestTabAutoOpenedByWorkspace: {},
       layoutByWorkspace: {},
       pinnedAgentIdsByWorkspace: {},
