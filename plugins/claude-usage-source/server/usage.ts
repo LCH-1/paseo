@@ -579,7 +579,7 @@ export const CLAUDE_ISOLATING_FLAGS = ["--settings", "--setting-sources", "--bar
  * Custom `CLAUDE_CONFIG_DIR` profiles and harmless flags (e.g. `--chrome`) on the stock CLI binary
  * are unaffected.
  */
-function shouldSuppressLocalClaudeAuth(
+export function shouldSuppressLocalClaudeAuth(
   env: NodeJS.ProcessEnv,
   launch: UsageScope["launch"] | undefined,
 ): boolean {
