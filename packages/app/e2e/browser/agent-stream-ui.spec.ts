@@ -28,6 +28,90 @@ import {
 const SCROLL_AWAY_MIN_SCROLLABLE_DISTANCE = 360;
 
 test.describe("Agent stream UI", () => {
+  test("widens replies in a roomy pane and restores the configured width", async ({ page }) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "stream-wide-view-",
+      title: "Wide view",
+      initialPrompt: "Show a response for the width check.",
+    });
+    try {
+      await page.setViewportSize({ width: 1920, height: 900 });
+      await openAgentRoute(page, agent);
+      const message = page.getByTestId("assistant-message").last();
+      await expect(message).toBeVisible();
+      const measure = () => message.evaluate((node) => node.getBoundingClientRect().width);
+      const standardWidth = await measure();
+      const toggle = page.getByTestId("agent-stream-width-toggle");
+
+      await toggle.click();
+      await expect.poll(measure).toBeGreaterThan(standardWidth + 100);
+      await expect.poll(measure).toBeLessThanOrEqual(1360);
+      await toggle.click();
+      await expect.poll(measure).toBeCloseTo(standardWidth, 0);
+
+      await page.setViewportSize({ width: 430, height: 850 });
+      await expect(toggle).toBeHidden();
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
+  test("keeps short Korean headers and row numbers legible in a dense Markdown table", async ({
+    page,
+  }) => {
+    const description = "검토 결과를 기존 문서와 대조하고 변경이 필요한 근거를 확인합니다. ";
+    const columns = Array.from({ length: 20 }, (_, index) => `열 ${index + 1}`);
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "stream-markdown-table-",
+      title: "Markdown table",
+      initialPrompt: "Show the review table.",
+      featureValues: {
+        mockAssistantResponse: [
+          "| # | 등급 | 위치 | 현재 문구 | 사유 | 수정 방향 |",
+          "| ---: | --- | --- | --- | --- | --- |",
+          `| 2-10 | 중요 | p15 | ${description.repeat(3)} | ${description.repeat(4)} | ${description.repeat(4)} |`,
+          "",
+          `| ${columns.join(" | ")} |`,
+          `| ${columns.map(() => "---").join(" | ")} |`,
+          `| ${columns.map(() => "내용").join(" | ")} |`,
+        ].join("\n"),
+      },
+    });
+    try {
+      await page.setViewportSize({ width: 1280, height: 850 });
+      await openAgentRoute(page, agent);
+      const reply = page.getByTestId("assistant-message").last();
+      const table = reply.getByRole("table").filter({ hasText: "등급" });
+      const header = table.getByRole("columnheader", { name: "등급" });
+      const rowNumber = table.getByRole("cell", { name: "2-10", exact: true });
+      const lineCount = (cell: HTMLElement) => {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        return range.getClientRects().length;
+      };
+      await expect.poll(() => header.evaluate(lineCount)).toBe(1);
+      await expect.poll(() => rowNumber.evaluate(lineCount)).toBe(1);
+      await expect(rowNumber).toHaveCSS("text-align", "right");
+      await expect(rowNumber).toHaveCSS("vertical-align", "top");
+      await expect(rowNumber).toHaveCSS("border-left-width", "0px");
+      const fitsTable = (element: HTMLElement) => {
+        const scroller = element.parentElement!;
+        return scroller.scrollWidth <= scroller.clientWidth + 1;
+      };
+      await expect.poll(() => table.evaluate(fitsTable)).toBe(true);
+
+      const wideTable = reply.getByRole("table").filter({ hasText: "열 20" });
+      const scrollTable = (element: HTMLElement) => {
+        const scroller = element.parentElement!;
+        scroller.scrollLeft = scroller.scrollWidth;
+        return scroller.scrollLeft;
+      };
+      await expect.poll(() => wideTable.evaluate(scrollTable)).toBeGreaterThan(0);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("keeps running agent chrome after page refresh", async ({ page }) => {
     const title = "Running agent refresh";
     const agent = await seedRunningMockAgentWorkspace({

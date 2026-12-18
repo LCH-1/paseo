@@ -311,6 +311,8 @@ export const ja: TranslationResources = {
     },
   },
   agentStream: {
+    wideView: "ワイド表示",
+    standardView: "標準幅",
     empty: "このエージェントとチャットを始めましょう...",
     scrollToBottom: "下にスクロール",
     historyLoadFailed: "エージェントの履歴を読み込めませんでした",

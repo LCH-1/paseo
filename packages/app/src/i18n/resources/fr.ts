@@ -312,6 +312,8 @@ export const fr: TranslationResources = {
     },
   },
   agentStream: {
+    wideView: "Vue large",
+    standardView: "Largeur standard",
     empty: "Commencez à discuter avec cet agent…",
     scrollToBottom: "Faire défiler vers le bas",
     historyLoadFailed: "Impossible de charger l’historique de l’agent",

@@ -309,6 +309,8 @@ export const ar: TranslationResources = {
     },
   },
   agentStream: {
+    wideView: "عرض واسع",
+    standardView: "العرض القياسي",
     empty: "ابدأ الدردشة مع هذا الوكيل...",
     scrollToBottom: "قم بالتمرير إلى الأسفل",
     historyLoadFailed: "تعذر تحميل سجل الوكيل",

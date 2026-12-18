@@ -309,6 +309,8 @@ export const zhCN: TranslationResources = {
     },
   },
   agentStream: {
+    wideView: "宽屏查看",
+    standardView: "标准宽度",
     empty: "开始和这个 Agent 对话...",
     scrollToBottom: "滚动到底部",
     historyLoadFailed: "无法加载智能体历史记录",

@@ -1,8 +1,9 @@
+import { ConversationWidthContext } from "./conversation-width";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
-import React, { memo, useCallback, useMemo, type ReactNode } from "react";
+import React, { memo, useCallback, useContext, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { SPACING, type Theme } from "@/styles/theme";
+import { SPACING, WIDE_CONVERSATION_MAX_WIDTH, type Theme } from "@/styles/theme";
 import type { TurnTiming } from "@/timeline/turn-time";
 import { getAssistantReply, type StreamItem } from "@/types/stream";
 import {
@@ -219,7 +220,11 @@ function CompletedTurnFooter({
 }
 
 function TurnFooterRow({ children }: { children: ReactNode }) {
-  const rowStyle = useMemo(() => [stylesheet.streamItemWrapper, stylesheet.turnFooterRow], []);
+  const wide = useContext(ConversationWidthContext);
+  const rowStyle = useMemo(
+    () => [stylesheet.streamItemWrapper, stylesheet.turnFooterRow, wide && stylesheet.wide],
+    [wide],
+  );
   return (
     <View style={rowStyle} testID="turn-footer">
       {children}
@@ -228,6 +233,7 @@ function TurnFooterRow({ children }: { children: ReactNode }) {
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
+  wide: { maxWidth: WIDE_CONVERSATION_MAX_WIDTH },
   streamItemWrapper: {
     width: "100%",
     maxWidth: theme.contentMaxWidth,

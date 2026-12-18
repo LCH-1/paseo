@@ -474,7 +474,9 @@ function tableHeaderCellStyle(style, align) {
     fontFamily: normalizeFontFamily(table.headerFontFamily) ?? normalizeFontFamily(table.fontFamily),
     fontWeight: 'bold',
     padding: `${table.cellPaddingVertical}px ${table.cellPaddingHorizontal}px`,
-    border: `${table.borderWidth}px solid ${table.borderColor}`,
+    borderBottom: `${table.borderWidth}px solid ${table.borderColor}`,
+    wordBreak: 'keep-all',
+    overflowWrap: 'break-word',
     textAlign: resolveColumnAlign(align)
   };
 }
@@ -482,7 +484,12 @@ function tableCellStyle(style, align) {
   const table = style.table;
   return {
     padding: `${table.cellPaddingVertical}px ${table.cellPaddingHorizontal}px`,
-    border: `${table.borderWidth}px solid ${table.borderColor}`,
+    borderBottom: `${table.borderWidth}px solid ${table.borderColor}`,
+    minWidth: '4ch',
+    wordBreak: 'keep-all',
+    overflowWrap: 'anywhere',
+    verticalAlign: 'top',
+    fontVariantNumeric: 'tabular-nums',
     textAlign: resolveColumnAlign(align)
   };
 }

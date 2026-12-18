@@ -608,6 +608,8 @@ const nikusDarkColors = buildDarkSemanticColors({
   terminalBrightBlack: "#4e4c47",
 });
 
+export const WIDE_CONVERSATION_MAX_WIDTH = 1360;
+
 export const SPACING = {
   0: 0,
   0.5: 2,

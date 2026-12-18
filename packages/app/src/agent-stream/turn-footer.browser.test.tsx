@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { i18n } from "@/i18n/i18next";
+import { formatMessageTimestamp } from "@/utils/time";
 import type { TurnTiming } from "@/timeline/turn-time";
 import type { StreamItem } from "@/types/stream";
 import { createNativeStreamStrategy } from "./strategy-native";
@@ -94,7 +95,7 @@ it.each([
 
   expect(paintedLinesByLabel(host)).toEqual({
     [input.duration]: 1,
-    "Friday 11:11 PM": 1,
+    [formatMessageTimestamp(FRIDAY_NIGHT, NOW)]: 1,
   });
 });
 

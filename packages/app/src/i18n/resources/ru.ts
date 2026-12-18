@@ -311,6 +311,8 @@ export const ru: TranslationResources = {
     },
   },
   agentStream: {
+    wideView: "Широкий режим",
+    standardView: "Стандартная ширина",
     empty: "Начните общаться с этим агентом...",
     scrollToBottom: "Прокрутить вниз",
     historyLoadFailed: "Не удалось загрузить историю агента",

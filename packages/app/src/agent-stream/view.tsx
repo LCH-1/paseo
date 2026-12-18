@@ -19,6 +19,7 @@ import {
   Text,
   Pressable,
   Platform,
+  type LayoutChangeEvent,
   type PressableStateCallbackType,
   type StyleProp,
   type ViewStyle,
@@ -124,7 +125,12 @@ import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store"
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useForkAgent } from "@/hooks/use-fork-agent";
 import { isWeb } from "@/constants/platform";
-import type { Theme } from "@/styles/theme";
+import { SPACING, WIDE_CONVERSATION_MAX_WIDTH, type Theme } from "@/styles/theme";
+import { Button } from "@/components/ui/button";
+import Maximize2 from "lucide-react-native/icons/maximize-2";
+import Minimize2 from "lucide-react-native/icons/minimize-2";
+import { useContainerWidth } from "@/hooks/use-container-width";
+import { ConversationWidthContext } from "./conversation-width";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
@@ -132,7 +138,73 @@ import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins
 import { PluginChatFooterItems, useInsidePluginChatFooter } from "@/plugins/chat-footer-items";
 import { useInstalledPlugins } from "@/plugins/registry";
 
+function useConversationWidth(
+  viewportRef: React.RefObject<StreamViewportHandle | null>,
+  outlineInset: number,
+) {
+  const standardContentWidth = useSettings(resolveContentMaxWidth);
+  const { onLayout, width } = useContainerWidth();
+  const [wantsWideView, setWantsWideView] = useState(false);
+  const wideContentWidth = Math.min(
+    width - outlineInset - 2 * SPACING[4],
+    WIDE_CONVERSATION_MAX_WIDTH,
+  );
+  const canWiden = standardContentWidth !== undefined && wideContentWidth > standardContentWidth;
+  const wide = wantsWideView && canWiden;
+  const toggle = useCallback(() => {
+    viewportRef.current?.prepareForViewportChange();
+    setWantsWideView((value) => !value);
+  }, [viewportRef]);
+
+  return {
+    onLayout,
+    canWiden,
+    wide,
+    toggle,
+    contentMaxWidth: wide ? wideContentWidth : standardContentWidth,
+  };
+}
+
+function ConversationWidthFrame({
+  children,
+  canWiden,
+  wide,
+  onLayout,
+  onToggle,
+}: {
+  children: ReactNode;
+  canWiden: boolean;
+  wide: boolean;
+  onLayout: (event: LayoutChangeEvent) => void;
+  onToggle: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <View style={stylesheet.conversation} onLayout={onLayout}>
+      {canWiden ? (
+        <View style={stylesheet.widthControls}>
+          <Button
+            size="sm"
+            variant="ghost"
+            leftIcon={wide ? Minimize2 : Maximize2}
+            onPress={onToggle}
+            testID="agent-stream-width-toggle"
+          >
+            {t(wide ? "agentStream.standardView" : "agentStream.wideView")}
+          </Button>
+        </View>
+      ) : null}
+      <AssistantSelectionCopySurface style={stylesheet.container}>
+        <ConversationWidthContext.Provider value={wide}>
+          {children}
+        </ConversationWidthContext.Provider>
+      </AssistantSelectionCopySurface>
+    </View>
+  );
+}
+
 function renderLiveAuxiliaryNode(input: {
+  wide: boolean;
   pendingPermissions: ReactNode;
   turnFooter: ReactNode;
   bottomOverlayInset: number;
@@ -144,7 +216,7 @@ function renderLiveAuxiliaryNode(input: {
     <>
       {input.turnFooter}
       {input.pendingPermissions ? (
-        <View style={stylesheet.contentWrapper}>
+        <View style={[stylesheet.contentWrapper, input.wide && stylesheet.wideContent]}>
           <View style={stylesheet.listHeaderContent}>{input.pendingPermissions}</View>
         </View>
       ) : null}
@@ -449,7 +521,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const { t } = useTranslation();
     const autoExpandReasoning = useSettings((settings) => settings.autoExpandReasoning);
     const chatDisplay = useSettings((settings) => settings.chatDisplay);
-    const contentMaxWidth = useSettings(resolveContentMaxWidth);
     const viewportRef = useRef<StreamViewportHandle | null>(null);
     const pendingClientMessageIds = useMemo(
       () => new Set(pendingMessageSubmissions.map((submission) => submission.clientMessageId)),
@@ -708,6 +779,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     }, [baseRenderModel.segments.liveHead, mountedHistoryMessageIds]);
     const outlineRail = useChatOutlineRail();
     const outlineInset = outlineRail.inset;
+    const { onLayout, canWiden, wide, toggle, contentMaxWidth } = useConversationWidth(
+      viewportRef,
+      outlineInset,
+    );
     const chatOutline = useChatOutline({
       agentId,
       serverId: resolvedServerId,
@@ -1236,11 +1311,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         existingTailSpacing,
       });
       return renderLiveAuxiliaryNode({
+        wide,
         pendingPermissions: auxiliary.pendingPermissions,
         turnFooter: auxiliary.turnFooter,
         bottomOverlayInset,
       });
-    }, [auxiliary.pendingPermissions, auxiliary.turnFooter, bottomOverlayTailClearance]);
+    }, [wide, auxiliary.pendingPermissions, auxiliary.turnFooter, bottomOverlayTailClearance]);
 
     const renderers = useMemo<StreamSegmentRenderers>(
       () => ({
@@ -1300,7 +1376,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         visibleMessageIds={mountedMessageIds}
       >
         <ToolCallSheetProvider>
-          <AssistantSelectionCopySurface style={stylesheet.container}>
+          <ConversationWidthFrame
+            onLayout={onLayout}
+            canWiden={canWiden}
+            wide={wide}
+            onToggle={toggle}
+          >
             <MessageOuterSpacingProvider disableOuterSpacing>
               <ToolCallExpansionContext.Provider value={toolCallExpansion}>
                 <UserMessageExpansionContext.Provider value={userMessageExpansion}>
@@ -1351,7 +1432,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               bottomOffset={scrollToBottomOffset}
               onPress={scrollToBottom}
             />
-          </AssistantSelectionCopySurface>
+          </ConversationWidthFrame>
         </ToolCallSheetProvider>
       </ChatFind>
     );
@@ -1879,6 +1960,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     flex: 1,
     backgroundColor: theme.colors.surface0,
   },
+  conversation: {
+    flex: 1,
+  },
+  widthControls: {
+    alignItems: "flex-end",
+    paddingHorizontal: theme.spacing[4],
+  },
+  wideContent: { maxWidth: WIDE_CONVERSATION_MAX_WIDTH },
   contentWrapper: {
     width: "100%",
     maxWidth: theme.contentMaxWidth,
@@ -2035,12 +2124,14 @@ interface StreamItemWrapperProps {
 }
 
 function StreamItemWrapper({ gapBelow, turnIndent, children }: StreamItemWrapperProps) {
+  const wide = React.useContext(ConversationWidthContext);
   const wrapperStyle = useMemo(
     () => [
       stylesheet.streamItemWrapper,
+      wide && stylesheet.wideContent,
       { marginBottom: turnIndent === "nested" || turnIndent === "openedHost" ? 0 : gapBelow },
     ],
-    [gapBelow, turnIndent],
+    [gapBelow, turnIndent, wide],
   );
   const gapStyle = useMemo(() => ({ paddingBottom: gapBelow }), [gapBelow]);
   switch (turnIndent) {
