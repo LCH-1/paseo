@@ -9,6 +9,25 @@ import {
 import { FakeCreateAgentPreferenceStorage } from "./test-utils/fake-preference-storage";
 
 describe("create agent preferences", () => {
+  it("keeps a saved Codex default when another session uses a different mode", () => {
+    const preferences = mergeProviderPreferences({
+      preferences: {},
+      provider: "codex",
+      updates: { mode: "full-access", modeIsDefault: true },
+    });
+    const next = mergeCreateAgentSelectionPreferences({
+      preferences: parseFormPreferences(preferences),
+      provider: "codex",
+      modelId: "gpt-5.5",
+      modeId: "auto",
+    });
+    expect(next.providerPreferences?.codex).toEqual({
+      model: "gpt-5.5",
+      mode: "full-access",
+      modeIsDefault: true,
+    });
+  });
+
   it("forgets a cleared Codex option without losing other preferences", () => {
     const next = mergeProviderPreferences({
       preferences: {

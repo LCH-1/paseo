@@ -17,8 +17,13 @@ import { seedWorkspace } from "../support/helpers/seed-client";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 
 const CREATE_AGENT_PREFERENCES_KEY = "@paseo:create-agent-preferences";
+const DEFAULT_MODE_PREFERENCES_KEY = "@paseo:create-agent-default-modes";
 
-async function seedCodexDefaultPermissionPreferences(page: Page, cwd: string): Promise<string> {
+async function seedCodexDefaultPermissionPreferences(
+  page: Page,
+  cwd: string,
+  explicitDefault = false,
+): Promise<string> {
   const client = await connectDaemonClient<DaemonClient>({
     clientIdPrefix: "codex-mode-preferences",
   });
@@ -38,7 +43,7 @@ async function seedCodexDefaultPermissionPreferences(page: Page, cwd: string): P
     if (!model?.thinkingOptions?.[0])
       throw new Error("Codex catalogue must expose a model with thinking options");
     await page.addInitScript(
-      ({ preferencesKey, modelId, thinkingOptionId }) => {
+      ({ preferencesKey, defaultModeKey, modelId, thinkingOptionId, saveDefault }) => {
         localStorage.setItem(
           preferencesKey,
           JSON.stringify({
@@ -53,9 +58,12 @@ async function seedCodexDefaultPermissionPreferences(page: Page, cwd: string): P
             },
           } satisfies FormPreferences),
         );
+        if (saveDefault) localStorage.setItem(defaultModeKey, JSON.stringify({ codex: "auto" }));
       },
       {
         preferencesKey: CREATE_AGENT_PREFERENCES_KEY,
+        defaultModeKey: DEFAULT_MODE_PREFERENCES_KEY,
+        saveDefault: explicitDefault,
         modelId: model.id,
         thinkingOptionId: model.thinkingOptions[0].id,
       },
@@ -158,43 +166,55 @@ test.describe("New workspace Codex mode preferences", () => {
     }
   });
 
-  test("uses the live Codex agent mode as the next New Workspace default", async ({ page }) => {
-    const seeded = await seedWorkspace({ repoPrefix: "codex-live-mode-preferences-" });
-    try {
-      const model = await seedCodexDefaultPermissionPreferences(page, seeded.repoPath);
-      const agent = await seeded.client.createAgent({
-        provider: "codex",
-        cwd: seeded.repoPath,
-        workspaceId: seeded.workspaceId,
-        title: "Codex live mode preference e2e",
-        modeId: "auto",
-        model,
-      });
+  for (const explicitDefault of [false, true]) {
+    test(`a live Codex mode change ${explicitDefault ? "preserves a saved default" : "updates the last-used mode"}`, async ({
+      page,
+    }) => {
+      const seeded = await seedWorkspace({ repoPrefix: "codex-live-mode-preferences-" });
+      try {
+        const model = await seedCodexDefaultPermissionPreferences(
+          page,
+          seeded.repoPath,
+          explicitDefault,
+        );
+        const agent = await seeded.client.createAgent({
+          provider: "codex",
+          cwd: seeded.repoPath,
+          workspaceId: seeded.workspaceId,
+          title: "Codex live mode preference e2e",
+          modeId: "auto",
+          model,
+        });
 
-      await openAgentRoute(page, {
-        workspaceId: seeded.workspaceId,
-        agentId: agent.id,
-      });
-      await expect(
-        page.getByRole("button", { name: "Select agent mode (Default permissions)" }),
-      ).toBeVisible({ timeout: 30_000 });
+        await openAgentRoute(page, {
+          workspaceId: seeded.workspaceId,
+          agentId: agent.id,
+        });
+        await expect(
+          page.getByRole("button", { name: "Select agent mode (Default permissions)" }),
+        ).toBeVisible({ timeout: 30_000 });
 
-      await selectMode(page, "Full access");
-      await expect(
-        page.getByRole("button", { name: "Select agent mode (Full access)" }),
-      ).toBeVisible({ timeout: 30_000 });
+        await selectMode(page, "Full access");
+        await expect(
+          page.getByRole("button", { name: "Select agent mode (Full access)" }),
+        ).toBeVisible({ timeout: 30_000 });
 
-      await openGlobalNewWorkspaceComposer(page);
-      await selectNewWorkspaceProject(page, {
-        projectKey: seeded.projectKey,
-        projectDisplayName: seeded.projectDisplayName,
-      });
+        await openGlobalNewWorkspaceComposer(page);
+        await selectNewWorkspaceProject(page, {
+          projectKey: seeded.projectKey,
+          projectDisplayName: seeded.projectDisplayName,
+        });
 
-      await expect(
-        page.getByRole("button", { name: "Select agent mode (Full access)" }),
-      ).toBeVisible({ timeout: 30_000 });
-    } finally {
-      await seeded.cleanup();
-    }
-  });
+        await expect(
+          page.getByRole("button", {
+            name: explicitDefault
+              ? "Select agent mode (Default permissions)"
+              : "Select agent mode (Full access)",
+          }),
+        ).toBeVisible({ timeout: 30_000 });
+      } finally {
+        await seeded.cleanup();
+      }
+    });
+  }
 });

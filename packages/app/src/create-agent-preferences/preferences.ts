@@ -6,6 +6,8 @@ const optionsSchema = z.record(z.string(), z.json());
 export interface ProviderPreferences {
   model?: string;
   mode?: string;
+  /** Explicit defaults from Session Settings take precedence over a session's last-used mode. */
+  modeIsDefault?: true;
   thinkingByModel?: Record<string, string>;
   /** Last-used values of the provider's option controls, by option key. */
   options?: Record<string, unknown>;
@@ -34,6 +36,7 @@ const providerPreferencesSchema: z.ZodType<ProviderPreferences> = z.preprocess(
   z.strictObject({
     model: z.string().optional(),
     mode: z.string().optional(),
+    modeIsDefault: z.literal(true).optional(),
     thinkingByModel: z.record(z.string(), z.string()).optional(),
     options: optionsSchema.optional(),
   }),
@@ -154,10 +157,12 @@ function applyProviderPreferenceUpdates(
   if (updates.model !== undefined) {
     next.model = updates.model;
   }
-  if (updates.mode === null) {
-    delete next.mode;
-  } else if (updates.mode !== undefined) {
+  if (updates.modeIsDefault && updates.mode) {
     next.mode = updates.mode;
+    next.modeIsDefault = true;
+  } else if (!existing.modeIsDefault) {
+    if (updates.mode === null) delete next.mode;
+    else if (updates.mode !== undefined) next.mode = updates.mode;
   }
   if (nextThinkingByModel !== undefined) {
     next.thinkingByModel = nextThinkingByModel;

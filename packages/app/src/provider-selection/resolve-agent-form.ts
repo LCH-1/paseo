@@ -543,13 +543,27 @@ function pickNextThinkingOptionForTarget(input: {
   });
 }
 
+function reconcileSavedMode(
+  state: AgentFormReducerState,
+  action: CompleteResolutionAction,
+): AgentFormReducerState {
+  const { provider } = state.form;
+  if (!provider || state.userModified.modeId) return state;
+  const initial = action.initialValues;
+  if (initial?.modeId && (!initial.provider || initial.provider === provider)) return state;
+  const saved = action.preferences?.providerPreferences?.[provider];
+  if (!saved?.modeIsDefault || !saved.mode || saved.mode === state.form.modeId) return state;
+  if (!action.allowedProviderMap.get(provider)?.modes.some((mode) => mode.id === saved.mode)) {
+    return state;
+  }
+  return { ...state, form: { ...state.form, modeId: saved.mode } };
+}
+
 function completeResolution(
   state: AgentFormReducerState,
   action: CompleteResolutionAction,
 ): AgentFormReducerState {
-  if (state.resolution.status === "completed") {
-    return state;
-  }
+  if (state.resolution.status === "completed") return reconcileSavedMode(state, action);
   const resolved = resolveFormStateFromProviderModels(
     action.initialValues,
     action.preferences,
@@ -687,7 +701,13 @@ export function resolveAgentForm(
           thinkingOptionId: nextThinkingOptionId,
           systemPrompt: "",
         },
-        userModified: { ...state.userModified, provider: true, model: true, systemPrompt: true },
+        userModified: {
+          ...state.userModified,
+          provider: true,
+          model: true,
+          systemPrompt: true,
+          modeId: state.form.provider === action.provider && state.userModified.modeId,
+        },
       };
     }
 
