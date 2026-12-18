@@ -1303,6 +1303,7 @@ export const en = {
       actions: {
         menu: "Project actions",
         openSettings: "Open project settings",
+        rename: "Rename project",
         openNewWindow: "Open in new window",
         openProjectWindow: "Open in project window",
         openNewWindowFailed: "Couldn't open a new window",

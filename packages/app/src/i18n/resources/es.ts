@@ -1311,6 +1311,7 @@ export const es: TranslationResources = {
         menu: "Acciones del proyecto",
         openSettings: "Abrir la configuración del proyecto",
         openNewWindow: "Open in new window",
+        rename: "Cambiar el nombre del proyecto",
         openProjectWindow: "Abrir en una ventana de proyecto",
         openNewWindowFailed: "Couldn't open a new window",
         openFolder: "Open in file manager",

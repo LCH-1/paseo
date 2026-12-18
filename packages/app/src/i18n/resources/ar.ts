@@ -1275,6 +1275,7 @@ export const ar: TranslationResources = {
         menu: "إجراءات المشروع",
         openSettings: "افتح إعدادات المشروع",
         openNewWindow: "Open in new window",
+        rename: "إعادة تسمية المشروع",
         openProjectWindow: "فتح في نافذة مخصصة للمشروع",
         openNewWindowFailed: "Couldn't open a new window",
         openFolder: "Open in file manager",
