@@ -21,8 +21,9 @@ const config = getDefaultConfig(projectRoot);
 if (!config.resolver.assetExts.includes("woff2")) {
   config.resolver.assetExts.push("woff2");
 }
-// The suffix invalidates transform caches written before inline requires.
-config.cacheVersion = `${isWatchdogBuild ? "watchdog" : "standard"}-inline-requires`;
+// Expo inlines the relay policy in both web exports. Never share transforms across targets.
+const relayMode = process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY === "1" ? "same-origin" : "direct";
+config.cacheVersion = `${isWatchdogBuild ? "watchdog" : "standard"}-inline-requires-${relayMode}`;
 
 if (isWebProfilingBuild) {
   config.transformer.minifierConfig = {
