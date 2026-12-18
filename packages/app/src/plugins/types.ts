@@ -96,6 +96,7 @@ export interface PluginKeybindingEntry {
 
 export interface EvaluatedPlugin {
   id: string;
+  legacyIds?: string[];
   cleanup: PluginCleanup;
   surfaces: PluginScreenContribution[];
   settingsScreens: PluginSettingsScreenContribution[];

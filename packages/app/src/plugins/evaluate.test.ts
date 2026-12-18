@@ -45,6 +45,16 @@ function bundle(body: string): string {
 }
 
 describe("evaluatePluginClientBundle", () => {
+  it("registers retired plugin IDs and releases them when the client is unloaded", async () => {
+    const plugin = evaluatePluginClientBundle(
+      "suite-ui",
+      bundle(`plugin.addLegacyId("global-workspace-tabs");`),
+    );
+    expect(plugin.legacyIds).toEqual(["global-workspace-tabs"]);
+    await plugin.cleanup();
+    expect(plugin.legacyIds).toEqual([]);
+  });
+
   it("releases button registrations when client setup throws", () => {
     let active = 0;
     function addButton() {

@@ -17,6 +17,7 @@ import {
 import { createPluginSubscribe } from "./subscriptions";
 import { runPluginClientBundle } from "./evaluate";
 import { pluginExecutionApprovals } from "./execution-approval";
+import { findPluginById } from "./identity";
 import type { InstalledPlugin } from "./types";
 
 type CatalogPlugin = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>[number];
@@ -381,11 +382,7 @@ export function useInstalledPlugins(): InstalledPlugin[] {
 }
 
 export function useInstalledPlugin(serverId: string, pluginId: string): InstalledPlugin | null {
-  return (
-    useInstalledPlugins().find(
-      (plugin) => plugin.serverId === serverId && plugin.id === pluginId,
-    ) ?? null
-  );
+  return findPluginById(useInstalledPlugins(), serverId, pluginId);
 }
 
 export function usePluginCatalogStatus(serverId: string | null | undefined): PluginCatalogStatus {
@@ -404,5 +401,8 @@ export function usePluginEvaluationError(serverId: string, pluginId: string): st
 
 export function usePluginInstallations(pluginId: string): InstalledPlugin[] {
   const installed = useInstalledPlugins();
-  return useMemo(() => installed.filter((plugin) => plugin.id === pluginId), [installed, pluginId]);
+  return useMemo(() => {
+    const hosts = new Set(installed.map((plugin) => plugin.serverId));
+    return [...hosts].flatMap((serverId) => findPluginById(installed, serverId, pluginId) ?? []);
+  }, [installed, pluginId]);
 }

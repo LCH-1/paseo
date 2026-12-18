@@ -193,6 +193,7 @@ export function runPluginClientBundle(
   onChange: () => void = () => undefined,
 ): EvaluatedPlugin {
   const id = installation.pluginId;
+  const legacyIds: string[] = [];
   const collector: Omit<EvaluatedPlugin, "id" | "cleanup"> = {
     surfaces: [],
     settingsScreens: [],
@@ -426,6 +427,14 @@ export function runPluginClientBundle(
   const pluginContext: PluginClientContext = {
     ...runtime,
     sidebarView,
+    addLegacyId(value) {
+      if (stopped) throw new Error("Plugin has stopped");
+      const alias = requireId(value, "legacy plugin id");
+      if (alias === id || legacyIds.includes(alias)) {
+        throw new Error(`Duplicate legacy plugin id: ${alias}`);
+      }
+      return register(legacyIds, alias, () => undefined);
+    },
     addSettingsScreen(contribution) {
       const screenId = requireId(contribution.id, "settings screen id");
       if (settingsScreenIds.has(screenId))
@@ -1036,6 +1045,7 @@ export function runPluginClientBundle(
   };
   return {
     id,
+    legacyIds,
     cleanup,
     surfaces: collector.surfaces,
     settingsScreens: collector.settingsScreens,

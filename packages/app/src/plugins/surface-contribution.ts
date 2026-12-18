@@ -5,6 +5,7 @@ import {
   pluginScreenParamsFromRoute,
 } from "./routes";
 import type { InstalledPlugin } from "./types";
+import { findPluginById } from "./identity";
 import type { PluginCatalogStatus } from "./registry";
 import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 
@@ -111,11 +112,11 @@ export function getPluginSurfaceContributionServerIds(
   pluginId: string,
   identity: PluginSurfaceContributionIdentity,
 ): string[] {
-  return installations
-    .filter(
-      (installation) =>
-        installation.id === pluginId &&
-        resolvePluginSurfaceContribution(installation, identity).surface !== null,
-    )
-    .map((installation) => installation.serverId);
+  const hosts = new Set(installations.map((installation) => installation.serverId));
+  return [...hosts].filter((serverId) =>
+    Boolean(
+      resolvePluginSurfaceContribution(findPluginById(installations, serverId, pluginId), identity)
+        .surface,
+    ),
+  );
 }
