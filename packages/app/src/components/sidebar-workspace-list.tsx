@@ -48,12 +48,18 @@ import { type GestureType } from "react-native-gesture-handler";
 import { useSidebarWorkspaceRename } from "@/workspace-rename";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import ExternalLink from "lucide-react-native/icons/external-link";
+import Pencil from "lucide-react-native/icons/pencil";
 import Settings from "lucide-react-native/icons/settings";
 import Plus from "lucide-react-native/icons/plus";
 import Trash2 from "lucide-react-native/icons/trash";
 import { DraggableList, type DraggableRenderItemInfo } from "./draggable-list";
 import type { DraggableListDragHandleProps } from "./draggable-list.types";
-import { useHosts, useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
+import {
+  getHostRuntimeStore,
+  useHosts,
+  useHostRuntimeConnectionStatus,
+} from "@/runtime/host-runtime";
+import { AdaptiveRenameModal } from "@/components/rename-modal";
 import type { PinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
 import {
   useSidebarWorkspacePinController,
@@ -185,6 +191,7 @@ const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedPlus = withUnistyles(Plus);
 const ThemedTrash2 = withUnistyles(Trash2);
 const ThemedSettings = withUnistyles(Settings);
+const ThemedPencil = withUnistyles(Pencil);
 
 const foregroundColorMapping = (theme: Theme) => ({
   color: theme.colors.foreground,
@@ -457,6 +464,7 @@ function ProjectRowTrailingActions({
 
 const trash2LeadingIcon = <ThemedTrash2 size={14} uniProps={foregroundMutedColorMapping} />;
 const settingsLeadingIcon = <ThemedSettings size={14} uniProps={foregroundMutedColorMapping} />;
+const renameProjectLeadingIcon = <ThemedPencil size={14} uniProps={foregroundMutedColorMapping} />;
 const openInNewWindowLeadingIcon = (
   <ThemedExternalLink size={14} uniProps={foregroundMutedColorMapping} />
 );
@@ -465,12 +473,14 @@ function ProjectMenuItems({
   projectViewKey,
   settingsTarget,
   projectPath,
+  onRenameProject,
   onRemoveProject,
   removeProjectStatus,
 }: {
   projectViewKey: string;
   settingsTarget: { serverId: string; projectId: string } | null;
   projectPath: string;
+  onRenameProject: () => void;
   onRemoveProject: () => void;
   removeProjectStatus: "idle" | "pending" | "success";
 }) {
@@ -495,6 +505,15 @@ function ProjectMenuItems({
 
   return (
     <>
+      {settingsTarget ? (
+        <ContextMenuItem
+          testID={`sidebar-project-menu-rename-${projectViewKey}`}
+          leading={renameProjectLeadingIcon}
+          onSelect={onRenameProject}
+        >
+          {t("sidebar.project.actions.rename")}
+        </ContextMenuItem>
+      ) : null}
       {settingsTarget ? (
         <ContextMenuItem
           testID={`sidebar-project-menu-open-settings-${projectViewKey}`}
@@ -791,9 +810,34 @@ function ProjectHeaderRow({
   const [isHovered, setIsHovered] = useState(false);
   const [isHighlighted, setIsHighlighted] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
+  const { t } = useTranslation();
+  const [renameTarget, setRenameTarget] = useState<{
+    serverId: string;
+    projectId: string;
+    displayName: string;
+  } | null>(null);
   const localDaemonServerId = useLocalDaemonServerId();
   const projectPath = resolveSidebarProjectLocalPath(project, localDaemonServerId);
   const settingsTarget = project.hosts[0] ?? null;
+  const openRename = useCallback(() => {
+    if (settingsTarget) {
+      setRenameTarget({
+        serverId: settingsTarget.serverId,
+        projectId: settingsTarget.projectId,
+        displayName,
+      });
+    }
+  }, [displayName, settingsTarget]);
+  const closeRename = useCallback(() => setRenameTarget(null), []);
+  const renameProject = useCallback(
+    async (name: string) => {
+      if (!renameTarget) return;
+      const client = getHostRuntimeStore().getClient(renameTarget.serverId);
+      if (!client?.isConnected) throw new Error(t("sidebar.project.toasts.hostDisconnected"));
+      await client.renameProject(renameTarget.projectId, name.trim());
+    },
+    [renameTarget, t],
+  );
   const isTouchSizing = controlSizingForLayout(useIsCompactFormFactor()) === "touch";
   const handleBeginWorkspaceSetup = useCallback(() => {
     if (!worktreeTarget) {
@@ -959,10 +1003,22 @@ function ProjectHeaderRow({
           projectViewKey={project.viewKey}
           settingsTarget={settingsTarget}
           projectPath={projectPath}
+          onRenameProject={openRename}
           onRemoveProject={onRemoveProject}
           removeProjectStatus={removeProjectStatus}
         />
       </ContextMenuContent>
+      {renameTarget ? (
+        <AdaptiveRenameModal
+          visible
+          title={t("sidebar.project.actions.rename")}
+          initialValue={renameTarget.displayName}
+          submitLabel={t("sidebar.workspace.rename.submit")}
+          onClose={closeRename}
+          onSubmit={renameProject}
+          testID={`sidebar-project-rename-modal-${project.viewKey}`}
+        />
+      ) : null}
     </ContextMenu>
   );
 }

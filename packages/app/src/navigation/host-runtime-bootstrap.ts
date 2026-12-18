@@ -254,20 +254,29 @@ export function resolveStartupRoute(input: ResolveStartupRouteInput): StartupRou
   return resolveReadyIndexStartupRoute(input);
 }
 
+type PageLifecycleTarget = Pick<EventTarget, "addEventListener" | "removeEventListener">;
+type PageVisibilityTarget = PageLifecycleTarget & Pick<Document, "visibilityState">;
+
 export function bindHostRuntimeAppState(
   store: { setAppVisible: (visible: boolean) => void },
   appState: Pick<typeof AppState, "currentState" | "addEventListener">,
-  page: Pick<EventTarget, "addEventListener" | "removeEventListener"> | undefined = process.env
-    .EXPO_PUBLIC_SAME_ORIGIN_RELAY === "1" && typeof window !== "undefined"
+  page: PageLifecycleTarget | undefined = process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY === "1" &&
+  typeof window !== "undefined"
     ? window
+    : undefined,
+  visibility: PageVisibilityTarget | undefined = process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY ===
+    "1" && typeof document !== "undefined"
+    ? document
     : undefined,
 ): () => void {
   let state = appState.currentState;
   let pageHidden = false;
-  const visible = () => state === "active" && !pageHidden;
+  const visible = () =>
+    (visibility ? visibility.visibilityState === "visible" : state === "active") && !pageHidden;
+  const publish = () => store.setAppVisible(visible());
   const subscription = appState.addEventListener("change", (next) => {
     state = next;
-    store.setAppVisible(visible());
+    if (!visibility) publish();
   });
   const hide = () => {
     pageHidden = true;
@@ -284,11 +293,17 @@ export function bindHostRuntimeAppState(
   page?.addEventListener("pagehide", hide);
   page?.addEventListener("pageshow", show);
   page?.addEventListener("online", online);
-  store.setAppVisible(visible());
+  visibility?.addEventListener("visibilitychange", publish);
+  visibility?.addEventListener("resume", online);
+  if (visibility) page?.addEventListener("focus", online);
+  publish();
   return () => {
     subscription.remove();
     page?.removeEventListener("pagehide", hide);
     page?.removeEventListener("pageshow", show);
     page?.removeEventListener("online", online);
+    visibility?.removeEventListener("visibilitychange", publish);
+    visibility?.removeEventListener("resume", online);
+    if (visibility) page?.removeEventListener("focus", online);
   };
 }

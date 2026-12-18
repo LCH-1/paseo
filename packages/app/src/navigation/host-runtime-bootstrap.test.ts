@@ -442,6 +442,30 @@ describe("resolveHostIndexRoute", () => {
 });
 
 describe("host runtime app lifecycle", () => {
+  it("rechecks a managed PWA on focus and resume with a stale native app state", () => {
+    const page = new EventTarget();
+    const visibility = Object.assign(new EventTarget(), {
+      visibilityState: "visible" as DocumentVisibilityState,
+    });
+    const changes: boolean[] = [];
+    const dispose = bindHostRuntimeAppState(
+      { setAppVisible: (visible) => changes.push(visible) },
+      { currentState: "background", addEventListener: () => ({ remove: () => {} }) },
+      page,
+      visibility,
+    );
+    page.dispatchEvent(new Event("focus"));
+    visibility.visibilityState = "hidden";
+    visibility.dispatchEvent(new Event("visibilitychange"));
+    page.dispatchEvent(new Event("focus"));
+    visibility.visibilityState = "visible";
+    visibility.dispatchEvent(new Event("resume"));
+    dispose();
+    page.dispatchEvent(new Event("focus"));
+    visibility.dispatchEvent(new Event("resume"));
+    expect(changes).toEqual([true, true, false, true]);
+  });
+
   it("flushes a hidden page and retries when it or the network returns", () => {
     const page = new EventTarget();
     const setAppVisible = vi.fn();

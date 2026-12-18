@@ -1459,6 +1459,7 @@ export const en = {
     project: {
       actions: {
         menu: "Project actions",
+        rename: "Rename project",
         openSettings: "Open project settings",
         openNewWindow: "Open in new window",
         openNewWindowFailed: "Couldn't open a new window",
