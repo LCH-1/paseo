@@ -139,9 +139,14 @@ function hostUsageLaunch(launch: UsageScope["launch"]) {
       Array.isArray(original) &&
       original.length === 1 &&
       typeof original[0] === "string" &&
-      /\/\.paseo\/aster\/tools\/codex-[\d.]+\/(?:bin\/)?codex(?:\.cmd|\.exe)?$/.test(
+      (/\/\.paseo\/aster\/tools\/codex-[\d.]+\/(?:bin\/)?codex(?:\.cmd|\.exe)?$/.test(
         slash(original[0]),
-      )
+      ) ||
+        (windows &&
+          slash(original[0]).toLowerCase() ===
+            slash(args[6]!)
+              .replace(/\/\.paseo\/aster\/codex-node\.ps1$/, "/AppData/Roaming/npm/codex.cmd")
+              .toLowerCase()))
     )
       return { ...launch, command: original[0], args: [] };
   } catch {

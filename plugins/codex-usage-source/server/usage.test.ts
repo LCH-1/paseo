@@ -1011,8 +1011,8 @@ test("Aster managed stock CLI reports host usage only, retaining isolation check
   const globalUsage = (input: typeof launch) =>
     discover({ kind: "global", launch: input }, { home: fixtureHome, env });
   expect(await globalUsage(launch)).toHaveLength(1);
-  expect(
-    await globalUsage({
+  const windowsUsage = (binary: string) =>
+    globalUsage({
       command: "powershell.exe",
       args: [
         "-NoLogo",
@@ -1023,11 +1023,15 @@ test("Aster managed stock CLI reports host usage only, retaining isolation check
         "-File",
         "C:/Users/Test/.paseo/aster/codex-node.ps1",
         proxy,
-        JSON.stringify(["C:/Users/Test/.paseo/aster/tools/codex-0.177.4/codex.cmd"]),
+        JSON.stringify([binary]),
       ],
       env,
-    }),
+    });
+  expect(
+    await windowsUsage("C:/Users/Test/.paseo/aster/tools/codex-0.177.4/codex.cmd"),
   ).toHaveLength(1);
+  expect(await windowsUsage("C:/Users/Test/AppData/Roaming/npm/codex.cmd")).toHaveLength(1);
+  expect(await windowsUsage("C:/Users/Other/AppData/Roaming/npm/codex.cmd")).toHaveLength(0);
   expect(await globalUsage({ ...launch, env: { ...env, CODEX_API_KEY: "test" } })).toHaveLength(0);
   for (const args of [
     [proxy, "invalid"],
