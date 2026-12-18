@@ -15,11 +15,16 @@ interface DesktopWindowOwnerPort<TNavigationTarget> {
   create(input: {
     initialRoute: string | null;
     restoreWindowState: boolean;
+    sourceWindowId?: number;
     onCreated(webContentsId: number): void;
     onClosed(webContentsId: number): void;
   }): Promise<OwnedDesktopWindow<TNavigationTarget>>;
   windows(): OwnedDesktopWindow<TNavigationTarget>[];
   focusedWindow(): OwnedDesktopWindow<TNavigationTarget> | null;
+  findProjectWindow?(target: TNavigationTarget): Promise<{
+    window: OwnedDesktopWindow<TNavigationTarget>;
+    target: TNavigationTarget;
+  } | null>;
   navigationRoute(target: TNavigationTarget): string;
   deliverNavigation(webContentsId: number, target: TNavigationTarget): TNavigationTarget | null;
 }
@@ -29,7 +34,10 @@ export interface DesktopWindowOwner<TNavigationTarget> {
     initialRoute?: string | null;
     pendingProjectPath?: string | null;
   }): Promise<void>;
-  openAdditional(input?: { pendingProjectPath?: string | null }): Promise<void>;
+  openAdditional(input?: {
+    pendingProjectPath?: string | null;
+    sourceWindowId?: number;
+  }): Promise<void>;
   openOrFocusNavigation(
     target: TNavigationTarget,
     options?: { preferredWindow?: OwnedDesktopWindow<TNavigationTarget> | null },
@@ -48,10 +56,12 @@ export function createDesktopWindowOwner<TNavigationTarget>(
     initialRoute: string | null;
     pendingProjectPath: string | null;
     restoreWindowState: boolean;
+    sourceWindowId?: number;
   }): Promise<void> => {
     await port.create({
       initialRoute: input.initialRoute,
       restoreWindowState: input.restoreWindowState,
+      sourceWindowId: input.sourceWindowId,
       onCreated: (webContentsId) => pendingProjects.set(webContentsId, input.pendingProjectPath),
       onClosed: (webContentsId) => pendingProjects.delete(webContentsId),
     });
@@ -69,12 +79,16 @@ export function createDesktopWindowOwner<TNavigationTarget>(
         initialRoute: null,
         pendingProjectPath: input.pendingProjectPath ?? null,
         restoreWindowState: false,
+        sourceWindowId: input.sourceWindowId,
       }),
     async openOrFocusNavigation(target, options) {
       const preferred = options?.preferredWindow;
+      const project =
+        preferred && !preferred.isDestroyed() ? null : await port.findProjectWindow?.(target);
       const windows = port.windows();
       const window =
         (preferred && !preferred.isDestroyed() ? preferred : null) ??
+        (project && !project.window.isDestroyed() ? project.window : null) ??
         port.focusedWindow() ??
         windows.find((candidate) => candidate.isVisible()) ??
         windows[0];
@@ -95,7 +109,10 @@ export function createDesktopWindowOwner<TNavigationTarget>(
       if (window.isMinimized()) window.restore();
       window.show();
       window.focus();
-      const deliverable = port.deliverNavigation(window.webContentsId, target);
+      const deliverable = port.deliverNavigation(
+        window.webContentsId,
+        window === project?.window ? project.target : target,
+      );
       if (deliverable) window.sendNavigation(deliverable);
     },
     async restoreWhenActivated() {

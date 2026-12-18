@@ -4,6 +4,8 @@ import type { HostTransportSpec } from "@getpaseo/protocol/host-target";
 import type { PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
 import type { BrowserProxyStatusSnapshot } from "./features/browser-proxy/index.js";
 import type { DesktopWindowChromeMode } from "./window/chrome.js";
+import type { TabGroupWindow } from "./settings/window-session.js";
+import type { ProjectWindowTarget, ProjectWindowScope } from "./window/project-window.js";
 
 // This preload runs in Electron's sandbox and is tsc-compiled (not bundled), so it MUST
 // NOT emit any runtime module load other than "electron" — a require() of a local or
@@ -38,18 +40,56 @@ interface AttachedBrowserRegistration {
   webContentsId: number;
 }
 
+const projectWindow: ProjectWindowScope | null = (() => {
+  const prefix = "--paseo-project-window=";
+  const value = process.argv.find((argument) => argument.startsWith(prefix));
+  return value ? JSON.parse(decodeURIComponent(value.slice(prefix.length))) : null;
+})();
+
+const tabGroupWindowArgument = process.argv.find((argument) =>
+  argument.startsWith("--paseo-tab-group-window="),
+);
+
+function scopeAttachmentCommand(command: string, args?: Record<string, unknown>) {
+  if (!projectWindow) return args;
+  const prefix = `pw_${projectWindow.windowId}__`;
+  const writes = ["write_attachment_base64", "write_attachment_bytes", "copy_attachment_file"];
+  if (writes.includes(command) && typeof args?.attachmentId === "string") {
+    return { ...args, attachmentId: prefix + args.attachmentId };
+  }
+  if (command === "garbage_collect_attachment_files") {
+    const referencedIds = args?.referencedIds;
+    return {
+      ...args,
+      projectWindowId: projectWindow.windowId,
+      referencedIds: Array.isArray(referencedIds)
+        ? referencedIds.map((id) => (typeof id === "string" ? prefix + id : id))
+        : referencedIds,
+    };
+  }
+  return args;
+}
+
 contextBridge.exposeInMainWorld("paseoDesktop", {
   platform: process.platform,
   deviceName: readArgValue("--paseo-device-name="),
   osVersion: readArgValue("--paseo-os-version="),
+  projectWindow,
+  tabGroupWindow: tabGroupWindowArgument
+    ? JSON.parse(
+        decodeURIComponent(tabGroupWindowArgument.slice("--paseo-tab-group-window=".length)),
+      )
+    : null,
   windowChromeMode: readWindowChromeMode(),
   browserHostLabel: readArgValue("--paseo-browser-host-label="),
   browserHostInstanceId: readArgValue("--paseo-browser-host-instance-id="),
   invoke: (command: string, args?: Record<string, unknown>) =>
-    ipcRenderer.invoke("paseo:invoke", command, args),
+    ipcRenderer.invoke("paseo:invoke", command, scopeAttachmentCommand(command, args)),
   getPendingOpenProject: () =>
     ipcRenderer.invoke("paseo:get-pending-open-project") as Promise<string | null>,
   agentNavigation: {
+    reportProjectMatch: (requestId: string, workspaceId: string | null) =>
+      ipcRenderer.invoke("paseo:agent-navigation:project-match", requestId, workspaceId),
     ready: () =>
       ipcRenderer.invoke("paseo:agent-navigation:ready") as Promise<PaseoInternalLinkTarget | null>,
   },
@@ -65,8 +105,14 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     },
   },
   window: {
-    openNew: (options?: { pendingOpenProjectPath?: string | null }) =>
-      ipcRenderer.invoke("paseo:window:openNew", options),
+    openTabGroup: (tabGroupWindow: TabGroupWindow) =>
+      ipcRenderer.invoke("paseo:window:openNew", { tabGroupWindow }),
+    openProject: (target: ProjectWindowTarget) =>
+      ipcRenderer.invoke("paseo:window:openNew", { projectWindow: target }),
+    openNew: (options?: {
+      pendingOpenProjectPath?: string | null;
+      projectWindow?: ProjectWindowTarget;
+    }) => ipcRenderer.invoke("paseo:window:openNew", options),
     getCurrentWindow: () => ({
       minimize: () => ipcRenderer.invoke("paseo:window:minimize"),
       close: () => ipcRenderer.invoke("paseo:window:close"),

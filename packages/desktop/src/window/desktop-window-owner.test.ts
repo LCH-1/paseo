@@ -11,6 +11,7 @@ function harness() {
   const sent: Array<{ webContentsId: number; target: Target }> = [];
   let nextId = 1;
   let focused: OwnedDesktopWindow<Target> | null = null;
+  let projectMatch: OwnedDesktopWindow<Target> | null = null;
   let closeWindow = (_id: number) => {};
   const owner = createDesktopWindowOwner<Target>({
     async create(input) {
@@ -36,6 +37,7 @@ function harness() {
     },
     windows: () => windows,
     focusedWindow: () => focused,
+    findProjectWindow: async (target) => projectMatch && { window: projectMatch, target },
     navigationRoute: (target) => `/agent/${target.id}`,
     deliverNavigation: (_id, target) => target,
   });
@@ -46,6 +48,9 @@ function harness() {
     windows,
     setFocused: (window: OwnedDesktopWindow<Target>) => {
       focused = window;
+    },
+    setProjectMatch: (window: OwnedDesktopWindow<Target>) => {
+      projectMatch = window;
     },
     close: (id: number) => closeWindow(id),
   };
@@ -88,5 +93,26 @@ describe("desktop window owner", () => {
     await h.owner.openAdditional({ pendingProjectPath: "/project/a" });
     h.close(1);
     expect(h.owner.takePendingProject(1)).toBeNull();
+  });
+
+  it("delivers a deep link to the matching project ahead of the focused main window", async () => {
+    const h = harness();
+    await h.owner.openPrimary();
+    h.setFocused(h.windows[0]);
+    const project = {
+      ...h.windows[0],
+      webContentsId: 7,
+      sendNavigation: () => h.sent.push({ id: "project" }),
+    };
+    h.setProjectMatch(project);
+    await h.owner.openOrFocusNavigation({ id: "agent-7" });
+    expect(h.sent).toEqual([{ id: "project" }]);
+    expect(h.launches).toHaveLength(1);
+  });
+
+  it("creates a main window on a cold deep link with no matching project", async () => {
+    const h = harness();
+    await h.owner.openOrFocusNavigation({ id: "agent-7" });
+    expect(h.launches).toEqual([{ initialRoute: "/agent/agent-7", restoreWindowState: true }]);
   });
 });

@@ -9,13 +9,14 @@ interface ReadyToShowWindow {
 
 export function showWindowWhenReady(
   win: ReadyToShowWindow,
-  options: { showOnLoad: boolean },
+  options: { showOnLoad: boolean; reveal?: () => void },
 ): void {
   let shown = false;
   const show = () => {
     if (shown || win.isDestroyed()) return;
     shown = true;
-    win.show();
+    if (options.reveal) options.reveal();
+    else win.show();
   };
 
   win.once("ready-to-show", show);

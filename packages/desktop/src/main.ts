@@ -11,8 +11,17 @@ import { inheritLoginShellEnv } from "./login-shell-env.js";
 
 import { createBrowserProfileCatalog } from "./features/browser-profile-catalog.js";
 import path from "node:path";
-import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
+import { randomUUID, randomBytes } from "node:crypto";
+import {
+  createProjectWindowScope,
+  projectWindowArgument,
+  projectWindowRoute,
+  resolveProjectWindowTitle,
+  readNotificationProject,
+  selectNotificationWindow,
+  type ProjectWindowScope,
+} from "./window/project-window.js";
 import { pathToFileURL } from "node:url";
 import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -37,8 +46,13 @@ import { createDesktopAttachmentManager } from "./features/attachments.js";
 import { configureDesktopDownloads } from "./features/downloads.js";
 import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli/passthrough.js";
 import { closeAllTransportSessions } from "./daemon/local-transport.js";
+import { refreshCliTrampolines } from "./integrations/cli-install/refresh.js";
+import { getBundledCliShimPath, getLocalBinDir } from "./integrations/cli-install/paths.js";
 import {
   applyDesktopWindowChromeMode,
+  DEFAULT_WINDOW_HEIGHT,
+  DEFAULT_WINDOW_WIDTH,
+  restoreWindowBounds,
   registerWindowManager,
   getMainWindowChromeOptions,
   getWindowBackgroundColor,
@@ -50,6 +64,7 @@ import {
   buildStandardContextMenuItems,
 } from "./window/window-manager.js";
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
+import { getScreenLockTracker, sendScreenLockChanges } from "./window/screen-lock/index.js";
 import { reloadWhenRendererExits } from "./window/renderer-recovery.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
 import { resolveDesktopWindowChromeMode, windowChromeModeArgument } from "./window/chrome.js";
@@ -110,7 +125,7 @@ import {
   type OwnedDesktopWindow,
 } from "./window/desktop-window-owner.js";
 import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js";
-import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/window-state.js";
+import { createWindowStateStore } from "./settings/window-state.js";
 import {
   isDesktopManagedDaemonRunningSync,
   readDesktopManagedLocalCredential,
@@ -122,6 +137,8 @@ import {
   stopDesktopManagedDaemonOnQuitIfNeeded,
 } from "./daemon/quit-lifecycle.js";
 import { runDesktopStartup } from "./desktop-startup.js";
+import { runBundledSetup } from "./bundled-setup.js";
+import { readDaemonInstance, resolvePaseoHome } from "@getpaseo/server/daemon-control";
 import { registerBrowserAutomationIpc } from "./features/browser-automation/ipc.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
 import { installAppUpdateOnQuit, startAppUpdatePacing } from "./features/auto-updater.js";
@@ -130,10 +147,32 @@ import {
   parseInternalLink,
   type PaseoInternalLinkTarget,
 } from "@getpaseo/protocol/internal-link";
-import { InternalNavigationInbox, parseInternalLinkFromArgv } from "./agent-navigation.js";
+import {
+  AgentProjectLookup,
+  InternalNavigationInbox,
+  parseInternalLinkFromArgv,
+} from "./agent-navigation.js";
+import {
+  createWindowSessionStore,
+  readTabGroupWindow,
+  tabGroupWindowArgument,
+  type SavedDesktopWindow,
+  type TabGroupWindow,
+} from "./settings/window-session.js";
+import { createWindowSessionManager, type SessionWindow } from "./window/window-session-manager.js";
+import { loadWindowsVirtualDesktop } from "./window/windows-virtual-desktop.js";
+import {
+  placeNewWindowOnSourceMonitor,
+  resolveWindowMonitorBounds,
+  type WindowMonitor,
+  type WindowsWindowPlacement,
+} from "./window/windows-window-placement.js";
+import type { WindowState } from "./settings/window-state.js";
 
 const DEV_SERVER_URL = process.env.EXPO_DEV_URL ?? "http://localhost:8081";
 const APP_SCHEME = "paseo";
+const RESTORE_WINDOWS_ARGUMENT = "--restore-window-session";
+const startupArgv = process.argv.filter((argument) => argument !== RESTORE_WINDOWS_ARGUMENT);
 const PASEO_DEBUG = process.env.PASEO_DEBUG === "1";
 const DISABLE_SINGLE_INSTANCE_LOCK = process.env.PASEO_DISABLE_SINGLE_INSTANCE_LOCK === "1";
 const APP_NAME = process.env.PASEO_TEST_APP_NAME?.trim() || "Paseo";
@@ -146,6 +185,7 @@ const UPDATE_QUIT_DEADLINE_MS = 5_000;
 const pendingBrowserWindowOpenRequests = new PendingBrowserWindowOpenRequests();
 const internalNavigationInbox = new InternalNavigationInbox<PaseoInternalLinkTarget>();
 const desktopAttachments = createDesktopAttachmentManager();
+const agentProjectLookup = new AgentProjectLookup();
 
 // A second-instance launch can arrive before the packaged protocol handler,
 // IPC handlers, and first window exist. Wait for full bootstrap, not just
@@ -157,6 +197,9 @@ const bootstrapComplete = new Promise<void>((resolve) => {
 let bootstrapIsComplete = false;
 
 app.setName(APP_NAME);
+if (process.platform === "win32") {
+  app.setAppUserModelId("sh.paseo.desktop");
+}
 log.info("[desktop] app startup", {
   version: app.getVersion(),
   platform: process.platform,
@@ -420,10 +463,10 @@ const externalUrlOpener = createExternalUrlOpener({
 });
 
 let pendingOpenProjectPath = parseOpenProjectPathFromArgv({
-  argv: process.argv,
+  argv: startupArgv,
   isDefaultApp: process.defaultApp,
 });
-let pendingInternalNavigation = parseInternalLinkFromArgv(process.argv);
+let pendingInternalNavigation = parseInternalLinkFromArgv(startupArgv);
 
 // Each window pulls its own pending open-project path on mount, keyed by
 // webContents id, so deep-linked windows (second-instance launches, the
@@ -450,6 +493,7 @@ ipcMain.handle("paseo:get-pending-open-project", (event) => {
 });
 
 ipcMain.handle("paseo:agent-navigation:ready", (event) => {
+  agentProjectLookup.windowReady(event.sender.id);
   return internalNavigationInbox.windowReady(event.sender.id);
 });
 
@@ -528,6 +572,13 @@ ipcMain.handle("paseo:browser:remove-profile", async (_event, input: unknown) =>
   }
   return { ok: true } as const;
 });
+ipcMain.handle(
+  "paseo:agent-navigation:project-match",
+  (event, requestId: unknown, workspaceId: unknown) => {
+    if (event.senderFrame !== event.sender.mainFrame) return;
+    agentProjectLookup.report(event.sender.id, requestId, workspaceId);
+  },
+);
 
 ipcMain.handle("paseo:browser:register-attached", (event, rawInput: unknown) => {
   const input = readAttachedBrowserInput(rawInput);
@@ -824,10 +875,10 @@ async function applyAppIcon(): Promise<void> {
 
 // Work areas with the primary display first, so window-state clamping treats
 // it as the fallback. getAllDisplays() order is not guaranteed to lead with it.
-function getWorkAreasPrimaryFirst(): Electron.Rectangle[] {
+function getMonitorsPrimaryFirst(): WindowMonitor[] {
   const primary = screen.getPrimaryDisplay();
   const others = screen.getAllDisplays().filter((display) => display.id !== primary.id);
-  return [primary, ...others].map((display) => display.workArea);
+  return [primary, ...others].map(({ id, workArea }) => ({ id, workArea }));
 }
 
 function resolveDesktopOsVersion(): string | undefined {
@@ -857,34 +908,188 @@ const desktopOsVersion = resolveDesktopOsVersion();
 const browserHostSessionCode = randomBytes(3).toString("hex").toUpperCase();
 let browserHostWindowNumber = 0;
 
-async function createWindow(
-  options: {
-    initialRoute?: string | null;
-    restoreWindowState?: boolean;
-    onCreated?: (webContentsId: number) => void;
-    onClosed?: (webContentsId: number) => void;
-  } = {},
-): Promise<BrowserWindow> {
+const projectWindowIds = new Map<number, ProjectWindowScope>();
+let windowSessionManager: ReturnType<typeof createWindowSessionManager> | null = null;
+let virtualDesktop: ReturnType<typeof loadWindowsVirtualDesktop> = null;
+const pendingWindowDesktops = new WeakMap<SessionWindow, string>();
+
+function readWindowDesktop(win: SessionWindow): string | undefined {
+  return (
+    pendingWindowDesktops.get(win) ??
+    virtualDesktop?.getDesktopId(win.getNativeWindowHandle()) ??
+    undefined
+  );
+}
+
+function showWindowOnSavedDesktop(
+  win: BrowserWindow,
+  desktopId: string,
+  restore: boolean,
+  maximized: boolean,
+): void {
+  const desktop = virtualDesktop;
+  if (!desktop) {
+    win.show();
+    return;
+  }
+  const handle = win.getNativeWindowHandle();
+  desktop.moveToDesktop(handle, desktopId);
+  const focused = BrowserWindow.getFocusedWindow();
+  if (maximized) win.maximize();
+  else if (!restore && focused && readWindowDesktop(focused) === desktopId) win.show();
+  else win.showInactive();
+  // Explorer may register the HWND only when it is first shown at login.
+  // Retry briefly without switching the active desktop or moving a focused window.
+  let attempts = 0;
+  const retry = () => {
+    if (!win.isDestroyed() && !win.isFocused() && desktop.getDesktopId(handle) !== desktopId) {
+      desktop.moveToDesktop(handle, desktopId);
+      if (++attempts < 5) {
+        setTimeout(retry, 250).unref();
+        return;
+      }
+    }
+    pendingWindowDesktops.delete(win);
+  };
+  retry();
+}
+
+async function waitForSavedWindowMonitors(windows: SavedDesktopWindow[]): Promise<void> {
+  if (process.platform !== "win32" || windows.length === 0) return;
+  const displaysReady = () => {
+    const monitors = getMonitorsPrimaryFirst();
+    return windows.every(({ state, placement }) => {
+      if (state.x === undefined || state.y === undefined) return true;
+      const saved = placement?.monitor;
+      if (saved) {
+        return monitors.some(
+          ({ id, workArea }) =>
+            id === saved.id ||
+            (workArea.x === saved.workArea.x &&
+              workArea.y === saved.workArea.y &&
+              workArea.width === saved.workArea.width &&
+              workArea.height === saved.workArea.height),
+        );
+      }
+      return resolveWindowMonitorBounds(state, undefined, monitors).x !== undefined;
+    });
+  };
+  if (displaysReady()) return;
+
+  const deadline = Date.now() + 5000;
+  await new Promise<void>((resolve) => {
+    const check = () => {
+      if (displaysReady() || Date.now() >= deadline) resolve();
+      else setTimeout(check, 200);
+    };
+    setTimeout(check, 200);
+  });
+}
+
+interface CreateDesktopWindowOptions {
+  initialRoute?: string | null;
+  projectWindow?: ProjectWindowScope;
+  tabGroupWindow?: TabGroupWindow;
+  savedWindow?: SavedDesktopWindow;
+  restoreWindowState?: boolean;
+  sourceWindow?: BrowserWindow;
+  onCreated?: (webContentsId: number) => void;
+  onClosed?: (webContentsId: number) => void;
+}
+
+async function getRestoredWindowGeometry(options: CreateDesktopWindowOptions) {
+  // Keep the legacy primary-window preference for a first launch/migration.
+  // A restored multi-window session owns each window's geometry independently.
+  const restoreWindowState = options.restoreWindowState ?? false;
+  const preferences = createWindowStateStore({ userDataPath: app.getPath("userData") });
+  const windowStateStore = restoreWindowState ? preferences : null;
+  const preferred = await preferences.load();
+  let placement = options.savedWindow?.placement;
+  const source =
+    process.platform === "win32" && !options.savedWindow && !restoreWindowState
+      ? (options.sourceWindow ?? BrowserWindow.getFocusedWindow())
+      : null;
+  if (source && !source.isDestroyed()) {
+    const bounds = source.isMaximized() ? source.getBounds() : source.getNormalBounds();
+    const { id, workArea } = screen.getDisplayMatching(bounds);
+    const monitor = { id, workArea };
+    placement = { monitor, desktopId: readWindowDesktop(source) };
+    const size = preferred ?? {
+      width: DEFAULT_WINDOW_WIDTH,
+      height: DEFAULT_WINDOW_HEIGHT,
+      isMaximized: false,
+    };
+    return {
+      windowStateStore,
+      restoredWindowState: placeNewWindowOnSourceMonitor(size, bounds, monitor),
+      placement,
+    };
+  }
+  const savedWindowState =
+    options.savedWindow?.state ??
+    (restoreWindowState || !preferred
+      ? preferred
+      : { width: preferred.width, height: preferred.height, isMaximized: false });
+  const restoredWindowState = savedWindowState
+    ? resolveWindowMonitorBounds(savedWindowState, placement?.monitor, getMonitorsPrimaryFirst())
+    : null;
+  return { windowStateStore, restoredWindowState, placement };
+}
+
+function getDesktopWindowTitle(options: CreateDesktopWindowOptions): string {
+  let title = devWorktreeName ? `${APP_NAME} (${devWorktreeName})` : APP_NAME;
+  if (options.projectWindow) title = `${options.projectWindow.projectName} · ${APP_NAME}`;
+  return title;
+}
+
+function prepareDesktopWindowPresentation(
+  window: BrowserWindow,
+  state: WindowState | null,
+  desktopId: string | undefined,
+  restore: boolean,
+): void {
+  if (state) restoreWindowBounds(window, state);
+  const maximized = state?.isMaximized === true;
+  if (desktopId && virtualDesktop) {
+    pendingWindowDesktops.set(window, desktopId);
+    showWindowWhenReady(window, {
+      showOnLoad: false,
+      reveal: () => showWindowOnSavedDesktop(window, desktopId, restore, maximized),
+    });
+    return;
+  }
+  if (maximized) window.maximize();
+  showWindowWhenReady(window, { showOnLoad: process.platform === "linux" });
+}
+
+function trackDesktopWindowSession(
+  window: BrowserWindow,
+  options: CreateDesktopWindowOptions,
+  restoredState: WindowState | null,
+  placement: WindowsWindowPlacement | undefined,
+): void {
+  windowSessionManager?.track(window, {
+    id:
+      options.savedWindow?.id ??
+      options.tabGroupWindow?.key ??
+      options.projectWindow?.windowId ??
+      randomUUID(),
+    projectWindow: options.projectWindow ?? null,
+    tabGroupWindow: options.tabGroupWindow,
+    route: options.initialRoute ?? "/",
+    state: restoredState ?? { ...window.getNormalBounds(), isMaximized: false },
+    placement,
+  });
+}
+
+async function createWindow(options: CreateDesktopWindowOptions = {}): Promise<BrowserWindow> {
   const iconPath = await getEffectiveAppIconPath();
   const systemTheme = resolveSystemWindowTheme();
-
-  // Only the first window of a session restores and persists saved geometry.
-  // Additional windows (⌘N, second-instance, "Open in new window") open at the
-  // default size and let the OS cascade them, so they neither stack on top of
-  // the restored window nor fight over the single window-state store.
-  const restoreWindowState = options.restoreWindowState ?? false;
-  const windowStateStore = restoreWindowState
-    ? createWindowStateStore({ userDataPath: app.getPath("userData") })
-    : null;
-  const savedWindowState = windowStateStore ? await windowStateStore.load() : null;
-  const restoredWindowState = savedWindowState
-    ? clampWindowStateToWorkAreas(savedWindowState, getWorkAreasPrimaryFirst())
-    : null;
-
-  const title = devWorktreeName ? `${APP_NAME} (${devWorktreeName})` : APP_NAME;
+  const { windowStateStore, restoredWindowState, placement } =
+    await getRestoredWindowGeometry(options);
   const browserHostLabel = `${browserHostComputerName} · Window ${++browserHostWindowNumber} (${browserHostSessionCode})`;
   const mainWindow = new BrowserWindow({
-    title,
+    title: getDesktopWindowTitle(options),
     ...resolveWindowBounds(restoredWindowState),
     show: false,
     backgroundColor: getWindowBackgroundColor(systemTheme),
@@ -900,6 +1105,10 @@ async function createWindow(
         ...(desktopOsVersion ? [`--paseo-os-version=${desktopOsVersion}`] : []),
         `--paseo-browser-host-label=${browserHostLabel}`,
         `--paseo-browser-host-instance-id=${randomUUID()}`,
+        ...(options.tabGroupWindow
+          ? [tabGroupWindowArgument(options.tabGroupWindow, options.savedWindow?.route)]
+          : []),
+        ...(options.projectWindow ? [projectWindowArgument(options.projectWindow)] : []),
       ],
       contextIsolation: true,
       nodeIntegration: false,
@@ -910,6 +1119,17 @@ async function createWindow(
 
   const webContentsId = mainWindow.webContents.id;
   desktopAttachments.registerWindow(webContentsId);
+  const projectScope = options.projectWindow;
+  if (projectScope) {
+    mainWindow.on("page-title-updated", (event, title) => {
+      const resolvedTitle = resolveProjectWindowTitle(projectScope, title, APP_NAME);
+      if (resolvedTitle !== title) {
+        event.preventDefault();
+        mainWindow.setTitle(resolvedTitle);
+      }
+    });
+  }
+  if (options.projectWindow) projectWindowIds.set(webContentsId, options.projectWindow);
   options.onCreated?.(webContentsId);
   mainWindow.webContents.on("did-start-navigation", (_event, url, isSameDocument, isMainFrame) => {
     if (
@@ -926,6 +1146,7 @@ async function createWindow(
     desktopAttachments.unregisterWindow(webContentsId);
   });
   mainWindow.on("closed", () => {
+    projectWindowIds.delete(webContentsId);
     options.onClosed?.(webContentsId);
     internalNavigationInbox.removeWindow(webContentsId);
     desktopAttachments.unregisterWindow(webContentsId);
@@ -937,16 +1158,21 @@ async function createWindow(
     app.dock?.setBadge(devWorktreeName);
   }
 
-  if (restoredWindowState?.isMaximized) {
-    mainWindow.maximize();
-  }
+  reloadWhenRendererExits(mainWindow);
+  prepareDesktopWindowPresentation(
+    mainWindow,
+    restoredWindowState,
+    placement?.desktopId,
+    Boolean(options.savedWindow),
+  );
 
   setupDarwinCompositorWatchdog(mainWindow);
-  reloadWhenRendererExits(mainWindow);
+  sendScreenLockChanges(mainWindow, getScreenLockTracker());
   setupWindowResizeEvents(mainWindow);
   if (windowStateStore) {
     setupWindowStatePersistence(mainWindow, windowStateStore);
   }
+  trackDesktopWindowSession(mainWindow, options, restoredWindowState, placement);
   setupDefaultContextMenu(mainWindow, {
     onOpenLink: (url) => {
       void externalUrlOpener.open(url, { parentWindow: mainWindow }).catch((error) => {
@@ -1034,10 +1260,6 @@ async function createWindow(
     registerBrowserWebviewNavigationGuards(contents);
   });
 
-  showWindowWhenReady(mainWindow, {
-    showOnLoad: process.platform === "linux",
-  });
-
   if (!app.isPackaged) {
     const { loadReactDevTools } = await import("./features/react-devtools.js");
     await loadReactDevTools();
@@ -1065,21 +1287,104 @@ function ownedDesktopWindow(win: BrowserWindow): OwnedDesktopWindow<PaseoInterna
   };
 }
 
+const notificationWindowCreations = new Map<string, Promise<BrowserWindow>>();
+
+async function openNotificationTarget(
+  sender: Electron.WebContents,
+  data: Record<string, unknown> | undefined,
+): Promise<void> {
+  const target = readNotificationProject(data);
+  const candidates = BrowserWindow.getAllWindows()
+    .filter((win) => !win.isDestroyed())
+    .map((win) => ({
+      id: win.webContents.id,
+      projectWindow: projectWindowIds.get(win.webContents.id) ?? null,
+      win,
+    }));
+  let win = selectNotificationWindow(candidates, sender.id, target)?.win;
+  const serverId = typeof data?.serverId === "string" ? data.serverId.trim() : "";
+  const agentId = typeof data?.agentId === "string" ? data.agentId.trim() : "";
+  const workspaceId = typeof data?.workspaceId === "string" ? data.workspaceId.trim() : undefined;
+  const agentTarget =
+    serverId && agentId
+      ? { kind: "agent" as const, serverId, agentId, workspaceId, pin: true }
+      : null;
+  if (!win) {
+    const key = "default";
+    let pending = notificationWindowCreations.get(key);
+    if (!pending) {
+      let initialRoute = "/";
+      if (agentTarget) initialRoute = buildInternalLinkRoute(agentTarget);
+      pending = createWindow({
+        initialRoute,
+      }).finally(() => notificationWindowCreations.delete(key));
+      notificationWindowCreations.set(key, pending);
+    }
+    win = await pending;
+  }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  if (agentTarget) {
+    const deliverable = internalNavigationInbox.deliverOrQueue(win.webContents.id, agentTarget);
+    if (deliverable) win.webContents.send("paseo:event:open-agent", deliverable);
+  } else if (data) {
+    win.webContents.send("paseo:event:notification-click", { data });
+  }
+}
+
 desktopWindowOwner = createDesktopWindowOwner<PaseoInternalLinkTarget>({
   async create(input) {
     const win = await createWindow({
       initialRoute: input.initialRoute,
       restoreWindowState: input.restoreWindowState,
+      sourceWindow:
+        input.sourceWindowId === undefined
+          ? undefined
+          : (BrowserWindow.fromId(input.sourceWindowId) ?? undefined),
       onCreated: input.onCreated,
       onClosed: input.onClosed,
     });
     return ownedDesktopWindow(win);
   },
-  windows: () => BrowserWindow.getAllWindows().map(ownedDesktopWindow),
+  windows: () =>
+    BrowserWindow.getAllWindows()
+      .filter((win) => !projectWindowIds.has(win.webContents.id))
+      .map(ownedDesktopWindow),
   focusedWindow: () => {
     const win = BrowserWindow.getFocusedWindow();
-    if (!win) return null;
+    if (!win || projectWindowIds.has(win.webContents.id)) return null;
     return ownedDesktopWindow(win);
+  },
+  async findProjectWindow(target) {
+    if (target.kind !== "agent") return null;
+    const candidates = BrowserWindow.getAllWindows().filter(
+      (win) =>
+        !win.isDestroyed() &&
+        projectWindowIds.get(win.webContents.id)?.serverId === target.serverId,
+    );
+    const match = await agentProjectLookup.find(
+      candidates.map((win) => ({
+        id: win.webContents.id,
+        probe: (requestId) =>
+          win.webContents.send("paseo:event:find-agent-project", {
+            requestId,
+            serverId: target.serverId,
+            agentId: target.agentId,
+          }),
+      })),
+    );
+    const win =
+      match &&
+      candidates.find(
+        (candidate) => !candidate.isDestroyed() && candidate.webContents.id === match.id,
+      );
+    return win && match
+      ? {
+          window: ownedDesktopWindow(win),
+          target: { ...target, workspaceId: match.workspaceId, pin: true },
+        }
+      : null;
   },
   navigationRoute: buildInternalLinkRoute,
   deliverNavigation: (webContentsId, target) =>
@@ -1134,6 +1439,9 @@ function setupSingleInstanceLock(): boolean {
   }
 
   app.on("second-instance", (_event, commandLine) => {
+    // Windows may also restore applications during sign-in. A duplicate login
+    // launch must not append another ordinary window to the restored session.
+    if (commandLine.includes(RESTORE_WINDOWS_ARGUMENT)) return;
     const internalTarget = parseInternalLinkFromArgv(commandLine);
     if (internalTarget) {
       void bootstrapComplete
@@ -1164,7 +1472,7 @@ function setupSingleInstanceLock(): boolean {
 }
 
 async function runCliPassthroughIfRequested(): Promise<boolean> {
-  const cliArgs = parsePassthroughCliArgsFromArgv(process.argv);
+  const cliArgs = parsePassthroughCliArgsFromArgv(startupArgv);
   if (!cliArgs) {
     return false;
   }
@@ -1179,6 +1487,81 @@ async function runCliPassthroughIfRequested(): Promise<boolean> {
   }
 
   return true;
+}
+
+function hasSuiteUpdatePolicy(): boolean {
+  return (
+    app.isPackaged &&
+    ["bundled-setup.json", "app-update.yml.disabled"].some((file) =>
+      existsSync(path.join(process.resourcesPath, file)),
+    )
+  );
+}
+
+async function prepareDesktopSession() {
+  if (app.isPackaged) {
+    if (
+      process.platform === "win32" &&
+      !app.getApplicationNameForProtocol("paseo://h") &&
+      !app.setAsDefaultProtocolClient("paseo")
+    ) {
+      log.warn("[window] Windows did not register Paseo agent links");
+    }
+    virtualDesktop = loadWindowsVirtualDesktop(process.resourcesPath, (error) =>
+      log.warn("[window-session] Windows virtual desktop support is unavailable", error),
+    );
+  }
+  const manager = createWindowSessionManager({
+    store: createWindowSessionStore(app.getPath("userData")),
+    appUrl: app.isPackaged ? `${APP_SCHEME}://app` : DEV_SERVER_URL,
+    onError: (error) => log.error("[window-session] Failed to save or restore a window", error),
+    getMonitor:
+      process.platform === "win32"
+        ? (bounds) => {
+            const { id, workArea } = screen.getDisplayMatching(bounds);
+            return { id, workArea };
+          }
+        : undefined,
+    getVirtualDesktop: virtualDesktop ? readWindowDesktop : undefined,
+  });
+  const savedSession = await manager.load();
+  if (app.isPackaged && process.platform === "win32" && savedSession.restoreAtLogin) {
+    app.setLoginItemSettings({
+      openAtLogin: true,
+      path: process.execPath,
+      args: [RESTORE_WINDOWS_ARGUMENT],
+    });
+  }
+
+  if (app.isPackaged) {
+    const home = resolvePaseoHome();
+    await runBundledSetup({
+      resourcesPath: process.resourcesPath,
+      executable: process.execPath,
+      home,
+      isDaemonRunning: async () => (await readDaemonInstance(home)) !== null,
+    });
+
+    if (process.platform === "win32") {
+      // Each Suite install has its own versioned folder, so the installed `paseo` command would
+      // keep calling the previous install after an update.
+      void (async () => {
+        try {
+          const rewritten = await refreshCliTrampolines({
+            binDir: getLocalBinDir(),
+            shimPath: getBundledCliShimPath(),
+          });
+          if (rewritten.length > 0) {
+            log.info("[integrations] Pointed the paseo command at this install", { rewritten });
+          }
+        } catch (error) {
+          log.warn("[integrations] Could not update the paseo command", error);
+        }
+      })();
+    }
+  }
+
+  return { manager, savedSession };
 }
 
 async function bootstrap(): Promise<void> {
@@ -1201,8 +1584,9 @@ async function bootstrap(): Promise<void> {
   } catch (error) {
     log.warn("[browser-profile] failed to prune orphaned profile partitions on startup", error);
   }
-  void startAppUpdatePacing();
-
+  if (!hasSuiteUpdatePolicy()) void startAppUpdatePacing();
+  const { manager, savedSession } = await prepareDesktopSession();
+  windowSessionManager = manager;
   const appDistDir = getAppDistDir();
   protocol.handle(APP_SCHEME, (request) => {
     const { hostname: requestHost, pathname, search, hash } = new URL(request.url);
@@ -1246,7 +1630,7 @@ async function bootstrap(): Promise<void> {
   registerDaemonManager({ attachments: desktopAttachments });
   registerWindowManager({ mode: DESKTOP_WINDOW_CHROME_MODE });
   registerDialogHandlers();
-  registerNotificationHandlers();
+  registerNotificationHandlers(openNotificationTarget);
   ipcMain.handle("paseo:opener:openUrl", async (event, value: unknown) => {
     await externalUrlOpener.open(value, {
       parentWindow: BrowserWindow.fromWebContents(event.sender),
@@ -1264,25 +1648,58 @@ async function bootstrap(): Promise<void> {
 
   // In-app "Open in new window": opens a window that lands on the given project
   // via the same open-project flow as a CLI launch (no move, no ownership).
-  ipcMain.handle("paseo:window:openNew", async (_event, options?: unknown) => {
+  ipcMain.handle("paseo:window:openNew", async (event, options?: unknown) => {
+    const sourceWindow = BrowserWindow.fromWebContents(event.sender) ?? undefined;
+    if (options && typeof options === "object" && "tabGroupWindow" in options) {
+      const tabGroupWindow = readTabGroupWindow(options.tabGroupWindow);
+      if (!tabGroupWindow) throw new Error("Invalid tab group window");
+      await createWindow({
+        tabGroupWindow,
+        projectWindow: projectWindowIds.get(event.sender.id),
+        sourceWindow,
+      });
+      return;
+    }
+    if (options && typeof options === "object" && "projectWindow" in options) {
+      const scope = createProjectWindowScope(options.projectWindow);
+      await createWindow({
+        initialRoute: projectWindowRoute(scope),
+        projectWindow: scope,
+        sourceWindow,
+      });
+      return;
+    }
     const pendingPath =
       options && typeof options === "object" && "pendingOpenProjectPath" in options
         ? (options as { pendingOpenProjectPath?: unknown }).pendingOpenProjectPath
         : null;
     await desktopWindowOwner.openAdditional({
       pendingProjectPath: typeof pendingPath === "string" ? pendingPath : null,
+      sourceWindowId: sourceWindow?.id,
     });
   });
 
-  // The first window of the session restores and persists saved geometry.
+  await waitForSavedWindowMonitors(savedSession.windows);
+  await windowSessionManager.restore(async (entry) => {
+    await createWindow({
+      initialRoute: entry.route,
+      projectWindow: entry.projectWindow ?? undefined,
+      tabGroupWindow: entry.tabGroupWindow,
+      savedWindow: entry,
+    });
+  });
   const initialInternalNavigation = pendingInternalNavigation;
   pendingInternalNavigation = null;
-  await desktopWindowOwner.openPrimary({
-    initialRoute: initialInternalNavigation
-      ? buildInternalLinkRoute(initialInternalNavigation)
-      : null,
-    pendingProjectPath: pendingOpenProjectPath,
-  });
+  if (
+    (!windowSessionManager.hasOpenWindows() && !initialInternalNavigation) ||
+    pendingOpenProjectPath
+  ) {
+    await desktopWindowOwner.openPrimary({
+      pendingProjectPath: pendingOpenProjectPath,
+    });
+  }
+  if (initialInternalNavigation)
+    await desktopWindowOwner.openOrFocusNavigation(initialInternalNavigation);
   pendingOpenProjectPath = null;
 
   // Protocol + IPC handlers and the first window now exist: release any
@@ -1297,6 +1714,7 @@ async function bootstrap(): Promise<void> {
   }
 
   app.on("activate", () => {
+    if (windowSessionManager?.hasOpenWindows()) return;
     void desktopWindowOwner.restoreWhenActivated().catch((error) => {
       console.error("Failed to restore a desktop window after activation", error);
     });
@@ -1304,7 +1722,11 @@ async function bootstrap(): Promise<void> {
 }
 
 void runDesktopStartup({
-  hasPendingGuiLaunchRequest: Boolean(pendingOpenProjectPath || pendingInternalNavigation),
+  hasPendingGuiLaunchRequest: Boolean(
+    pendingOpenProjectPath ||
+    pendingInternalNavigation ||
+    process.argv.includes(RESTORE_WINDOWS_ARGUMENT),
+  ),
   runCliPassthroughIfRequested,
   inheritLoginShellEnv,
   bootstrapGui: bootstrap,
@@ -1336,6 +1758,7 @@ const quitLifecycle = createQuitLifecycle({
       showShutdownFeedback: showDaemonShutdownDialog,
     }),
   installAppUpdateOnQuit: async (signal) => {
+    if (hasSuiteUpdatePolicy()) return false;
     let releaseChannel: "stable" | "beta" = "stable";
     try {
       releaseChannel = (await getDesktopSettingsStore().get()).releaseChannel;
@@ -1365,6 +1788,7 @@ electronAutoUpdater.on("before-quit-for-update", () => {
   log.info("[auto-updater] before-quit-for-update", { currentVersion: app.getVersion() });
   quitLifecycle.handleBeforeQuitForUpdate();
 });
+app.on("before-quit", () => windowSessionManager?.beginQuit());
 app.on("before-quit", quitLifecycle.handleBeforeQuit);
 registerExternalQuitSignals({ signals: process, quit: () => app.quit() });
 
