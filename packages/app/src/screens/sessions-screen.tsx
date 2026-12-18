@@ -13,7 +13,7 @@ import { SessionHistoryTable } from "@/screens/session-history/session-history-t
 import { SearchField } from "@/components/ui/search-field";
 import { HostFilter } from "@/components/hosts/host-filter";
 import { ALL_HOSTS_OPTION_ID } from "@/components/hosts/host-picker";
-import { useAgentHistory } from "@/hooks/use-agent-history";
+import { useAgentHistory, type AgentHistoryHostError } from "@/hooks/use-agent-history";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useImportSession } from "@/hooks/use-import-session";
 import { useHosts } from "@/runtime/host-runtime";
@@ -100,6 +100,37 @@ function useHistoryHostFilter({
   return { hosts, selectedHost, setSelectedHost, showHostFilter: !workspaceId && hosts.length > 1 };
 }
 
+function historyView(input: {
+  count: number;
+  isInitialLoad: boolean;
+  isError: boolean;
+  missingHosts: number;
+}) {
+  if (input.count > 0) return "table";
+  if (input.isInitialLoad) return "loading";
+  if (input.isError) return "failed";
+  if (input.missingHosts > 0) return "unavailable";
+  return "empty";
+}
+
+function HistoryHostNotice({ hosts }: { hosts: AgentHistoryHostError[] }) {
+  const { t } = useTranslation();
+  const pending = hosts.filter((host) => host.connecting).map((host) => host.serverName);
+  const failed = hosts.filter((host) => !host.connecting).map((host) => host.serverName);
+  return (
+    <View style={styles.hostNoticeText}>
+      {pending.length > 0 ? (
+        <Text style={styles.hint} testID="sessions-connecting">
+          {t("agentPanel.unavailable.connecting", { serverLabel: pending.join(", ") })}
+        </Text>
+      ) : null}
+      {failed.length > 0 ? (
+        <Text style={styles.hint}>{t("sessions.hostLoadFailed", { host: failed.join(", ") })}</Text>
+      ) : null}
+    </View>
+  );
+}
+
 function SessionsScreenContent({
   initialServerId,
   workspaceId,
@@ -124,6 +155,7 @@ function SessionsScreenContent({
     agents: historyAgents,
     hasMore,
     isInitialLoad,
+    hostErrors,
     isLoadingMore,
     isError,
     isSearchSupported,
@@ -162,7 +194,12 @@ function SessionsScreenContent({
     isAllHosts: selectedHost === ALL_HOSTS_OPTION_ID,
   });
   const showFilterRow = showHostFilter || isSearchSupported;
-  const showLoadError = isError && agents.length === 0;
+  const view = historyView({
+    count: agents.length,
+    isInitialLoad,
+    isError,
+    missingHosts: hostErrors.length,
+  });
 
   const handleBack = useCallback(() => {
     router.navigate(
@@ -222,20 +259,30 @@ function SessionsScreenContent({
           ) : null}
         </View>
       ) : null}
-      {isInitialLoad ? (
+      {hostErrors.length > 0 ? (
+        <View testID="sessions-host-errors" style={styles.hostNotice}>
+          <HistoryHostNotice hosts={hostErrors} />
+          {view !== "failed" ? (
+            <Button variant="ghost" disabled={isManualRefresh} onPress={handleRefresh}>
+              {t("common.actions.retry")}
+            </Button>
+          ) : null}
+        </View>
+      ) : null}
+      {view === "loading" ? (
         <View style={styles.loadingContainer}>
           <LoadingSpinner size="large" color={theme.colors.foregroundMuted} />
         </View>
       ) : null}
-      {!isInitialLoad && showLoadError ? (
+      {view === "failed" ? (
         <View style={styles.emptyContainer}>
           <Text style={styles.emptyText}>Unable to load sessions</Text>
-          <Button variant="ghost" onPress={handleRefresh}>
-            Try again
+          <Button variant="ghost" disabled={isManualRefresh} onPress={handleRefresh}>
+            {t("common.actions.retry")}
           </Button>
         </View>
       ) : null}
-      {!isInitialLoad && !showLoadError && agents.length === 0 ? (
+      {view === "empty" ? (
         <View style={styles.emptyContainer} testID="sessions-empty">
           <Text style={styles.emptyText}>{emptyText}</Text>
           {isSearching ? (
@@ -252,7 +299,7 @@ function SessionsScreenContent({
           </Button>
         </View>
       ) : null}
-      {!isInitialLoad && !showLoadError && agents.length > 0 ? (
+      {view === "table" ? (
         <SessionHistoryTable
           agents={agents}
           isRefreshing={isManualRefresh}
@@ -271,6 +318,15 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     backgroundColor: theme.colors.surface0,
   },
+  hostNotice: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+  },
+  hostNoticeText: { flex: 1 },
+  hint: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   filterContainer: {
     flexDirection: "row",
     alignItems: "center",
