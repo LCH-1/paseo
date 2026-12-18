@@ -1,19 +1,33 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { useNavigation } from "expo-router/react-navigation";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { useIsFocused, useNavigation } from "expo-router/react-navigation";
 import { StyleSheet, View } from "react-native";
 import { useLocalSearchParams } from "expo-router";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
+import { ProjectWindowBoundary } from "@/project-window/boundary";
 import { RetainedPanel } from "@/components/retained-panel";
 import { ShellLayoutFreezeBoundary } from "@/shell-layout/provider";
 import {
   type ActiveWorkspaceSelection,
+  revealPreferredWorkspaceConversation,
   useActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
+import { useDraftStore } from "@/stores/draft-store";
+import { useSessionStore } from "@/stores/session-store";
 import { useHasHydratedWorkspaces, useWorkspaceExists } from "@/stores/session-store-hooks";
 import { useDirectoryDemand } from "@/hooks/use-directory-demand";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { WorkspaceScreen } from "@/screens/workspace/workspace-screen";
-import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import {
+  useWorkspaceLayoutStore,
+  useWorkspaceLayoutStoreHydrated,
+} from "@/stores/workspace-layout-store";
 import {
   areRetainedWorkspaceSelectionListsEqual,
   areWorkspaceSelectionsEqual,
@@ -50,7 +64,9 @@ function getParamValue(value: string | string[] | undefined): string {
   return "";
 }
 
-function getOpenIntentTarget(openIntent: WorkspaceOpenIntent): WorkspaceTabTarget {
+function getOpenIntentTarget(
+  openIntent: Exclude<WorkspaceOpenIntent, { kind: "conversation" }>,
+): WorkspaceTabTarget {
   if (openIntent.kind === "agent") {
     return { kind: "agent", agentId: openIntent.agentId };
   }
@@ -92,15 +108,20 @@ function clearConsumedOpenIntent(input: {
 }
 
 export default function HostWorkspaceIndexRoute() {
+  const { serverId } = useLocalSearchParams<{ serverId?: string | string[] }>();
+  useDirectoryDemand(getParamValue(serverId));
   return (
     <HostRouteBootstrapBoundary>
-      <HostWorkspaceRouteContent />
+      <ProjectWindowBoundary>
+        <HostWorkspaceRouteContent />
+      </ProjectWindowBoundary>
     </HostRouteBootstrapBoundary>
   );
 }
 
 function HostWorkspaceRouteContent() {
   const navigation = useNavigation();
+  const isFocused = useIsFocused();
   const params = useLocalSearchParams<{
     serverId?: string | string[];
     workspaceId?: string | string[];
@@ -112,10 +133,26 @@ function HostWorkspaceRouteContent() {
     ? (decodeWorkspaceIdFromPathSegment(workspaceValue) ?? "")
     : "";
   const openValue = getParamValue(params.open);
-  // A restored workspace with no open chat has nothing else demanding its host's directory on a
-  // phone, where the sidebar only demands while its panel is active. Without demand the deck
-  // waits on workspace hydration that never starts.
-  useDirectoryDemand(serverId);
+  const openIntent = useMemo(() => parseWorkspaceOpenIntent(openValue), [openValue]);
+  const hasHydratedWorkspaces = useHasHydratedWorkspaces(serverId);
+  const workspaceExists = useWorkspaceExists(serverId, workspaceId);
+  const hasHydratedLayout = useWorkspaceLayoutStoreHydrated();
+  const hasHydratedAgents = useSessionStore(
+    (state) => state.sessions[serverId]?.hasHydratedAgents === true,
+  );
+  const hasHydratedDrafts = useSyncExternalStore(
+    useDraftStore.persist.onFinishHydration,
+    useDraftStore.persist.hasHydrated,
+    useDraftStore.persist.hasHydrated,
+  );
+  const canRevealConversation =
+    isFocused &&
+    hasHydratedLayout &&
+    hasHydratedWorkspaces &&
+    workspaceExists &&
+    hasHydratedAgents &&
+    hasHydratedDrafts;
+
   useEffect(() => {
     if (!serverId || !workspaceId) {
       return;
@@ -125,8 +162,14 @@ function HostWorkspaceRouteContent() {
 
   useLayoutEffect(() => {
     if (!openValue || !serverId || !workspaceId) return;
-    const openIntent = parseWorkspaceOpenIntent(openValue);
-    if (openIntent) {
+    if (openIntent?.kind === "conversation") {
+      if (
+        !canRevealConversation ||
+        !revealPreferredWorkspaceConversation({ serverId, workspaceId })
+      ) {
+        return;
+      }
+    } else if (openIntent) {
       prepareWorkspaceTab(
         {
           serverId,
@@ -142,7 +185,7 @@ function HostWorkspaceRouteContent() {
         setParams: (params: { open?: string | undefined }) => void;
       },
     });
-  }, [navigation, openValue, serverId, workspaceId]);
+  }, [canRevealConversation, navigation, openIntent, openValue, serverId, workspaceId]);
 
   return <WorkspaceDeck />;
 }

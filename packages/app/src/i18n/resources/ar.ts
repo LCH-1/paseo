@@ -30,6 +30,18 @@ export const ar: TranslationResources = {
     position: "{{current}} من {{total}}",
     total: "{{total}} تطابقات",
   },
+  sessions: {
+    title: "السجل",
+    empty: "لا توجد جلسات بعد",
+    noMatches: "لا توجد جلسات مطابقة",
+    tooManyMatches: "نتائج كثيرة جدًا — ضيّق نطاق البحث",
+    hostLoadFailed: "{{host}}: تعذر تحميل السجل",
+    searchPlaceholder: "البحث في السجل",
+    actions: {
+      loadMore: "تحميل المزيد",
+      clearSearch: "مسح البحث",
+    },
+  },
   common: {
     bottomSheetBackdrop: "خلفية اللوحة السفلية",
     back: "خلف",
@@ -1319,6 +1331,17 @@ export const ar: TranslationResources = {
     },
   },
   sidebar: {
+    activity: en.sidebar.activity,
+
+    workspaceGroups: {
+      title: "مجموعة",
+      create: "إنشاء مجموعة",
+      defaultName: "المجموعة {{number}}",
+      unassign: "إزالة من المجموعة",
+      menu: "خيارات {{name}}",
+      name: "اسم المجموعة",
+      remove: "إلغاء التجميع",
+    },
     view: {
       failed: "تعذر تحميل عرض الشريط الجانبي.",
       useDefault: "استخدام العرض الافتراضي",

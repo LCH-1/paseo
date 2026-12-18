@@ -1,3 +1,4 @@
+import { startDesktopScreenLockSync } from "@/desktop/electron/screen-lock";
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { LaunchScreen, useNativeSplashLaunchCommit } from "@/native-splash";
 import {
@@ -492,6 +493,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
     exitFocusMode,
   });
   useGlobalNewWorkspaceAction();
+  useEffect(() => (getDesktopHost() ? startDesktopScreenLockSync() : undefined), []);
 
   const desktopSidebarVisible = layout.leading.placement === "dock";
   const sidebarPresentation: LeftSidebarPresentation = layout.leading.placement;

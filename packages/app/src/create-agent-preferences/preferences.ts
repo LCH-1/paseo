@@ -218,7 +218,11 @@ export function mergeCreateAgentSelectionPreferences(args: {
     updates: {
       model: modelId || undefined,
       mode: args.modeId === undefined ? undefined : modeId || null,
-      ...(modelId && thinkingOptionId ? { thinkingByModel: { [modelId]: thinkingOptionId } } : {}),
+      ...(modelId &&
+      thinkingOptionId &&
+      !args.preferences.providerPreferences?.[args.provider]?.thinkingByModel?.[modelId]
+        ? { thinkingByModel: { [modelId]: thinkingOptionId } }
+        : {}),
       ...(options.success ? { options: options.data } : {}),
     },
   });
@@ -252,7 +256,9 @@ export function applyAgentProfilePreferences(args: {
     updates: {
       model: args.modelId || undefined,
       mode: args.modeId || null,
-      ...(args.modelId && args.thinkingOptionId
+      ...(args.modelId &&
+      args.thinkingOptionId &&
+      !next.providerPreferences?.[args.provider]?.thinkingByModel?.[args.modelId]
         ? { thinkingByModel: { [args.modelId]: args.thinkingOptionId } }
         : {}),
       options: args.options,

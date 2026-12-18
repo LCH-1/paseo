@@ -31,6 +31,18 @@ export const fr: TranslationResources = {
     position: "{{current}} sur {{total}}",
     total: "{{total}} résultats",
   },
+  sessions: {
+    title: "Historique",
+    empty: "Aucune session pour l’instant",
+    noMatches: "Aucune session correspondante",
+    tooManyMatches: "Trop de résultats — affinez la recherche",
+    hostLoadFailed: "{{host}} : impossible de charger l’historique",
+    searchPlaceholder: "Rechercher dans l’historique",
+    actions: {
+      loadMore: "Charger plus",
+      clearSearch: "Effacer la recherche",
+    },
+  },
   common: {
     bottomSheetBackdrop: "Arrière-plan du panneau inférieur",
     back: "Retour",
@@ -1348,6 +1360,17 @@ export const fr: TranslationResources = {
     },
   },
   sidebar: {
+    activity: en.sidebar.activity,
+
+    workspaceGroups: {
+      title: "Groupe",
+      create: "Créer un groupe",
+      defaultName: "Groupe {{number}}",
+      unassign: "Retirer du groupe",
+      menu: "Options de {{name}}",
+      name: "Nom du groupe",
+      remove: "Dissocier",
+    },
     view: {
       failed: "Impossible de charger la vue de la barre latérale.",
       useDefault: "Utiliser la vue par défaut",

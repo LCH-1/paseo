@@ -31,6 +31,18 @@ export const es: TranslationResources = {
     position: "{{current}} de {{total}}",
     total: "{{total}} coincidencias",
   },
+  sessions: {
+    title: "Historial",
+    empty: "Aún no hay sesiones",
+    noMatches: "No hay sesiones que coincidan",
+    tooManyMatches: "Demasiadas coincidencias: acota la búsqueda",
+    hostLoadFailed: "{{host}}: No se pudo cargar el historial",
+    searchPlaceholder: "Buscar en el historial",
+    actions: {
+      loadMore: "Cargar más",
+      clearSearch: "Borrar búsqueda",
+    },
+  },
   common: {
     bottomSheetBackdrop: "Fondo del panel inferior",
     back: "Atrás",
@@ -1355,6 +1367,17 @@ export const es: TranslationResources = {
     },
   },
   sidebar: {
+    activity: en.sidebar.activity,
+
+    workspaceGroups: {
+      title: "Grupo",
+      create: "Crear grupo",
+      defaultName: "Grupo {{number}}",
+      unassign: "Quitar del grupo",
+      menu: "Opciones de {{name}}",
+      name: "Nombre del grupo",
+      remove: "Desagrupar",
+    },
     view: {
       failed: "No se pudo cargar la vista de la barra lateral.",
       useDefault: "Usar vista predeterminada",

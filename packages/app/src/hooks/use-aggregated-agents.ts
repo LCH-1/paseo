@@ -5,11 +5,14 @@ import { useSessionStore } from "@/stores/session-store";
 import type { AgentDirectoryEntry } from "@/types/agent-directory";
 import type { Agent } from "@/stores/session-store";
 import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
+import { getRunningAgentFamilies } from "@/subagents/activity";
+import { useProviderSubagentStore } from "@/subagents/provider-store";
 import { useAllDirectoryDemand } from "./use-directory-demand";
 
 export interface AggregatedAgent extends AgentDirectoryEntry {
   serverId: string;
   serverLabel: string;
+  familyRunning?: boolean;
 }
 
 export interface AggregatedAgentsResult {
@@ -26,11 +29,15 @@ const NO_AGENTS: AggregatedAgent[] = [];
 export function useAggregatedAgents(options?: {
   includeArchived?: boolean;
   demand?: boolean;
+  includeFamilyActivity?: boolean;
 }): AggregatedAgentsResult {
   const daemons = useHosts();
   const runtime = getHostRuntimeStore();
   const includeArchived = options?.includeArchived ?? false;
   const demand = options?.demand ?? true;
+  const descriptors = useProviderSubagentStore((state) =>
+    options?.includeFamilyActivity ? state.descriptors : null,
+  );
   const serverIds = useMemo(() => daemons.map((daemon) => daemon.serverId), [daemons]);
   useAllDirectoryDemand({ serverIds, enabled: demand });
   const runtimeVersion = useSyncExternalStore(
@@ -91,6 +98,7 @@ export function useAggregatedAgents(options?: {
         continue;
       }
       const serverLabel = serverLabelById.get(serverId) ?? serverId;
+      const running = descriptors ? getRunningAgentFamilies(agents, descriptors, serverId) : null;
       for (const agent of agents.values()) {
         if (agent.background || (!includeArchived && agent.archivedAt)) {
           continue;
@@ -104,7 +112,9 @@ export function useAggregatedAgents(options?: {
           backgroundWork: agent.backgroundWork,
           waitingOn: agent.waitingOn,
           turn: agent.turn,
+          familyRunning: running?.has(agent.id),
           lastActivityAt: agent.lastActivityAt,
+          lastUserMessageAt: agent.lastUserMessageAt,
           cwd: agent.cwd,
           workspaceId: agent.workspaceId,
           provider: agent.provider,
@@ -175,7 +185,7 @@ export function useAggregatedAgents(options?: {
       isInitialLoad,
       isRevalidating,
     };
-  }, [daemons, demand, includeArchived, runtime, runtimeVersion, sessionAgents]);
+  }, [daemons, demand, descriptors, includeArchived, runtime, runtimeVersion, sessionAgents]);
 
   return {
     ...result,

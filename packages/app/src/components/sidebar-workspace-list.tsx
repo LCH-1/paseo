@@ -167,11 +167,7 @@ import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-ar
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
 import { useRemoveProject } from "@/projects/use-remove-project";
-import {
-  isWeb as platformIsWeb,
-  isNative as platformIsNative,
-  getIsElectron,
-} from "@/constants/platform";
+import { isWeb as platformIsWeb, isNative as platformIsNative } from "@/constants/platform";
 import { getDesktopHost } from "@/desktop/host";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
@@ -478,7 +474,7 @@ function ProjectMenuItems({
   removeProjectStatus,
 }: {
   projectViewKey: string;
-  settingsTarget: { serverId: string; projectId: string } | null;
+  settingsTarget: { serverId: string; projectId: string; iconWorkingDir: string } | null;
   projectPath: string;
   onRenameProject: () => void;
   onRemoveProject: () => void;
@@ -491,17 +487,25 @@ function ProjectMenuItems({
     if (!settingsTarget) return;
     router.navigate(buildProjectSettingsRoute(settingsTarget.serverId, settingsTarget.projectId));
   }, [settingsTarget]);
-  const canOpenInNewWindow = getIsElectron() && projectPath.trim().length > 0;
+  const canOpenInNewWindow = Boolean(settingsTarget && getDesktopHost()?.window?.openProject);
   const handleOpenInNewWindow = useCallback(() => {
-    const trimmedPath = projectPath.trim();
-    if (trimmedPath.length === 0) return;
+    if (!settingsTarget) return;
+    const projectName =
+      (settingsTarget.iconWorkingDir || projectPath)
+        .split(/[\\/]/)
+        .findLast((part) => part.length > 0) || settingsTarget.projectId;
     void getDesktopHost()
-      ?.window?.openNew?.({ pendingOpenProjectPath: trimmedPath })
-      ?.catch((error) => {
-        console.warn("[sidebar] openNew failed", error);
+      ?.window?.openProject?.({
+        serverId: settingsTarget.serverId,
+        projectId: settingsTarget.projectId,
+        projectName,
+        directory: settingsTarget.iconWorkingDir,
+      })
+      .catch((error) => {
+        console.warn("[sidebar] project window failed", error);
         toast.error(t("sidebar.project.actions.openNewWindowFailed"));
       });
-  }, [projectPath, t, toast]);
+  }, [projectPath, settingsTarget, t, toast]);
 
   return (
     <>

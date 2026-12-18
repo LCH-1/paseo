@@ -31,6 +31,18 @@ export const ptBR: TranslationResources = {
     position: "{{current}} de {{total}}",
     total: "{{total}} correspondências",
   },
+  sessions: {
+    title: "Histórico de agentes",
+    empty: "Nenhuma sessão ainda",
+    noMatches: "Nenhuma sessão corresponde",
+    tooManyMatches: "Muitos resultados — refine a busca",
+    hostLoadFailed: "{{host}}: Não foi possível carregar o histórico",
+    searchPlaceholder: "Buscar no histórico",
+    actions: {
+      loadMore: "Carregar mais",
+      clearSearch: "Limpar busca",
+    },
+  },
   common: {
     bottomSheetBackdrop: "Fundo do painel inferior",
     back: "Voltar",
@@ -1345,6 +1357,17 @@ export const ptBR: TranslationResources = {
     },
   },
   sidebar: {
+    activity: en.sidebar.activity,
+
+    workspaceGroups: {
+      title: "Grupo",
+      create: "Criar grupo",
+      defaultName: "Grupo {{number}}",
+      unassign: "Remover do grupo",
+      menu: "Opções de {{name}}",
+      name: "Nome do grupo",
+      remove: "Desagrupar",
+    },
     view: {
       failed: "Não foi possível carregar a visualização da barra lateral.",
       useDefault: "Usar visualização padrão",

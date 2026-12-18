@@ -80,6 +80,7 @@ export interface CachedTimeline {
 }
 
 const PERSIST_DELAY_MS = 1_000;
+const HIDDEN_PERSIST_DELAY_MS = 30_000;
 const MAX_TIMELINE_ITEMS = 50;
 const MAX_CACHE_BYTES = 32 * 1024 * 1024;
 const IsoDateSchema = z.iso.datetime();
@@ -1110,6 +1111,7 @@ export class ReplicaCache {
   private readonly invalidatedHosts = new Set<string>();
   private readonly maxBytes: number;
   private totalBytes = 0;
+  private appVisible = true;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
   private preparePromise: Promise<void> | null = null;
@@ -1807,11 +1809,19 @@ export class ReplicaCache {
     return this.writeQueue;
   }
 
+  setAppVisible(visible: boolean): Promise<void> {
+    this.appVisible = visible;
+    return this.flush();
+  }
+
   private schedulePersist(): void {
     if (this.persistTimer) return;
-    this.persistTimer = setTimeout(() => {
-      this.persistTimer = null;
-      void this.flushPending();
-    }, PERSIST_DELAY_MS);
+    this.persistTimer = setTimeout(
+      () => {
+        this.persistTimer = null;
+        void this.flushPending();
+      },
+      this.appVisible ? PERSIST_DELAY_MS : HIDDEN_PERSIST_DELAY_MS,
+    );
   }
 }

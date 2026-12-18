@@ -1,3 +1,5 @@
+import SlidersHorizontal from "lucide-react-native/icons/sliders-horizontal";
+import { SessionSettingsSection } from "@/screens/settings/session/section";
 import { useSettingsContentPresented } from "@/navigation/settings-presentation";
 import { registerRouteLeaveGuard } from "@/navigation/route-leave-guard";
 import { AppearanceText as Text } from "@/appearance/text";
@@ -181,6 +183,12 @@ interface SidebarSectionItem {
 
 const SIDEBAR_SECTION_ITEMS: SidebarSectionItem[] = [
   { id: "general", labelKey: "settings.sections.general", icon: Settings },
+  {
+    id: "session",
+    labelKey: "sessionSettings:navigationTitle",
+    icon: SlidersHorizontal,
+    Content: SessionSettingsSection,
+  },
   { id: "hosts", labelKey: "settings.sections.hosts", icon: Laptop },
   {
     id: "appearance",

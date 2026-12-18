@@ -3,6 +3,7 @@ import { useCreateFlowStore, type PendingCreateAttempt } from "@/stores/create-f
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import type { WorkspaceAgentActivity } from "@/utils/workspace-agent-activity";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
+import { aggregateSidebarStateBuckets } from "@/utils/sidebar-agent-state";
 
 interface EffectiveWorkspaceStatus {
   status: WorkspaceDescriptor["status"];
@@ -15,6 +16,14 @@ export function deriveEffectiveWorkspaceStatus(input: {
   pendingCreateAttempts?: Record<string, PendingCreateAttempt>;
   workspaceAgentActivity?: ReadonlyMap<string, WorkspaceAgentActivity>;
 }): EffectiveWorkspaceStatus {
+  const rootAgentActivity = input.workspaceAgentActivity?.get(input.workspace.id);
+  if (
+    rootAgentActivity &&
+    aggregateSidebarStateBuckets([input.workspace.status, rootAgentActivity.status]) !==
+      input.workspace.status
+  ) {
+    return rootAgentActivity;
+  }
   if (input.workspace.status !== "done") {
     return { status: input.workspace.status, enteredAt: input.workspace.statusEnteredAt };
   }
@@ -28,7 +37,6 @@ export function deriveEffectiveWorkspaceStatus(input: {
     return { status: "running", enteredAt: pendingStartedAt };
   }
 
-  const rootAgentActivity = input.workspaceAgentActivity?.get(input.workspace.id);
   if (rootAgentActivity && rootAgentActivity.status !== "done") {
     return rootAgentActivity;
   }

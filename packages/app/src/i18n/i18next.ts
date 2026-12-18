@@ -1,3 +1,4 @@
+import { sessionSettingsEn, sessionSettingsKo } from "./resources/session-settings";
 import { createInstance, type BackendModule } from "i18next";
 import { initReactI18next } from "react-i18next";
 import { observeI18nInit } from "./init";
@@ -22,7 +23,9 @@ const bundledTranslations: BackendModule = {
   type: "backend",
   init() {},
   // Two parameters make i18next treat the returned promise as the resource result.
-  async read(language, _namespace) {
+  async read(language, namespace) {
+    if (namespace === "sessionSettings")
+      return language === "ko" ? sessionSettingsKo : sessionSettingsEn;
     if (language === "en") {
       return en;
     }
@@ -43,7 +46,8 @@ observeI18nInit(
       lng: "en",
       partialBundledLanguages: true,
       resources: {
-        en: { translation: en },
+        en: { translation: en, sessionSettings: sessionSettingsEn },
+        ko: { sessionSettings: sessionSettingsKo },
       },
       interpolation: {
         escapeValue: false,

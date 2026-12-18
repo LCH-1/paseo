@@ -1,5 +1,6 @@
 import { useHostFeatureAvailabilityMap } from "@/runtime/host-features";
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { getProjectWindowScope } from "@/project-window/state";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useSessionStore } from "@/stores/session-store";
@@ -10,13 +11,13 @@ import { getHostRuntimeStore, useHostRegistryLoaded, useHosts } from "@/runtime/
 import { resolveProjectSort } from "@/components/sidebar/sidebar-sort";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { useProviderSubagentStore } from "@/subagents/provider-store";
 import {
   createSidebarWorkspacePlacementSelector,
   computeSidebarOrderUpdates,
   createSidebarWorkspaceEntry,
   deriveProjectStatusBucket,
   deriveSidebarLoadingState,
-  type ProjectStatusSession,
   type SidebarProjectEntry,
   type SidebarWorkspaceEntry,
   type SidebarWorkspacePlacement,
@@ -66,19 +67,29 @@ export function useSidebarProjectStatusBucket(input: {
     workspaceEqualityFns.deep,
   );
 
-  const selector = useCallback(
-    (state: { sessions: Record<string, ProjectStatusSession | undefined> }) => {
-      if (!enabled) return null;
-      return deriveProjectStatusBucket({
-        workspaces,
-        sessions: state.sessions,
-        pendingCreateAttempts,
-      });
+  const read = useCallback(() => {
+    if (!enabled) return null;
+    return deriveProjectStatusBucket({
+      workspaces,
+      sessions: useSessionStore.getState().sessions,
+      pendingCreateAttempts,
+      providerSubagents: useProviderSubagentStore.getState().descriptors,
+    });
+  }, [enabled, pendingCreateAttempts, workspaces]);
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!enabled) return () => {};
+      const session = useSessionStore.subscribe(listener);
+      const provider = useProviderSubagentStore.subscribe(listener);
+      return () => {
+        session();
+        provider();
+      };
     },
-    [enabled, pendingCreateAttempts, workspaces],
+    [enabled],
   );
 
-  return useStoreWithEqualityFn(useSessionStore, selector, Object.is);
+  return useSyncExternalStore(subscribe, read, read);
 }
 
 const EMPTY_ORDER: string[] = [];
@@ -112,6 +123,8 @@ export function useSidebarWorkspacesList(options?: {
   const isActive = options?.enabled !== false;
 
   const serverIds = useMemo(() => {
+    const scope = getProjectWindowScope();
+    if (scope) return allServerIds.filter((id) => id === scope.serverId);
     if (hostFilters.length === 0) {
       return allServerIds;
     }

@@ -30,6 +30,18 @@ export const zhCN: TranslationResources = {
     position: "{{current}} / {{total}}",
     total: "{{total}} 个匹配项",
   },
+  sessions: {
+    title: "历史",
+    empty: "还没有会话",
+    noMatches: "没有匹配的会话",
+    tooManyMatches: "匹配过多 — 请缩小搜索范围",
+    hostLoadFailed: "{{host}}：无法加载历史",
+    searchPlaceholder: "搜索历史",
+    actions: {
+      loadMore: "加载更多",
+      clearSearch: "清除搜索",
+    },
+  },
   common: {
     bottomSheetBackdrop: "底部面板背景",
     back: "返回",
@@ -1309,6 +1321,17 @@ export const zhCN: TranslationResources = {
     },
   },
   sidebar: {
+    activity: en.sidebar.activity,
+
+    workspaceGroups: {
+      title: "分组",
+      create: "新建分组",
+      defaultName: "分组 {{number}}",
+      unassign: "移出分组",
+      menu: "{{name}}选项",
+      name: "分组名称",
+      remove: "取消分组",
+    },
     view: {
       failed: "无法加载侧边栏视图。",
       useDefault: "使用默认视图",

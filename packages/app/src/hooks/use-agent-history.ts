@@ -14,6 +14,7 @@ import {
   useHosts,
 } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
+import { getProjectWindowScope } from "@/project-window/state";
 import { buildAgentDirectoryState } from "@/utils/agent-directory-sync";
 import { agentHistoryQueryKey, allAgentHistoryQueryKey } from "./agent-history-query-key";
 
@@ -60,6 +61,7 @@ export type AgentHistoryClient = Pick<DaemonClient, "fetchAgentHistory">;
 export interface AgentHistoryHostError {
   serverId: string;
   serverName: string;
+  connecting?: boolean;
 }
 
 export interface AgentHistoryHost {
@@ -106,6 +108,7 @@ export async function fetchAgentHistoryPage(input: {
       status: agent.status,
       turn: agent.turn,
       lastActivityAt: agent.lastActivityAt,
+      lastUserMessageAt: agent.lastUserMessageAt,
       cwd: agent.cwd,
       workspaceId: agent.workspaceId,
       provider: agent.provider,
@@ -235,13 +238,21 @@ export function useAgentHistory(options: {
   /** Keep the previous query's results until the next query's arrive. */
   keepPreviousResults?: boolean;
 }): AgentHistoryResult {
+  const scope = getProjectWindowScope();
+  const scopedProject = useSessionStore((state) =>
+    scope ? state.sessions[scope.serverId]?.projects.get(scope.projectId) : undefined,
+  );
+  const scopedWorkspaces = useSessionStore((state) =>
+    scope ? state.sessions[scope.serverId]?.workspaces : undefined,
+  );
   const { t } = useTranslation();
   const daemons = useHosts();
   const runtime = getHostRuntimeStore();
   const serverId = useMemo(() => {
+    if (scope) return scope.serverId;
     const value = options.serverId;
     return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-  }, [options.serverId]);
+  }, [options.serverId, scope]);
   const enabled = options.enabled ?? true;
   const requestedServerIds = useMemo(
     () => (serverId ? [serverId] : (options.serverIds ?? daemons.map((daemon) => daemon.serverId))),
@@ -268,8 +279,13 @@ export function useAgentHistory(options: {
     for (const targetServerId of serverIds) {
       const client = runtime.getClient(targetServerId);
       const serverName = serverLabelById.get(targetServerId) ?? targetServerId;
-      if (!client || connectionStatuses.get(targetServerId) !== "online") {
-        unreachable.push({ serverId: targetServerId, serverName });
+      const status = connectionStatuses.get(targetServerId);
+      if (!client || status !== "online") {
+        unreachable.push({
+          serverId: targetServerId,
+          serverName,
+          connecting: status === "connecting",
+        });
         continue;
       }
       hosts.push({ serverId: targetServerId, serverLabel: serverName, client });
@@ -347,11 +363,12 @@ export function useAgentHistory(options: {
   } = historyQuery;
 
   const refreshAll = useCallback(async () => {
-    if (!enabled || targetHosts.length === 0) {
-      return;
-    }
-    await refetch();
-  }, [enabled, refetch, targetHosts.length]);
+    if (!enabled) return;
+    await Promise.allSettled([
+      ...unreachableHosts.map((host) => runtime.runProbeCycleNow(host.serverId)),
+      ...(targetHosts.length > 0 ? [refetch()] : []),
+    ]);
+  }, [enabled, refetch, runtime, targetHosts.length, unreachableHosts]);
 
   const loadMore = useCallback(() => {
     if (!enabled || targetHosts.length === 0 || !hasNextPage || isFetchingNextPage) {
@@ -368,8 +385,22 @@ export function useAgentHistory(options: {
         serverLabel: serverLabelById.get(agent.serverId) ?? agent.serverLabel,
       }),
     );
-    return sortByLatestActivity(labelledAgents);
-  }, [data?.pages, serverLabelById]);
+    const visibleAgents = scope
+      ? labelledAgents.filter(
+          (agent) =>
+            agent.serverId === scope.serverId &&
+            (Boolean(
+              agent.workspaceId &&
+              scopedWorkspaces?.get(agent.workspaceId)?.projectId === scope.projectId,
+            ) ||
+              Boolean(
+                scopedProject?.projectKey &&
+                agent.projectPlacement?.projectKey === scopedProject.projectKey,
+              )),
+        )
+      : labelledAgents;
+    return sortByLatestActivity(visibleAgents);
+  }, [data?.pages, serverLabelById, scope, scopedProject, scopedWorkspaces]);
   const isInitialLoad = isLoading && agents.length === 0;
   const isRevalidating = isFetching && !isFetchingNextPage && agents.length > 0;
   const isSearchTruncated = Boolean(search && data?.pages.some((page) => page.isSearchTruncated));

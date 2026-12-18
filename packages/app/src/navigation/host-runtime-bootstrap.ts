@@ -1,4 +1,5 @@
 import type { AppState } from "react-native";
+import type { DesktopProjectWindowScope } from "@/desktop/host";
 import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import type {
   DaemonStartCondition,
@@ -11,6 +12,7 @@ import {
   buildHostWorkspaceRoute,
   buildNewWorkspaceRoute,
 } from "@/utils/host-routes";
+import { getIsScreenLocked, subscribeToScreenLock } from "@/utils/screen-lock";
 
 export interface HostRuntimeBootstrapStore {
   boot: () => Promise<void>;
@@ -104,6 +106,7 @@ interface ResolveStartupRouteBaseInput {
 }
 
 export interface ResolveIndexStartupRouteInput extends ResolveStartupRouteBaseInput {
+  projectWindow?: DesktopProjectWindowScope | null;
   route: IndexStartupRouteTarget;
   anyOnlineHostServerId: string | null;
   workspaceSelection: ActiveWorkspaceSelection | null;
@@ -184,7 +187,8 @@ function resolveReadyIndexStartupRoute(input: ResolveIndexStartupRouteInput): St
 
   if (
     shouldRestoreWorkspaceSelection(input) &&
-    hostExists(input.hosts, input.workspaceSelection.serverId)
+    hostExists(input.hosts, input.workspaceSelection.serverId) &&
+    (!input.projectWindow || input.projectWindow.serverId === input.workspaceSelection.serverId)
   ) {
     // Native cold launch must enter the host boundary first. The host index
     // owns workspace restore after its local dynamic params exist.
@@ -194,8 +198,19 @@ function resolveReadyIndexStartupRoute(input: ResolveIndexStartupRouteInput): St
     };
   }
 
-  // Without a workspace to restore, startup lands on the empty home. A new user's setup opens
-  // over it, so hold the splash until that is known instead of flashing the home first.
+  if (input.projectWindow) {
+    const scope = input.projectWindow;
+    return {
+      kind: "redirect",
+      href: buildNewWorkspaceRoute({
+        serverId: scope.serverId,
+        projectId: scope.projectId,
+        sourceDirectory: scope.directory,
+        displayName: scope.projectName,
+      }),
+    };
+  }
+
   if (input.isWaitingForSetup) {
     return { kind: "splash" };
   }
@@ -257,6 +272,16 @@ export function resolveStartupRoute(input: ResolveStartupRouteInput): StartupRou
 type PageLifecycleTarget = Pick<EventTarget, "addEventListener" | "removeEventListener">;
 type PageVisibilityTarget = PageLifecycleTarget & Pick<Document, "visibilityState">;
 
+export interface ScreenLockSource {
+  isLocked: () => boolean;
+  subscribe: (listener: () => void) => () => void;
+}
+
+const desktopScreenLock: ScreenLockSource = {
+  isLocked: getIsScreenLocked,
+  subscribe: subscribeToScreenLock,
+};
+
 export function bindHostRuntimeAppState(
   store: { setAppVisible: (visible: boolean) => void },
   appState: Pick<typeof AppState, "currentState" | "addEventListener">,
@@ -268,11 +293,14 @@ export function bindHostRuntimeAppState(
     "1" && typeof document !== "undefined"
     ? document
     : undefined,
+  screenLock: ScreenLockSource = desktopScreenLock,
 ): () => void {
   let state = appState.currentState;
   let pageHidden = false;
   const visible = () =>
-    (visibility ? visibility.visibilityState === "visible" : state === "active") && !pageHidden;
+    (visibility ? visibility.visibilityState === "visible" : state === "active") &&
+    !pageHidden &&
+    !screenLock.isLocked();
   const publish = () => store.setAppVisible(visible());
   const subscription = appState.addEventListener("change", (next) => {
     state = next;
@@ -290,6 +318,7 @@ export function bindHostRuntimeAppState(
   const online = () => {
     if (visible()) store.setAppVisible(true);
   };
+  const stopWatchingScreenLock = screenLock.subscribe(publish);
   page?.addEventListener("pagehide", hide);
   page?.addEventListener("pageshow", show);
   page?.addEventListener("online", online);
@@ -298,6 +327,7 @@ export function bindHostRuntimeAppState(
   if (visibility) page?.addEventListener("focus", online);
   publish();
   return () => {
+    stopWatchingScreenLock();
     subscription.remove();
     page?.removeEventListener("pagehide", hide);
     page?.removeEventListener("pageshow", show);

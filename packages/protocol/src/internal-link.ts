@@ -1,6 +1,7 @@
 export const PASEO_LINK_SCHEME = "paseo:";
 
 export const INTERNAL_SETTINGS_SECTION_SLUGS = [
+  "session",
   "general",
   "hosts",
   "appearance",

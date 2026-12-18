@@ -310,6 +310,9 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     foregroundExtraMuted: tint.foregroundExtraMuted,
 
     ...borders,
+    sidebarFilterSelectedBackground: baseColors.blue[100],
+    sidebarFilterSelectedBorder: baseColors.blue[600],
+    sidebarFilterSelectedForeground: baseColors.blue[800],
 
     accent: tint.accent,
     accentBright: tint.accentBright,
@@ -456,6 +459,9 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     foregroundExtraMuted: tint.foregroundExtraMuted,
 
     ...borders,
+    sidebarFilterSelectedBackground: baseColors.blue[950],
+    sidebarFilterSelectedBorder: baseColors.blue[500],
+    sidebarFilterSelectedForeground: baseColors.blue[200],
 
     accent: tint.accent,
     accentBright: tint.accentBright,

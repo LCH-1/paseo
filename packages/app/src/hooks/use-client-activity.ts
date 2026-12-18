@@ -4,6 +4,8 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { getIsElectron, isWeb, isNative } from "@/constants/platform";
 import { readDesktopSystemIdleTimeMs } from "@/desktop/electron/idle";
 import { invokeDesktopCommand } from "@/desktop/electron/invoke";
+import { getIsAppVisible } from "@/utils/app-visibility";
+import { subscribeToScreenLock } from "@/utils/screen-lock";
 import {
   type ClientActivityTracker,
   createClientActivityTracker,
@@ -41,7 +43,9 @@ export function useClientActivity({
       deviceType: isWeb ? "web" : "mobile",
       initialFocusedAgentId: focusedAgentId,
       initialFocusedTerminalId: focusedTerminalId,
-      initialAppVisible: AppState.currentState === "active",
+      // A locked desktop counts as hidden, so the daemon does not treat a window nobody can see
+      // as watched (and, for one, start an agent's runtime ahead of a message).
+      initialAppVisible: getIsAppVisible(),
       now: () => Date.now(),
       onAppResumed: (awayMs) => onAppResumedRef.current?.(awayMs),
     });
@@ -51,7 +55,7 @@ export function useClientActivity({
   // Track app visibility via AppState (native).
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (nextState) => {
-      tracker.notifyAppVisibility(nextState === "active");
+      tracker.notifyAppVisibility(getIsAppVisible(nextState));
       tracker.sendHeartbeat();
     });
     return () => subscription.remove();
@@ -77,12 +81,19 @@ export function useClientActivity({
     };
 
     const handleVisibilityChange = () => {
-      const visible = document.visibilityState === "visible";
+      const visible = getIsAppVisible();
       const { changed } = tracker.notifyAppVisibility(visible);
       if (changed && visible) {
         tracker.maybeSendImmediateHeartbeat();
       }
     };
+
+    // The desktop reports a lock on its own; tell the daemon at once in either direction.
+    const handleScreenLockChange = () => {
+      const { changed } = tracker.notifyAppVisibility(getIsAppVisible());
+      if (changed) tracker.sendHeartbeat();
+    };
+    const stopScreenLock = subscribeToScreenLock(handleScreenLockChange);
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("focus", handleUserActivity);
@@ -92,6 +103,7 @@ export function useClientActivity({
     window.addEventListener("touchstart", handleUserActivity, { passive: true });
 
     return () => {
+      stopScreenLock();
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("focus", handleUserActivity);
       window.removeEventListener("pointerdown", handleUserActivity);

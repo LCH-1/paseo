@@ -1,3 +1,7 @@
+import SlidersHorizontal from "lucide-react-native/icons/sliders-horizontal";
+import { SidebarActivityPanel } from "@/components/sidebar/activity/panel";
+import History from "lucide-react-native/icons/rotate-ccw-clock";
+import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { router, usePathname } from "expo-router";
 import { SidebarViewSlot } from "@/plugins/sidebar-view";
 import { useAddHost } from "@/hosts/add-host";
@@ -390,7 +394,12 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
 
   const renderSidebarContent = useCallback(
     (phoneListTop: ReactNode) => {
-      let listLeading = phoneListTop;
+      let listLeading = (
+        <>
+          {phoneListTop}
+          <HistorySidebarRow onBeforeNavigate={closeSidebar} />
+        </>
+      ) as ReactNode;
       if (!isCompactLayout) {
         listLeading = hasDesktopNavRows ? undefined : desktopListTopGapNode;
       }
@@ -498,11 +507,44 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
 
 type SidebarWorkspaceListProps = React.ComponentProps<typeof SidebarWorkspaceList>;
 
+function HistorySidebarRow({ onBeforeNavigate }: { onBeforeNavigate: () => void }) {
+  const { t } = useTranslation();
+  const pathname = usePathname();
+  const active = pathname === "/sessions";
+  const openSettings = useCallback(() => {
+    onBeforeNavigate();
+    router.push(buildSettingsSectionRoute("session"));
+  }, [onBeforeNavigate]);
+  const openHistory = useCallback(() => {
+    onBeforeNavigate();
+    router.navigate("/sessions");
+  }, [onBeforeNavigate]);
+  return (
+    <>
+      <SidebarHeaderRow
+        icon={History}
+        label={t("sessions.title")}
+        isActive={active}
+        variant="compact"
+        testID="sidebar-sessions"
+        onPress={openHistory}
+      />
+      <SidebarHeaderRow
+        icon={SlidersHorizontal}
+        label={t("sessionSettings:navigationTitle")}
+        isActive={pathname === buildSettingsSectionRoute("session")}
+        variant="compact"
+        testID="sidebar-session-settings"
+        onPress={openSettings}
+      />
+    </>
+  );
+}
+
 function DesktopSidebarNavRows({ onBeforeNavigate }: { onBeforeNavigate: () => void }) {
-  const hasNavRows = useVisibleSidebarNavItems().length > 0;
-  if (!hasNavRows) return null;
   return (
     <SidebarNavScroll>
+      <HistorySidebarRow onBeforeNavigate={onBeforeNavigate} />
       <SidebarNavRows style={styles.sidebarHeaderGroup} onBeforeNavigate={onBeforeNavigate} />
     </SidebarNavScroll>
   );
@@ -567,37 +609,39 @@ function SidebarWorkspaceBody({
   return (
     <SidebarViewSlot dismiss={closeSidebar} aboveReplacement={leading}>
       <SidebarToastRegion active={active}>
-        {showSkeleton ? (
-          <>
-            {leading}
-            <SidebarToastStage>
-              <SidebarAgentListSkeleton />
-            </SidebarToastStage>
-          </>
-        ) : (
-          <SidebarWorkspaceList
-            leading={leading}
-            collapsedProjectKeys={collapsedProjectKeys}
-            onToggleProjectCollapsed={toggleProjectCollapsed}
-            shortcutIndexByWorkspaceKey={shortcutModel.shortcutIndexByWorkspaceKey}
-            groupMode={groupMode}
-            workspaceGroups={workspaceGroups}
-            projectIconTargets={projectIconTargets}
-            pinnedGroups={pinnedGroups}
-            projects={projects}
-            hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-            hasActiveProjectFilter={resolvedProjectFilters.length > 0}
-            entriesStore={entriesStore}
-            workspaceEntriesByKey={workspaceEntriesByKey}
-            isRefreshing={isManualRefresh && isRevalidating}
-            onRefresh={handleRefresh}
-            onAddProject={onAddProject}
-            onImportSession={onImportSession}
-            parentGestureRef={parentGestureRef}
-            onWorkspacePress={closeSidebar}
-            dragGestureHostActive={active}
-          />
-        )}
+        <SidebarActivityPanel active={active} onSessionPress={closeSidebar}>
+          {showSkeleton ? (
+            <>
+              {leading}
+              <SidebarToastStage>
+                <SidebarAgentListSkeleton />
+              </SidebarToastStage>
+            </>
+          ) : (
+            <SidebarWorkspaceList
+              leading={leading}
+              collapsedProjectKeys={collapsedProjectKeys}
+              onToggleProjectCollapsed={toggleProjectCollapsed}
+              shortcutIndexByWorkspaceKey={shortcutModel.shortcutIndexByWorkspaceKey}
+              groupMode={groupMode}
+              workspaceGroups={workspaceGroups}
+              projectIconTargets={projectIconTargets}
+              pinnedGroups={pinnedGroups}
+              projects={projects}
+              hasProjectsBeforeFilter={hasProjectsBeforeFilter}
+              hasActiveProjectFilter={resolvedProjectFilters.length > 0}
+              entriesStore={entriesStore}
+              workspaceEntriesByKey={workspaceEntriesByKey}
+              isRefreshing={isManualRefresh && isRevalidating}
+              onRefresh={handleRefresh}
+              onAddProject={onAddProject}
+              onImportSession={onImportSession}
+              parentGestureRef={parentGestureRef}
+              onWorkspacePress={closeSidebar}
+              dragGestureHostActive={active}
+            />
+          )}
+        </SidebarActivityPanel>
         <SidebarSelectionHostConnector active={active} entriesStore={entriesStore} />
       </SidebarToastRegion>
     </SidebarViewSlot>

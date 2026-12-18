@@ -59,6 +59,10 @@ describe("openInternalLink", () => {
         navigateToHostAgent: () => {},
         navigateToWorkspace: (workspaceInput) =>
           navigateToWorkspace(workspaceInput, {
+            getSessionAgents: () => [],
+            isConversationDataHydrated: () => true,
+            getWorkspaceLayout: () => undefined,
+            hasWorkspaceDraftInput: () => false,
             getSessionWorkspaces: () => new Map([["ws-1", {} as never]]),
             isWorkspaceLayoutHydrated: () => true,
             deferOpenTab: () => null,

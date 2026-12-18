@@ -1,4 +1,5 @@
 import { Redirect, Stack, useLocalSearchParams } from "expo-router";
+import { ProjectWindowBoundary } from "@/project-window/boundary";
 import { useHostRuntimeBootstrapState } from "@/app/_layout";
 import { HostRouteProvider } from "@/navigation/host-route-context";
 import { resolveStartupRoute } from "@/navigation/host-runtime-bootstrap";
@@ -15,7 +16,11 @@ const SCREEN_OWNED_APPEARANCE = ["workspace/[workspaceId]/index"] as const;
 const AGENT_SCREEN_OPTIONS = { gestureEnabled: false };
 
 export default function HostRouteLayout() {
-  return <KnownHostRoute />;
+  return (
+    <ProjectWindowBoundary checkWorkspace={false}>
+      <KnownHostRoute />
+    </ProjectWindowBoundary>
+  );
 }
 
 function KnownHostRoute() {

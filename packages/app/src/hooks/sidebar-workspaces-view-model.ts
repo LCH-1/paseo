@@ -1,22 +1,22 @@
+import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 import { deriveEffectiveWorkspaceStatus } from "@/workspace-status";
 import equal from "fast-deep-equal";
 import type { PrHint } from "@/git/pr-hint";
 import { selectPrHintFromStatus } from "@/git/pr-hint";
 import { type HostProjectListItem } from "@/projects/host-project-model";
 import type { PendingCreateAttempt } from "@/stores/create-flow-store";
-import type { WorkspaceDescriptor } from "@/stores/session-store";
+import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
+import { getRunningAgentFamilies } from "@/subagents/activity";
 import type {
   WorkspaceStructureHostPlacement,
   WorkspaceStructureProject,
 } from "@/projects/workspace-structure";
-import {
-  normalizeCurrentBranch,
-  projectNameForWorkspace,
-} from "@/components/sidebar/workspace-meta-row/workspace-meta-facts";
+import { projectNameForWorkspace } from "@/components/sidebar/workspace-meta-row/workspace-meta-facts";
 import { aggregateSidebarStateBuckets } from "@/utils/sidebar-agent-state";
 import { shortenPath } from "@/utils/shorten-path";
 import type { WorkspaceAgentActivity } from "@/utils/workspace-agent-activity";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
+import { normalizeSidebarWorkspaceBranch } from "@/components/sidebar/sidebar-workspace-title";
 
 const EMPTY_PROJECTS: SidebarProjectEntry[] = [];
 
@@ -91,11 +91,56 @@ export interface SidebarWorkspaceSession {
 interface SidebarWorkspaceSessionSource {
   workspaces: Map<string, WorkspaceDescriptor>;
   workspaceAgentActivity: Map<string, WorkspaceAgentActivity>;
+  agents?: ReadonlyMap<string, Agent>;
+}
+
+type ProviderSubagents = ReadonlyMap<string, ProviderSubagentDescriptorPayload>;
+const activityByRunningFamily = new WeakMap<
+  ReadonlySet<string>,
+  WeakMap<Map<string, WorkspaceAgentActivity>, Map<string, WorkspaceAgentActivity>>
+>();
+
+function workspaceActivityWithRunningFamilies(
+  session: SidebarWorkspaceSessionSource,
+  serverId: string,
+  descriptors: ProviderSubagents | undefined,
+): Map<string, WorkspaceAgentActivity> {
+  const { agents, workspaceAgentActivity } = session;
+  if (!agents || !descriptors?.size) return workspaceAgentActivity;
+  const running = getRunningAgentFamilies(agents, descriptors, serverId);
+  if (!running.size) return workspaceAgentActivity;
+  let byActivity = activityByRunningFamily.get(running);
+  if (!byActivity) {
+    byActivity = new WeakMap();
+    activityByRunningFamily.set(running, byActivity);
+  }
+  const cached = byActivity.get(workspaceAgentActivity);
+  if (cached) return cached;
+
+  let result = workspaceAgentActivity;
+  for (const agentId of running) {
+    const workspaceId = agents.get(agentId)?.workspaceId;
+    if (!workspaceId) continue;
+    const activity = result.get(workspaceId);
+    if (activity && aggregateSidebarStateBuckets([activity.status, "running"]) !== "running") {
+      continue;
+    }
+    if (activity?.status === "running") continue;
+    if (result === workspaceAgentActivity) result = new Map(workspaceAgentActivity);
+    result.set(workspaceId, {
+      agentId: activity?.agentId ?? agentId,
+      status: "running",
+      enteredAt: null,
+    });
+  }
+  byActivity.set(workspaceAgentActivity, result);
+  return result;
 }
 
 export function selectSidebarWorkspaceSessions(
   sessions: Record<string, SidebarWorkspaceSessionSource | undefined>,
   serverIds: readonly string[],
+  providerSubagents?: ProviderSubagents,
 ): SidebarWorkspaceSession[] {
   const selected: SidebarWorkspaceSession[] = [];
   for (const serverId of serverIds) {
@@ -106,7 +151,11 @@ export function selectSidebarWorkspaceSessions(
     selected.push({
       serverId,
       workspaces: session.workspaces,
-      workspaceAgentActivity: session.workspaceAgentActivity,
+      workspaceAgentActivity: workspaceActivityWithRunningFamilies(
+        session,
+        serverId,
+        providerSubagents,
+      ),
     });
   }
   return selected;
@@ -161,7 +210,7 @@ export function createSidebarWorkspaceEntry(input: {
     title: input.workspace.title ?? null,
     pinnedAt: input.workspace.pinnedAt,
     labels: input.workspace.labels ?? EMPTY_WORKSPACE_LABELS,
-    currentBranch: normalizeCurrentBranch(input.workspace.gitRuntime?.currentBranch),
+    currentBranch: normalizeSidebarWorkspaceBranch(input.workspace.gitRuntime?.currentBranch),
     statusBucket: effectiveStatus.status,
     statusEnteredAt: effectiveStatus.enteredAt,
     waitingOn: input.workspace.waitingOn ?? 0,
@@ -183,10 +232,7 @@ export function createSidebarWorkspaceEntry(input: {
 
 const EMPTY_WORKSPACE_LABELS: string[] = [];
 
-export interface ProjectStatusSession {
-  workspaces: Map<string, WorkspaceDescriptor>;
-  workspaceAgentActivity: Map<string, WorkspaceAgentActivity>;
-}
+export type ProjectStatusSession = SidebarWorkspaceSessionSource;
 
 /**
  * Most urgent status among a project's workspaces. Backs the status dot on a collapsed
@@ -201,6 +247,7 @@ export function deriveProjectStatusBucket(input: {
   workspaces: readonly SidebarWorkspacePlacement[];
   sessions: Record<string, ProjectStatusSession | undefined>;
   pendingCreateAttempts?: Record<string, PendingCreateAttempt>;
+  providerSubagents?: ProviderSubagents;
 }): SidebarStateBucket {
   const workspaceIdsByServer = new Map<string, string[]>();
   for (const placement of input.workspaces) {
@@ -216,6 +263,11 @@ export function deriveProjectStatusBucket(input: {
   for (const [serverId, workspaceIds] of workspaceIdsByServer) {
     const session = input.sessions[serverId];
     if (!session) continue;
+    const workspaceAgentActivity = workspaceActivityWithRunningFamilies(
+      session,
+      serverId,
+      input.providerSubagents,
+    );
     for (const workspaceId of workspaceIds) {
       const workspaceKey = resolveWorkspaceMapKeyByIdentity({
         workspaces: session.workspaces,
@@ -228,7 +280,7 @@ export function deriveProjectStatusBucket(input: {
           serverId,
           workspace,
           pendingCreateAttempts: input.pendingCreateAttempts,
-          workspaceAgentActivity: session.workspaceAgentActivity,
+          workspaceAgentActivity,
         }).status,
       );
     }

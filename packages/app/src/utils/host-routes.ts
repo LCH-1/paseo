@@ -123,8 +123,11 @@ function isCleanLegacyPathDecode(value: string): boolean {
   return isLegacyPathLikeWorkspaceValue(value) && !hasLegacyDecodeNoise(value);
 }
 
+export const PREFERRED_WORKSPACE_CONVERSATION = "conversation";
+
 export type WorkspaceOpenIntent =
   | { kind: "agent"; agentId: string }
+  | { kind: "conversation" }
   | { kind: "terminal"; terminalId: string }
   | { kind: "file"; path: string }
   | { kind: "draft"; draftId: string }
@@ -136,6 +139,9 @@ export function parseWorkspaceOpenIntent(
   const normalized = trimNonEmpty(value);
   if (!normalized) {
     return null;
+  }
+  if (normalized === PREFERRED_WORKSPACE_CONVERSATION) {
+    return { kind: "conversation" };
   }
 
   const separator = normalized.indexOf(":");

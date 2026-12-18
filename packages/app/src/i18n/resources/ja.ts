@@ -31,6 +31,18 @@ export const ja: TranslationResources = {
     position: "{{current}} / {{total}}",
     total: "{{total}} 件の一致",
   },
+  sessions: {
+    title: "履歴",
+    empty: "セッションがまだありません",
+    noMatches: "一致するセッションはありません",
+    tooManyMatches: "一致が多すぎます — 検索条件を絞ってください",
+    hostLoadFailed: "{{host}}: 履歴を読み込めませんでした",
+    searchPlaceholder: "履歴を検索",
+    actions: {
+      loadMore: "さらに読み込む",
+      clearSearch: "検索をクリア",
+    },
+  },
   common: {
     bottomSheetBackdrop: "ボトムシートの背景",
     back: "戻る",
@@ -1332,6 +1344,17 @@ export const ja: TranslationResources = {
     },
   },
   sidebar: {
+    activity: en.sidebar.activity,
+
+    workspaceGroups: {
+      title: "グループ",
+      create: "新しいグループを作成",
+      defaultName: "グループ {{number}}",
+      unassign: "グループから外す",
+      menu: "{{name}}のオプション",
+      name: "グループ名",
+      remove: "グループを解除",
+    },
     view: {
       failed: "サイドバーのビューを読み込めませんでした。",
       useDefault: "デフォルトのビューを使用",

@@ -13,8 +13,10 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import equal from "fast-deep-equal/es6";
+
 import {
   DaemonClient,
   createHelloRejectedError,
@@ -30,10 +32,11 @@ import {
   forgetUnreadableHost,
   pinRelayProtectedSecurityInProfiles,
   readHostRegistry,
+  writeHostRegistry,
   upsertHostConnectionInProfiles,
   registryHasConnection,
   relayConnectionFromOffer,
-  writeHostRegistry,
+  reorderHostProfiles,
   type HostConnection,
   type HostProfile,
   type UnreadableHostEntries,
@@ -57,7 +60,7 @@ import { resolveAppClientIdentity } from "@/devices/client-info";
 import { ConnectionOfferSchema, type ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import { HostConfirmations, type HostConfirmationRequest } from "./host-confirmation";
 import { fetchManagedRelayHosts, mergeManagedRelayHosts } from "./managed-relay-hosts";
-import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
+import { getDesktopDaemonStatus, shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { isWeb } from "@/constants/platform";
 import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 import { isPasswordRefusal } from "@/hosts/host-refusal";
@@ -73,6 +76,7 @@ import {
   buildDesktopDaemonTransportUrl,
   createDesktopDaemonTransportFactory,
 } from "@/desktop/daemon/desktop-daemon-transport";
+import { filterProjectWindowHosts, getProjectWindowScope } from "@/project-window/state";
 import { readDesktopManagedLocalCredential } from "@/desktop/daemon/local-credential";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import {
@@ -116,6 +120,7 @@ import { createPerformanceTrace } from "@/performance/native-trace";
 import { revokePushNotifications } from "@/push-notifications";
 import { createAppFrameCodecs } from "./frame-codecs";
 import { createAppWebSocketFactory } from "./websocket-factory";
+import { HostStatusPresence, shareWindowHostStatuses } from "./host-status-presence";
 
 export type HostRuntimeConnectionStatus = "idle" | "connecting" | "online" | "offline" | "error";
 export type PairingNavigationTarget = "openProject" | "hostRoot" | "hostSettings";
@@ -2055,14 +2060,13 @@ interface AgentDirectoryRefreshInput {
 }
 
 export class HostRuntimeStore {
-  private managedHostRefresh: Promise<void> | null = null;
-  private nextManagedHostRefreshAt = 0;
   private controllers = new Map<string, HostRuntimeController>();
   private hostObservations = new Map<
     string,
     { client: DaemonClient; observation: OwnedSubscription<HostDirectory>; unsubscribe: () => void }
   >();
   private fleetDirectoryDemand = new Map<string, () => void>();
+  private connectionDemandByServer = new Map<string, Set<object>>();
   private serverListeners = new Map<string, Set<() => void>>();
   private globalListeners = new Set<() => void>();
   private hostListListeners = new Set<() => void>();
@@ -2071,7 +2075,9 @@ export class HostRuntimeStore {
   private hostRegistryLoaded = false;
   private hosts: HostProfile[] = [];
   private unreadableHosts: UnreadableHostEntries = { hosts: [], connectionsByServerId: new Map() };
-  private hostAppearanceMutationTail: Promise<void> = Promise.resolve();
+  private unrecognizedRegistry: string | null = null;
+  private localPluginServerId: string | null = null;
+  private registryWriteTail: Promise<void> | null = null;
   private hostRegistryStatus: HostRegistryStatus = "loading";
   private deps: HostRuntimeControllerDeps;
   private lastConnectionStatusByServer = new Map<string, HostRuntimeConnectionStatus>();
@@ -2083,6 +2089,8 @@ export class HostRuntimeStore {
   private configuredOverrideBootstrapInFlight: Promise<void> | null = null;
   private bootPromise: Promise<void> | null = null;
   private registryLoad: Promise<void> | null = null;
+  private managedHostRefresh: Promise<void> | null = null;
+  private nextManagedHostRefreshAt = 0;
   private readonly hostConfirmations = new HostConfirmations();
   private storage: HostRuntimeStorage;
   private replicaCache: ReplicaCache;
@@ -2108,6 +2116,16 @@ export class HostRuntimeStore {
 
   getHosts(): HostProfile[] {
     return this.hosts;
+  }
+
+  reorderHosts(serverIds: readonly string[]): void {
+    const next = reorderHostProfiles(this.hosts, serverIds);
+    if (next === this.hosts) return;
+    this.hosts = next;
+    this.emitHostList();
+    void this.persistHosts().catch((error) =>
+      console.error("[HostRuntime] Failed to persist host order", error),
+    );
   }
 
   getHostRegistryStatus(): HostRegistryStatus {
@@ -2151,6 +2169,17 @@ export class HostRuntimeStore {
     }
 
     if (shouldUseDesktopDaemon()) {
+      if (getProjectWindowScope()) {
+        try {
+          const local = await getDesktopDaemonStatus();
+          if (local.status === "running" && local.serverId) {
+            this.localPluginServerId = local.serverId;
+            this.syncHosts(this.hosts);
+          }
+        } catch (error) {
+          console.warn("[HostRuntime] Local UI host is unavailable", error);
+        }
+      }
       return;
     }
 
@@ -2393,6 +2422,7 @@ export class HostRuntimeStore {
     }
 
     rekeyMap(this.controllers, oldServerId, newServerId);
+    rekeyMap(this.unreadableHosts.connectionsByServerId, oldServerId, newServerId);
     rekeyMap(this.lastConnectionStatusByServer, oldServerId, newServerId);
     rekeyMap(this.lastOnlineEpochByServer, oldServerId, newServerId);
     rekeyMap(this.connectionStatusStartedAtByServer, oldServerId, newServerId);
@@ -2641,6 +2671,7 @@ export class HostRuntimeStore {
     listenAddress: string;
     serverId: string;
     hostname: string | null;
+    replaceConnectionId?: string;
   }): Promise<HostProfile> {
     const normalizedListenAddress = input.listenAddress.trim();
     const serverId = input.serverId.trim();
@@ -2655,6 +2686,7 @@ export class HostRuntimeStore {
       serverId,
       label: input.hostname ?? undefined,
       connection,
+      replaceConnectionId: input.replaceConnectionId,
     });
   }
 
@@ -2679,6 +2711,13 @@ export class HostRuntimeStore {
 
   async renameHost(serverId: string, label: string): Promise<void> {
     await this.updateHost(serverId, (host) => ({ ...host, label }));
+  }
+
+  async setHostTerminalDirectory(serverId: string, directory: string): Promise<void> {
+    await this.updateHostAppearance(serverId, (host) => ({
+      ...host,
+      terminalDirectory: directory.trim() || "~",
+    }));
   }
 
   async setHostPassword(serverId: string, password: string): Promise<void> {
@@ -2757,23 +2796,11 @@ export class HostRuntimeStore {
     serverId: string,
     apply: (host: HostProfile) => HostProfile,
   ): Promise<void> {
-    const update = this.hostAppearanceMutationTail.then(() =>
-      this.applyHostAppearance(serverId, apply),
+    return this.persistHosts((hosts) =>
+      hosts.map((host) =>
+        host.serverId === serverId ? { ...apply(host), updatedAt: new Date().toISOString() } : host,
+      ),
     );
-    this.hostAppearanceMutationTail = update.catch(() => undefined);
-    return update;
-  }
-
-  private async applyHostAppearance(
-    serverId: string,
-    apply: (host: HostProfile) => HostProfile,
-  ): Promise<void> {
-    const updatedAt = new Date().toISOString();
-    const next = this.hosts.map((host) =>
-      host.serverId === serverId ? { ...apply(host), updatedAt } : host,
-    );
-    await this.persistHosts(next);
-    this.setHostsAndSync(next);
   }
 
   async removeHost(serverId: string): Promise<void> {
@@ -2820,6 +2847,7 @@ export class HostRuntimeStore {
     label?: string;
     password?: string;
     connection: HostConnection;
+    replaceConnectionId?: string;
     existingClient?: DaemonClient;
   }): Promise<HostProfile> {
     const now = new Date().toISOString();
@@ -2829,6 +2857,7 @@ export class HostRuntimeStore {
       label: input.label,
       connection: input.connection,
       password: input.password,
+      replaceConnectionId: input.replaceConnectionId,
       now,
     });
     if (identityReplaced) {
@@ -2871,7 +2900,28 @@ export class HostRuntimeStore {
     this.emitHostList();
   }
 
-  private async persistHosts(hosts = this.hosts): Promise<void> {
+  private persistHosts(update?: (hosts: HostProfile[]) => HostProfile[]): Promise<void> {
+    const save = async () => {
+      const before = this.hosts;
+      const next = update ? update(before) : before;
+      await this.writeHostRegistry(next);
+      if (update) {
+        // Pairing, renaming or removing a host can change the registry during the write.
+        this.setHostsAndSync(this.hosts === before ? next : update(this.hosts));
+      }
+    };
+    const write = this.registryWriteTail ? this.registryWriteTail.then(save, save) : save();
+    this.registryWriteTail = write;
+    return write.finally(() => {
+      if (this.registryWriteTail === write) this.registryWriteTail = null;
+    });
+  }
+
+  private async writeHostRegistry(hosts: HostProfile[]): Promise<void> {
+    if (this.unrecognizedRegistry !== null) {
+      await this.storage.setItem(`${REGISTRY_STORAGE_KEY}:unrecognized`, this.unrecognizedRegistry);
+      this.unrecognizedRegistry = null;
+    }
     await this.storage.setItem(
       REGISTRY_STORAGE_KEY,
       JSON.stringify(writeHostRegistry(hosts, this.unreadableHosts)),
@@ -2879,8 +2929,8 @@ export class HostRuntimeStore {
   }
 
   /**
-   * Reads the stored registry without removing it. A value that isn't a JSON array is copied to
-   * `<key>:unreadable` first, because the next save overwrites the key.
+   * Reads the stored registry without removing it. Invalid JSON is backed up immediately.
+   * A newer document format is backed up before a save replaces the current value.
    */
   private async readStoredRegistry(): Promise<unknown[] | null> {
     const raw = await this.storage.getItem(REGISTRY_STORAGE_KEY);
@@ -2888,10 +2938,10 @@ export class HostRuntimeStore {
     try {
       const value: unknown = JSON.parse(raw);
       if (Array.isArray(value)) return value;
+      this.unrecognizedRegistry = raw;
     } catch {
-      // Not JSON: copied aside below.
+      await this.storage.setItem(`${REGISTRY_STORAGE_KEY}:unreadable`, raw);
     }
-    await this.storage.setItem(`${REGISTRY_STORAGE_KEY}:unreadable`, raw);
     return null;
   }
 
@@ -2905,6 +2955,7 @@ export class HostRuntimeStore {
   syncHosts(
     hosts: HostProfile[],
     options?: {
+      updateExisting?: boolean;
       initialConnectionByServerId?: Map<
         string,
         { connectionId: string; existingClient: DaemonClient }
@@ -2913,7 +2964,20 @@ export class HostRuntimeStore {
   ): void {
     this.replicaCache.setHosts(hosts.map((host) => host.serverId));
     projectIconCache.setHosts(hosts.map((host) => host.serverId));
-    const nextIds = new Set(hosts.map((host) => host.serverId));
+    const registeredIds = new Set(hosts.map((host) => host.serverId));
+    for (const serverId of this.connectionDemandByServer.keys()) {
+      if (!registeredIds.has(serverId)) this.connectionDemandByServer.delete(serverId);
+    }
+    // Local plugins supply window-wide UI, including when the project host is offline.
+    const scopedIds = new Set(
+      filterProjectWindowHosts(hosts, getProjectWindowScope(), this.localPluginServerId).map(
+        (host) => host.serverId,
+      ),
+    );
+    const connectedHosts = hosts.filter(
+      (host) => scopedIds.has(host.serverId) || this.connectionDemandByServer.has(host.serverId),
+    );
+    const nextIds = new Set(connectedHosts.map((host) => host.serverId));
     for (const [serverId, controller] of this.controllers) {
       if (nextIds.has(serverId)) {
         continue;
@@ -2935,11 +2999,11 @@ export class HostRuntimeStore {
       this.emit(serverId);
     }
 
-    for (const host of hosts) {
+    for (const host of connectedHosts) {
       const initialConnection = options?.initialConnectionByServerId?.get(host.serverId);
       const existing = this.controllers.get(host.serverId);
       if (existing) {
-        void existing.updateHost(host);
+        if (options?.updateExisting !== false) void existing.updateHost(host);
         if (initialConnection) {
           void existing.activateConnection(initialConnection).catch(() => {
             void initialConnection.existingClient.close().catch(() => undefined);
@@ -3157,6 +3221,16 @@ export class HostRuntimeStore {
     else directory.removeAgent(agentId);
   }
 
+  handleAgentDeleted(serverId: string, agentId: string): void {
+    // The timeline owner releases its subscriptions through the open tab observer.
+    useWorkspaceLayoutStore.getState().removeDeletedAgentTabs(serverId, agentId);
+    if (isWeb && typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+      window.dispatchEvent(
+        new CustomEvent("paseo:agent-deleted", { detail: { serverId, agentId } }),
+      );
+    }
+  }
+
   acceptWorkspaceSnapshots(serverId: string, workspaces: readonly WorkspaceDescriptor[]): void {
     this.requireDirectory(serverId).acceptWorkspaces(workspaces);
   }
@@ -3235,10 +3309,11 @@ export class HostRuntimeStore {
   }
 
   setAppVisible(visible: boolean): void {
+    // Hidden windows batch replica writes; either transition writes what is pending at once.
+    void this.replicaCache.setAppVisible(visible);
     // Keep normal reconnect backoff running while hidden, for as long as the OS
     // lets us execute. Foregrounding bypasses that backoff without closing healthy sockets.
     if (!visible) {
-      void this.replicaCache.flush();
       return;
     }
 
@@ -3255,6 +3330,31 @@ export class HostRuntimeStore {
     return Promise.all(
       Array.from(this.controllers.values(), (controller) => controller.runProbeCycleNow(options)),
     ).then(() => undefined);
+  }
+
+  acquireConnectionDemand(serverId: string): () => void {
+    if (!this.hosts.some((host) => host.serverId === serverId)) return () => undefined;
+    const existing = this.controllers.get(serverId);
+    const source = {};
+    const sources = this.connectionDemandByServer.get(serverId) ?? new Set<object>();
+    this.connectionDemandByServer.set(serverId, sources);
+    sources.add(source);
+    if (sources.size === 1) {
+      this.syncHosts(this.hosts, { updateExisting: false });
+      if (
+        existing &&
+        ["idle", "offline", "error"].includes(existing.getSnapshot().connectionStatus)
+      ) {
+        existing.ensureConnected({ verify: true });
+        void existing.runProbeCycleNow();
+      }
+    }
+    return () => {
+      const current = this.connectionDemandByServer.get(serverId);
+      if (!current?.delete(source) || current.size > 0) return;
+      this.connectionDemandByServer.delete(serverId);
+      this.syncHosts(this.hosts, { updateExisting: false });
+    };
   }
 
   async refreshAgentDirectory(
@@ -3384,6 +3484,7 @@ export class HostRuntimeStore {
 }
 
 let singletonHostRuntimeStore: HostRuntimeStore | null = null;
+const hostStatusPresence = new HostStatusPresence();
 const HOST_RUNTIME_STORE_GLOBAL_KEY = "__paseoHostRuntimeStore";
 
 export function getHostRuntimeStore(): HostRuntimeStore {
@@ -3399,7 +3500,42 @@ export function getHostRuntimeStore(): HostRuntimeStore {
 
   singletonHostRuntimeStore = new HostRuntimeStore();
   Reflect.set(globalThis, HOST_RUNTIME_STORE_GLOBAL_KEY, singletonHostRuntimeStore);
+  if (isWeb && typeof window !== "undefined" && typeof BroadcastChannel !== "undefined") {
+    const store = singletonHostRuntimeStore;
+    const stop = shareWindowHostStatuses({
+      presence: hostStatusPresence,
+      read: () =>
+        Object.fromEntries(
+          store.getHosts().flatMap((host) => {
+            const snapshot = store.getSnapshot(host.serverId);
+            return snapshot ? [[host.serverId, snapshot.connectionStatus]] : [];
+          }),
+        ),
+      subscribe: (listener) => store.subscribeAll(listener),
+    });
+    window.addEventListener("pagehide", stop, { once: true });
+  }
   return singletonHostRuntimeStore;
+}
+
+export function useHostRuntimeDisplayConnectionStatus(
+  serverId: string,
+): HostRuntimeConnectionStatus {
+  const store = getHostRuntimeStore();
+  const read = () =>
+    hostStatusPresence.status(serverId, store.getSnapshot(serverId)?.connectionStatus);
+  return useSyncExternalStore(
+    (listener) => {
+      const local = store.subscribe(serverId, listener);
+      const remote = hostStatusPresence.subscribe(listener);
+      return () => {
+        local();
+        remote();
+      };
+    },
+    read,
+    read,
+  );
 }
 
 export function getHostRuntimeConnectionStatusSince(serverId: string): number | null {
@@ -3453,8 +3589,8 @@ export function useHostRuntimeConnectionStatus(serverId: string): HostRuntimeCon
   const store = useHostRuntimeStore();
   return useSyncExternalStore(
     (onStoreChange) => store.subscribe(serverId, onStoreChange),
-    () => store.getSnapshot(serverId)?.connectionStatus ?? "connecting",
-    () => store.getSnapshot(serverId)?.connectionStatus ?? "connecting",
+    () => store.getSnapshot(serverId)?.connectionStatus ?? "idle",
+    () => store.getSnapshot(serverId)?.connectionStatus ?? "idle",
   );
 }
 
@@ -3616,6 +3752,7 @@ export interface HostMutations {
   renameHost: (serverId: string, label: string) => Promise<void>;
   setHostPassword: (serverId: string, password: string) => Promise<void>;
   submitHostPassword: (serverId: string, password: string) => Promise<HostPasswordSubmissionResult>;
+  setHostTerminalDirectory: (serverId: string, directory: string) => Promise<void>;
   setHostColor: (serverId: string, color: HostColor) => Promise<void>;
   setHostIcon: (serverId: string, icon: HostIcon | null) => Promise<void>;
   setHostBadgeDisplay: (serverId: string, badgeDisplay: HostBadgeDisplay) => Promise<void>;
@@ -3634,6 +3771,8 @@ export function useHostMutations(): HostMutations {
       renameHost: (serverId, label) => store.renameHost(serverId, label),
       setHostPassword: (serverId, password) => store.setHostPassword(serverId, password),
       submitHostPassword: (serverId, password) => store.submitHostPassword(serverId, password),
+      setHostTerminalDirectory: (serverId, directory) =>
+        store.setHostTerminalDirectory(serverId, directory),
       setHostColor: (serverId, color) => store.setHostColor(serverId, color),
       setHostIcon: (serverId, icon) => store.setHostIcon(serverId, icon),
       setHostBadgeDisplay: (serverId, badgeDisplay) =>

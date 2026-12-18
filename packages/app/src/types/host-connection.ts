@@ -81,6 +81,7 @@ export interface HostProfile {
   serverId: string;
   password?: string;
   label: string;
+  terminalDirectory?: string;
   appearance: HostAppearance;
   lifecycle: HostLifecycle;
   connections: HostConnection[];
@@ -115,6 +116,21 @@ export function orderHostsLocalFirst<T extends { serverId: string }>(
     ordered.unshift(local);
   }
   return ordered;
+}
+
+export function reorderHostProfiles<T extends { serverId: string }>(
+  hosts: T[],
+  serverIds: readonly string[],
+): T[] {
+  const byId = new Map(hosts.map((host) => [host.serverId, host]));
+  const moved = [...new Set(serverIds)].flatMap((id) => {
+    const host = byId.get(id);
+    return host ? [host] : [];
+  });
+  const visible = new Set(moved.map((host) => host.serverId));
+  let index = 0;
+  const next = hosts.map((host) => (visible.has(host.serverId) ? moved[index++]! : host));
+  return next.every((host, position) => host === hosts[position]) ? hosts : next;
 }
 
 /**
@@ -312,6 +328,7 @@ export function upsertHostConnectionInProfiles(input: {
   serverId: string;
   label?: string;
   connection: HostConnection;
+  replaceConnectionId?: string;
   password?: string;
   now?: string;
 }): UpsertHostConnectionResult {
@@ -581,6 +598,7 @@ const StoredHostProfileSchema = z.strictObject({
   serverId: z.string().trim().min(1),
   password: z.string().optional(),
   label: z.string().optional(),
+  terminalDirectory: z.string().optional(),
   appearance: HostAppearanceSchema.optional(),
   lifecycle: z.strictObject({}).optional(),
   // Read one by one, so a connection kind another build wrote skips only that connection.
@@ -691,17 +709,15 @@ function readStoredHost(entry: unknown): StoredHostRead | null {
   const now = new Date().toISOString();
   const label = normalizeHostLabel(record.label, serverId);
   const preferredConnectionId =
-    record.preferredConnectionId !== null &&
-    record.preferredConnectionId !== undefined &&
-    connections.some((connection) => connection.id === record.preferredConnectionId)
-      ? record.preferredConnectionId
-      : (connections[0]?.id ?? null);
+    connections.find((connection) => connection.id === record.preferredConnectionId)?.id ??
+    connections[0].id;
 
   return {
     profile: {
       serverId,
       ...(password ? { password } : {}),
       label,
+      ...(record.terminalDirectory ? { terminalDirectory: record.terminalDirectory } : {}),
       appearance: record.appearance ?? defaultHostAppearance(),
       lifecycle: defaultLifecycle(),
       connections,

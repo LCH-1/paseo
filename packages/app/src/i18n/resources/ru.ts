@@ -31,6 +31,18 @@ export const ru: TranslationResources = {
     position: "{{current}} из {{total}}",
     total: "Совпадений: {{total}}",
   },
+  sessions: {
+    title: "История",
+    empty: "Сессий пока нет",
+    noMatches: "Подходящих сессий не найдено",
+    tooManyMatches: "Слишком много совпадений — уточните запрос",
+    hostLoadFailed: "{{host}}: не удалось загрузить историю",
+    searchPlaceholder: "Поиск по истории",
+    actions: {
+      loadMore: "Загрузить ещё",
+      clearSearch: "Очистить поиск",
+    },
+  },
   common: {
     bottomSheetBackdrop: "Фон нижней панели",
     back: "Назад",
@@ -1336,6 +1348,17 @@ export const ru: TranslationResources = {
     },
   },
   sidebar: {
+    activity: en.sidebar.activity,
+
+    workspaceGroups: {
+      title: "Группа",
+      create: "Создать группу",
+      defaultName: "Группа {{number}}",
+      unassign: "Убрать из группы",
+      menu: "Параметры группы {{name}}",
+      name: "Имя группы",
+      remove: "Разгруппировать",
+    },
     view: {
       failed: "Не удалось загрузить вид боковой панели.",
       useDefault: "Использовать стандартный вид",

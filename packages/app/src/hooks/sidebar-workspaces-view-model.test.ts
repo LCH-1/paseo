@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import type { WorkspaceStructureProject } from "@/projects/workspace-structure";
 import { buildWorkspaceAgentActivityIndex } from "@/utils/workspace-agent-activity";
@@ -13,6 +14,7 @@ import {
   createSidebarWorkspaceEntry,
   deriveProjectStatusBucket,
   deriveSidebarLoadingState,
+  selectSidebarWorkspaceSessions,
   shouldShowSidebarHostLabels,
   type ProjectStatusSession,
   type SidebarProjectEntry,
@@ -1001,6 +1003,117 @@ function projectWorkspace(id: string, status: WorkspaceDescriptor["status"]): Wo
 }
 
 describe("deriveProjectStatusBucket", () => {
+  it("shows running Claude background work in default workspace rows and collapsed projects", () => {
+    const idle = projectWorkspace("ws-1", "done");
+    const failed = projectWorkspace("ws-2", "failed");
+    const root = agent({ id: "root", workspaceId: idle.id, status: "idle" });
+    const otherRoot = agent({ id: "other", workspaceId: failed.id, status: "idle" });
+    const session = {
+      ...sessionWith({ workspaces: [idle, failed], agents: [root, otherRoot] }),
+      agents: new Map([
+        [root.id, root],
+        [otherRoot.id, otherRoot],
+      ]),
+    };
+    const child: ProviderSubagentDescriptorPayload = {
+      id: "child",
+      parentAgentId: root.id,
+      provider: "claude",
+      status: "running",
+      description: null,
+      title: "Delegated work",
+      toolCallId: null,
+      createdAt: "2026-12-05T10:41:00Z",
+      updatedAt: "2026-12-05T10:41:01Z",
+    };
+    const key = "srv\0root\0child";
+    const descriptors = new Map([[key, child]]);
+    const rowsAndProject = (providerSubagents: typeof descriptors) => {
+      const [selected] = selectSidebarWorkspaceSessions(
+        { srv: session },
+        ["srv"],
+        providerSubagents,
+      );
+      const placements = [idle, failed].map(({ id }) => workspacePlacement({ workspaceId: id }));
+      const rows = buildSidebarWorkspaceEntries({ placements, sessions: [selected] });
+      return [
+        ...Array.from(rows.values(), ({ statusBucket }) => statusBucket),
+        deriveProjectStatusBucket({
+          workspaces: placements.slice(0, 1),
+          sessions: { srv: session },
+          providerSubagents,
+        }),
+      ];
+    };
+    expect(rowsAndProject(descriptors)).toEqual(["running", "failed", "running"]);
+    expect(rowsAndProject(new Map([[key, { ...child, status: "completed" }]]))).toEqual([
+      "done",
+      "failed",
+      "done",
+    ]);
+    expect(rowsAndProject(new Map([["other-host\0root\0child", child]]))).toEqual([
+      "done",
+      "failed",
+      "done",
+    ]);
+    expect(session.workspaceAgentActivity.get(idle.id)?.status).toBe("done");
+  });
+
+  it.each(["done", "running", "attention", "failed"] as const)(
+    "prioritizes a live permission over a delayed %s workspace",
+    (status) => {
+      const enteredAt = new Date("2026-11-13T00:00:00Z");
+      const descriptor = projectWorkspace("ws-1", status);
+      const activity = new Map([
+        ["ws-1", { agentId: "permission-root", status: "needs_input" as const, enteredAt }],
+      ]);
+      const entry = createSidebarWorkspaceEntry({
+        serverId: "srv",
+        workspace: descriptor,
+        workspaceAgentActivity: activity,
+      });
+      expect(entry.statusBucket).toBe("needs_input");
+      expect(entry.statusEnteredAt).toEqual(enteredAt);
+      expect(
+        deriveProjectStatusBucket({
+          workspaces: [workspacePlacement({ workspaceId: "ws-1" })],
+          sessions: {
+            srv: { workspaces: new Map([["ws-1", descriptor]]), workspaceAgentActivity: activity },
+          },
+        }),
+      ).toBe("needs_input");
+      const cleared = createSidebarWorkspaceEntry({
+        serverId: "srv",
+        workspace: projectWorkspace("ws-1", "attention"),
+        workspaceAgentActivity: new Map([
+          ["ws-1", { agentId: "permission-root", status: "attention", enteredAt }],
+        ]),
+      });
+      expect(cleared.statusBucket).toBe("attention");
+    },
+  );
+
+  it("retains server-owned child and terminal activity when local root activity is lower priority", () => {
+    expect(
+      createSidebarWorkspaceEntry({
+        serverId: "srv",
+        workspace: projectWorkspace("ws-1", "needs_input"),
+        workspaceAgentActivity: new Map([
+          ["ws-1", { agentId: "root", status: "done", enteredAt: null }],
+        ]),
+      }).statusBucket,
+    ).toBe("needs_input");
+    expect(
+      createSidebarWorkspaceEntry({
+        serverId: "srv",
+        workspace: projectWorkspace("ws-1", "running"),
+        workspaceAgentActivity: new Map([
+          ["ws-1", { agentId: "root", status: "attention", enteredAt: null }],
+        ]),
+      }).statusBucket,
+    ).toBe("running");
+  });
+
   it("is done when the project has no workspaces", () => {
     expect(deriveProjectStatusBucket({ workspaces: [], sessions: {} })).toBe("done");
   });
