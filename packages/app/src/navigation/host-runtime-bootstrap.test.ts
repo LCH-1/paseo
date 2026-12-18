@@ -498,7 +498,7 @@ describe("host runtime app lifecycle", () => {
     expect(lockListeners.size).toBe(0);
   });
 
-  it("treats a closing page as hidden so pending writes start at once", () => {
+  it("flushes on page hide and resumes when the page or network comes back", () => {
     const visibility: boolean[] = [];
     const page = new EventTarget();
     const dispose = bindHostRuntimeAppState(
@@ -510,9 +510,16 @@ describe("host runtime app lifecycle", () => {
 
     page.dispatchEvent(new Event("pagehide"));
     expect(visibility).toEqual([true, false]);
+    page.dispatchEvent(new Event("online"));
+    expect(visibility).toEqual([true, false]);
+    page.dispatchEvent(new Event("pageshow"));
+    page.dispatchEvent(new Event("online"));
+    expect(visibility).toEqual([true, false, true, true]);
 
     dispose();
     page.dispatchEvent(new Event("pagehide"));
-    expect(visibility).toEqual([true, false]);
+    page.dispatchEvent(new Event("pageshow"));
+    page.dispatchEvent(new Event("online"));
+    expect(visibility).toEqual([true, false, true, true]);
   });
 });

@@ -295,20 +295,37 @@ export function bindHostRuntimeAppState(
   screenLock: ScreenLockSource = desktopScreenLock,
 ): () => void {
   let state = appState.currentState;
+  let pageHidden = false;
   // A window on a locked desktop session is hidden even when Chromium still calls it visible.
-  const publish = () => store.setAppVisible(state === "active" && !screenLock.isLocked());
+  const isVisible = () => state === "active" && !pageHidden && !screenLock.isLocked();
+  const publish = () => store.setAppVisible(isVisible());
   const subscription = appState.addEventListener("change", (nextState) => {
     state = nextState;
     publish();
   });
   const stopWatchingScreenLock = screenLock.subscribe(publish);
   // A closing window is about to lose whatever is still waiting to be written.
-  const handlePageHide = () => store.setAppVisible(false);
+  const handlePageHide = () => {
+    pageHidden = true;
+    store.setAppVisible(false);
+  };
+  const handlePageShow = () => {
+    if (!pageHidden) return;
+    pageHidden = false;
+    publish();
+  };
+  const handleOnline = () => {
+    if (isVisible()) store.setAppVisible(true);
+  };
   page?.addEventListener("pagehide", handlePageHide);
+  page?.addEventListener("pageshow", handlePageShow);
+  page?.addEventListener("online", handleOnline);
   publish();
   return () => {
     subscription.remove();
     stopWatchingScreenLock();
     page?.removeEventListener("pagehide", handlePageHide);
+    page?.removeEventListener("pageshow", handlePageShow);
+    page?.removeEventListener("online", handleOnline);
   };
 }

@@ -36,6 +36,7 @@ import type { HostConfirmationRequest } from "./host-confirmation";
 import * as desktopHost from "@/desktop/host";
 import * as desktopDaemon from "@/desktop/daemon/desktop-daemon";
 import { HostStatusPresence } from "./host-status-presence";
+import { projectIconCache } from "@/projects/icon-cache";
 
 it("shares live host observations across project windows without treating unconnected hosts as connecting", () => {
   let now = 0;
@@ -5028,6 +5029,40 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       reopened.syncHosts([]);
       vi.unstubAllEnvs();
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("reopens saved PWA hosts before the icon cache and rechecks failed probes on resume", async () => {
+    vi.stubEnv("EXPO_PUBLIC_SAME_ORIGIN_RELAY", "1");
+    const profile = makeHost();
+    const host = { ...profile, connections: profile.connections.slice(0, 1) };
+    const cache = createDeferred<void>();
+    const restore = vi.spyOn(projectIconCache, "restore").mockReturnValue(cache.promise);
+    const deps = makeDeps({}, []);
+    const probe = vi.spyOn(deps, "connectToDaemon").mockRejectedValueOnce(new Error("offline"));
+    const storage = createMemoryHostRuntimeStorage();
+    await storage.setItem("@paseo:daemon-registry", JSON.stringify([host]));
+    const store = new HostRuntimeStore({ storage, deps });
+    try {
+      await store.boot();
+      expect(store.isHostRegistryLoaded()).toBe(true);
+      expect(restore).toHaveBeenCalledOnce();
+      await store.runProbeCycleNow(host.serverId);
+      expect(probe).toHaveBeenCalledTimes(1);
+      probe.mockResolvedValueOnce({
+        client: makeConnectedProbeClient(25) as unknown as DaemonClient,
+        serverId: host.serverId,
+        hostname: host.label,
+      });
+      store.setAppVisible(true);
+      await store.runProbeCycleNow(host.serverId);
+      expect(probe).toHaveBeenCalledTimes(2);
+      expect(store.getSnapshot(host.serverId)?.connectionStatus).toBe("online");
+    } finally {
+      cache.resolve();
+      store.syncHosts([]);
+      restore.mockRestore();
+      vi.unstubAllEnvs();
     }
   });
 

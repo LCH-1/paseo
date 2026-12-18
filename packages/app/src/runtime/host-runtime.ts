@@ -775,7 +775,15 @@ export class HostRuntimeController {
   }
 
   ensureConnected(options?: { verify?: boolean }): void {
-    this.activeClient?.ensureConnected(options);
+    const client = this.activeClient;
+    if (client && client.getConnectionState().status !== "disposed") {
+      client.ensureConnected(options);
+      return;
+    }
+    if (process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY === "1" && options?.verify && this.started) {
+      this.connectionLastProbedAt.clear();
+      void this.runProbeCycleNow();
+    }
   }
 
   markAgentDirectorySyncLoading(): void {
@@ -1666,11 +1674,13 @@ export class HostRuntimeStore {
         }
       }
       this.hosts = profiles;
-      this.replicaCache.setHosts(profiles.map((profile) => profile.serverId));
+      const managedRelay = process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY === "1";
       projectIconCache.setHosts(profiles.map((profile) => profile.serverId));
-      await projectIconCache.restore();
+      const iconRestore = projectIconCache.restore();
+      if (!managedRelay) await iconRestore;
       this.syncHosts(profiles);
-      if (process.env.EXPO_PUBLIC_SAME_ORIGIN_RELAY === "1") {
+      // A suspended or busy mobile IndexedDB must not gate the relay handshake.
+      if (managedRelay) {
         const refresh = this.refreshManagedHosts();
         if (profiles.length === 0) await refresh;
       }

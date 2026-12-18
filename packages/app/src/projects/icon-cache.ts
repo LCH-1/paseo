@@ -92,9 +92,9 @@ export class ProjectIconCache {
       if (parsed.version !== CACHE_VERSION || !Array.isArray(parsed.entries)) return;
       for (const value of parsed.entries) {
         const entry = parseStoredIcon(value);
-        if (entry && this.activeServerIds.has(entry.serverId)) {
-          this.entries.set(keyOf(entry), entry);
-        }
+        if (!entry || !this.activeServerIds.has(entry.serverId)) continue;
+        const key = keyOf(entry);
+        if (!this.entries.has(key) && this.entries.size < MAX_ENTRIES) this.entries.set(key, entry);
       }
     } catch {
       // A corrupt cache is disposable.
