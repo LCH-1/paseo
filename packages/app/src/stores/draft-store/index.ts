@@ -32,7 +32,7 @@ import {
   type DraftRecord,
   type DraftStoreState,
 } from "./state";
-import { isWeb } from "@/constants/platform";
+import { getIsElectron, isWeb } from "@/constants/platform";
 import {
   migrateDraftInput,
   migratePersistedState,
@@ -41,6 +41,7 @@ import {
 } from "./migration";
 import { createDraftPersistStorage } from "./persistence";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
+import { matchesWindowStorageKey, projectWindowStorageKey } from "@/project-window/state";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AfterPaintPublication } from "@/composer/after-paint-publication";
 import { applyMetadataPatch } from "@/composer/draft/metadata";
@@ -117,6 +118,11 @@ const draftPersistStorage = createDraftPersistStorage(
 );
 
 export function flushDraftPersistStorage(): Promise<void> {
+  // The store's pagehide listener can run before the composer or its next frame.
+  // Publish staged text first so the last checkpoint contains the latest input.
+  for (const publication of stagedDraftText.values()) {
+    publication.flush();
+  }
   return draftPersistStorage?.flush() ?? Promise.resolve();
 }
 
@@ -175,6 +181,26 @@ const migrateLegacyImages: MigrateLegacyImages = async (images) => {
   return migrated.filter((entry): entry is AttachmentMetadata => entry !== null);
 };
 
+async function collectSavedWindowImages(): Promise<ReadonlySet<string>> {
+  // The desktop file store is shared. A closed window cannot report its own references.
+  const referencedIds = new Set<string>();
+  const ownKey = projectWindowStorageKey(DRAFT_STORE_STORAGE_KEY);
+  const keys = (await AsyncStorage.getAllKeys()).filter(
+    (key) => key !== ownKey && matchesWindowStorageKey(key, DRAFT_STORE_STORAGE_KEY),
+  );
+  if (!keys.length) return referencedIds;
+  for (const [, raw] of await AsyncStorage.multiGet(keys)) {
+    if (raw === null) continue;
+    const state = parsePersistedDraftEnvelope(raw);
+    if (!state) {
+      // A newer format or an interrupted migration cannot prove files are unused.
+      throw new Error("Cannot verify attachment references for a saved window");
+    }
+    for (const id of collectReferencedAttachmentIdsFromState(state)) referencedIds.add(id);
+  }
+  return referencedIds;
+}
+
 async function runAttachmentGc(): Promise<void> {
   gcScheduled = false;
   const nowMs = Date.now();
@@ -227,7 +253,10 @@ async function runAttachmentGc(): Promise<void> {
   }
 
   try {
-    await garbageCollectAttachments({ referencedIds });
+    await garbageCollectAttachments({
+      referencedIds,
+      collectAdditionalIds: getIsElectron() ? collectSavedWindowImages : undefined,
+    });
   } catch (error) {
     console.warn("[DraftStore] Attachment garbage collection failed", error);
   }
@@ -653,7 +682,10 @@ export function applyPersistedDraftStorageUpdate(rawValue: string | null): boole
 
 if (isWeb && typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (event) => {
-    if (event.key !== DRAFT_STORE_STORAGE_KEY) {
+    if (
+      event.key !== projectWindowStorageKey(DRAFT_STORE_STORAGE_KEY) ||
+      (event.storageArea && event.storageArea !== window.localStorage)
+    ) {
       return;
     }
     applyPersistedDraftStorageUpdate(event.newValue);

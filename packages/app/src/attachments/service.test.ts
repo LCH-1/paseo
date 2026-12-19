@@ -146,6 +146,42 @@ describe("attachment service", () => {
     expect(garbageCollections).toEqual([["assistant-preview"]]);
   });
 
+  it("checks saved window references at sweep time and releases the barrier on read failure", async () => {
+    const collections: string[][] = [];
+    const store = createRecordingStore();
+    store.garbageCollect = async ({ referencedIds }) => {
+      collections.push([...referencedIds]);
+    };
+    __setAttachmentStoreForTests(store);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const first = garbageCollectAttachments({
+      referencedIds: new Set(),
+      collectAdditionalIds: async () => {
+        await gate;
+        throw new Error("unreadable window");
+      },
+    });
+    const saved = new Set<string>();
+    const next = garbageCollectAttachments({
+      referencedIds: new Set(["local"]),
+      collectAdditionalIds: async () => new Set(saved),
+    });
+    const save = persistAttachmentFromBytes({
+      id: "new",
+      bytes: new Uint8Array([1]),
+      mimeType: "image/png",
+    });
+    saved.add("other");
+    release();
+    await expect(first).rejects.toThrow("unreadable window");
+    await next;
+    expect(collections).toEqual([["local", "other"]]);
+    await expect(save).resolves.toMatchObject({ id: "new" });
+  });
+
   it("uploads image attachments sequentially via uploadFile without inlining base64", async () => {
     const store = createRecordingStore();
     __setAttachmentStoreForTests(store);

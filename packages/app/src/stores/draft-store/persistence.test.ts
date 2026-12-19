@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PersistStorage, StorageValue } from "zustand/middleware";
 import {
   createDraftPersistStorage,
@@ -57,6 +57,84 @@ function createDraftPersistence() {
 }
 
 describe("draft persistence", () => {
+  it.each(["replace", "clear"] as const)(
+    "does not let a late checkpoint undo a later %s",
+    async (action) => {
+      let release!: () => void;
+      const slow = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let saved: string | null = null;
+      const storage = createDraftPersistStorage<DraftState>({
+        getItem: () => null,
+        setItem: async (_, { state }) => {
+          if (state.text === "old") await slow;
+          saved = state.text;
+        },
+        removeItem: () => {
+          saved = null;
+        },
+      });
+      const first = storage.setItem("drafts", { state: { text: "old" } });
+      storage.setItem("drafts", { state: { text: "latest" } });
+      const final = action === "clear" ? storage.removeItem("drafts") : storage.flush();
+      release();
+      await Promise.all([first, final]);
+      expect(saved).toBe(action === "clear" ? null : "latest");
+    },
+  );
+
+  it("retains a failed checkpoint for the next explicit flush without a retry loop", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const write = vi.fn().mockRejectedValueOnce(new Error("quota")).mockResolvedValue(undefined);
+      const storage = createDraftPersistStorage<DraftState>({
+        getItem: () => null,
+        setItem: write,
+        removeItem: () => {},
+      });
+      const value = { state: { text: "unsent" } };
+      await storage.setItem("drafts", value);
+      expect(write).toHaveBeenCalledTimes(1);
+      await storage.flush();
+      await storage.flush();
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(write).toHaveBeenLastCalledWith("drafts", value);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("does not requeue a rejected write after a newer edit or clear", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (const clear of [false, true]) {
+        let fail!: (cause: Error) => void;
+        const slow = new Promise<void>((_, reject) => {
+          fail = reject;
+        });
+        const write = vi.fn().mockReturnValueOnce(slow);
+        const storage = createDraftPersistStorage<DraftState>({
+          getItem: () => null,
+          setItem: write,
+          removeItem: () => {},
+        });
+        const first = storage.setItem("drafts", { state: { text: "older" } });
+        const latest = { state: { text: "latest" } };
+        if (clear) storage.removeItem("drafts");
+        else storage.setItem("drafts", latest);
+        fail(new Error("storage full"));
+        await first;
+        await storage.flush();
+        expect(write).toHaveBeenCalledTimes(clear ? 1 : 2);
+        if (!clear) expect(write).toHaveBeenLastCalledWith("drafts", latest);
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("checkpoints the first change and the latest change in each interval", () => {
     const drafts = createDraftPersistence();
 

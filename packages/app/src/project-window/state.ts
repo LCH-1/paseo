@@ -17,6 +17,7 @@ export function filterProjectWindowHosts<T extends { serverId: string }>(
     : hosts;
 }
 
+const PROJECT_WINDOW_PREFIX = "paseo-project-window:";
 const WINDOW_STORAGE_KEYS = new Set([
   "paseo-drafts",
   "new-workspace-tabs",
@@ -33,7 +34,16 @@ const WINDOW_STORAGE_KEYS = new Set([
 
 export function projectWindowStorageKey(name: string, scope = getProjectWindowScope()): string {
   if (!scope || !WINDOW_STORAGE_KEYS.has(name)) return name;
-  return `paseo-project-window:${scope.windowId}:${name}`;
+  return `${PROJECT_WINDOW_PREFIX}${scope.windowId}:${name}`;
+}
+
+export function matchesWindowStorageKey(key: string, name: string): boolean {
+  return (
+    key === name ||
+    (WINDOW_STORAGE_KEYS.has(name) &&
+      key.startsWith(PROJECT_WINDOW_PREFIX) &&
+      key.endsWith(`:${name}`))
+  );
 }
 
 export function filterProjectWindowProjects(

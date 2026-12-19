@@ -323,6 +323,7 @@ export async function deleteAttachments(
 
 export async function garbageCollectAttachments(input: {
   referencedIds: ReadonlySet<string>;
+  collectAdditionalIds?: () => Promise<ReadonlySet<string>>;
 }): Promise<void> {
   pendingGarbageCollections += 1;
   if (!persistenceBarrier) {
@@ -351,6 +352,11 @@ export async function garbageCollectAttachments(input: {
       referencedIds.add(id);
     }
     const store = await getAttachmentStore();
+    // Resolve cross-window references while persistence is already blocked. A
+    // queued sweep must not delete files saved while it waited for its turn.
+    if (input.collectAdditionalIds) {
+      for (const id of await input.collectAdditionalIds()) referencedIds.add(id);
+    }
     await store.garbageCollect({ referencedIds });
   })();
   garbageCollectionTail = currentGarbageCollection.catch(() => undefined);

@@ -54,6 +54,22 @@ export function createDraftPersistStorage<T>(
   let pending: { name: string; value: Parameters<typeof storage.setItem>[1] } | null = null;
   let timer: unknown = null;
   let lastWriteAt = -Infinity;
+  let revision = 0;
+  let inFlight: Promise<void> | undefined;
+
+  // Keep the first write synchronous on the web. On slower stores a later
+  // checkpoint or removal must wait for earlier writes, even when they fail.
+  function mutate(operation: () => unknown): Promise<void> {
+    const result = inFlight ? inFlight.then(operation) : operation();
+    if (result === undefined) return Promise.resolve();
+    const completion = Promise.resolve(result).then(() => undefined);
+    const clear = () => {
+      if (inFlight === tail) inFlight = undefined;
+    };
+    const tail = completion.then(clear, clear);
+    inFlight = tail;
+    return completion;
+  }
 
   const cancelTimer = () => {
     if (timer !== null) {
@@ -66,12 +82,15 @@ export function createDraftPersistStorage<T>(
     const write = pending;
     pending = null;
     if (!write) {
-      return;
+      return inFlight;
     }
+    const checkpoint = revision;
     lastWriteAt = scheduler.now();
     try {
-      await storage.setItem(write.name, write.value);
+      await mutate(() => storage.setItem(write.name, write.value));
     } catch (error) {
+      // Let the next explicit flush retry, unless an edit or clear superseded it.
+      if (checkpoint === revision) pending = write;
       console.warn("[DraftStore] Failed to persist draft checkpoint", error);
     }
   };
@@ -79,6 +98,7 @@ export function createDraftPersistStorage<T>(
   return {
     getItem: (name) => storage.getItem(name),
     setItem: (name, value) => {
+      revision++;
       pending = { name, value };
       const delay = DRAFT_PERSIST_INTERVAL_MS - (scheduler.now() - lastWriteAt);
       if (delay <= 0) {
@@ -90,9 +110,10 @@ export function createDraftPersistStorage<T>(
     },
     removeItem: (name) => {
       cancelTimer();
+      revision++;
       pending = null;
       lastWriteAt = scheduler.now();
-      return storage.removeItem(name);
+      return mutate(() => storage.removeItem(name));
     },
     flush,
   };
