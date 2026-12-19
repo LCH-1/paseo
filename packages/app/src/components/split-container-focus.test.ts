@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   hasMultipleVisiblePanes,
+  shouldUseTabsAsTitlebar,
   resolveEffectiveMaximizedPaneId,
   resolveSplitContainerRoot,
   splitNodeContainsPane,
@@ -24,6 +25,19 @@ const root: SplitNode = {
     sizes: [0.5, 0.5],
   },
 };
+
+describe("workspace titlebar", () => {
+  const desktop = { electron: true, compact: false, focusMode: false, fullHeader: true };
+  it("uses the tab rail in a full Electron workspace", () => {
+    expect(shouldUseTabsAsTitlebar(desktop)).toBe(true);
+  });
+  it.each([{ electron: false }, { compact: true }, { focusMode: true }, { fullHeader: false }])(
+    "preserves the existing header for %o",
+    (override) => {
+      expect(shouldUseTabsAsTitlebar({ ...desktop, ...override })).toBe(false);
+    },
+  );
+});
 
 describe("split focus root", () => {
   it("renders only the valid focused pane in focus mode", () => {

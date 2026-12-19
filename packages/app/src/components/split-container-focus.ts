@@ -1,5 +1,15 @@
 import type { SplitNode, SplitPane } from "@/stores/workspace-layout-store";
 
+/** Compact windows need their tab picker. Focus mode already has a titlebar of its own. */
+export function shouldUseTabsAsTitlebar(input: {
+  electron: boolean;
+  compact: boolean;
+  focusMode: boolean;
+  fullHeader: boolean;
+}): boolean {
+  return input.electron && !input.compact && !input.focusMode && input.fullHeader;
+}
+
 export function resolveSplitContainerRoot(input: {
   root: SplitNode;
   focusedPaneId: string | null;

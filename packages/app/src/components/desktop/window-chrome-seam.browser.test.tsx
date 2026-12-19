@@ -5,7 +5,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface.web";
 import { DesktopWindowControls } from "@/components/desktop/window-controls";
 import { i18n } from "@/i18n/i18next";
-import { WindowChromeProvider } from "@/utils/desktop-window";
+import {
+  WindowChromeProvider,
+  WindowChromeRegion,
+  WindowChromeSafeArea,
+  useWindowChromeInlineWidth,
+} from "@/utils/desktop-window";
 
 vi.stubGlobal("React", React);
 
@@ -66,7 +71,38 @@ function installElectronDesktop(mode: "native-mac" | "custom-windows" | "custom-
   };
 }
 
+function PaneRail({ id }: { id: string }) {
+  const reserved = useWindowChromeInlineWidth();
+  return (
+    <WindowChromeSafeArea placement="inline" testID={id}>
+      <Text>{reserved}</Text>
+    </WindowChromeSafeArea>
+  );
+}
+
 describe("window chrome seam", () => {
+  it("deducts only the owning pane's window controls from the titlebar tab width", async () => {
+    const electron = installElectronDesktop("custom-windows");
+    await act(async () => {
+      root.render(
+        <WindowChromeProvider>
+          <WindowChromeRegion corners="top-left">
+            <PaneRail id="left" />
+          </WindowChromeRegion>
+          <WindowChromeRegion corners="top-right">
+            <PaneRail id="right" />
+          </WindowChromeRegion>
+        </WindowChromeProvider>,
+      );
+    });
+    const left = container.querySelector('[data-testid="left"]')!;
+    const right = container.querySelector('[data-testid="right"]')!;
+    expect(left.textContent).toBe("0");
+    expect(Number(right.textContent)).toBeGreaterThan(0);
+    expect(Number(right.textContent)).toBe(parseFloat(getComputedStyle(right).paddingRight));
+    await electron.emitResize({ isFullscreen: true });
+    expect(right.textContent).toBe("0");
+  });
   it("renders no drag region outside Electron and renders drag overlay + resizer in Electron", () => {
     act(() =>
       root.render(

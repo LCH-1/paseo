@@ -27,6 +27,7 @@ import { ResizeHandle } from "@/components/resize-handle";
 import { RetainedPanel } from "@/components/retained-panel";
 import {
   hasMultipleVisiblePanes,
+  shouldUseTabsAsTitlebar,
   resolveEffectiveMaximizedPaneId,
   resolveSplitContainerRoot,
   splitNodeContainsPane,
@@ -36,6 +37,8 @@ import {
   WindowChromeRegion,
   WindowChromeSafeArea,
   useWindowChromeCorners,
+  useWindowChromeInlineWidth,
+  useOwnsWindowChromeCorner,
   removeWindowChromeCorner,
   resolveChildWindowChromeCorners,
   type WindowChromeCorners,
@@ -66,7 +69,9 @@ import {
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import { recordRenderProfileReasons, RenderProfile } from "@/utils/render-profiler";
 import { isNative } from "@/constants/platform";
-import { useCenterChromeLayout } from "@/shell-layout/provider";
+import { getIsElectron } from "@/constants/platform";
+import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
+import { useCenterChromeLayout, useLeadingPresentation } from "@/shell-layout/provider";
 
 interface SplitContainerProps {
   layout: WorkspaceLayout;
@@ -139,6 +144,7 @@ interface SplitNodeViewProps extends Omit<
    * header. Split panes share one header above them and always show their tab rails.
    */
   ownsWorkspaceHeader: boolean;
+  tabsInTitlebar: boolean;
   onTogglePaneMaximized: (paneId: string) => void;
   /** Exact synchronous width available to this split subtree from `ShellLayout`. */
   availableWidth: number;
@@ -164,6 +170,8 @@ interface SplitPaneViewProps extends Omit<
   tabDropPreview: TabDropPreview | null;
 }
 
+const SIDEBAR_TOGGLE_WIDTH = 36;
+const TITLEBAR_DRAG_WIDTH = 40;
 const EMPTY_SPLIT_NODES: SplitNode[] = [];
 const EMPTY_SPLIT_SIZES: number[] = [];
 
@@ -266,6 +274,12 @@ export function SplitContainer({
   const renderRoot = useMemo(() => wrapRootPaneForStableMount(splitRoot.root), [splitRoot.root]);
   const centerChrome = useCenterChromeLayout();
   const rootAvailableWidth = focusModeEnabled ? centerChrome.tabRailWidth : centerChrome.width;
+  const tabsInTitlebar = shouldUseTabsAsTitlebar({
+    electron: getIsElectron(),
+    compact: Boolean(compact),
+    focusMode: Boolean(focusModeEnabled),
+    fullHeader: centerChrome.headerVariant === "full",
+  });
   const panesShareWorkspaceHeader = hasMultipleVisiblePanes(splitRoot.root);
   const sharedCompactHeader = useMemo(
     () => (panesShareWorkspaceHeader ? renderCompactHeader(null) : null),
@@ -276,7 +290,7 @@ export function SplitContainer({
       <View style={styles.workspaceShell}>
         <WindowChromeRegion corners={mainColumnWindowChromeCorners}>
           <View style={mainColumnStyle}>
-            {panesShareWorkspaceHeader ? (
+            {panesShareWorkspaceHeader && !tabsInTitlebar ? (
               <AdaptiveWorkspaceChrome compactHeader={sharedCompactHeader}>
                 {renderMainHeader?.()}
               </AdaptiveWorkspaceChrome>
@@ -316,11 +330,12 @@ export function SplitContainer({
                 dropPreview={dropPreview}
                 tabDropPreview={tabDropPreview}
                 windowChromeCorners={
-                  splitRoot.usesFallbackStrip || panesShareWorkspaceHeader
+                  splitRoot.usesFallbackStrip || (panesShareWorkspaceHeader && !tabsInTitlebar)
                     ? "none"
                     : windowChromeCorners
                 }
                 ownsWorkspaceHeader={!panesShareWorkspaceHeader}
+                tabsInTitlebar={tabsInTitlebar}
                 maximizedPaneId={effectiveMaximizedPaneId}
                 workspaceHasMultiplePanes={workspaceHasMultiplePanes}
                 onTogglePaneMaximized={handleTogglePaneMaximized}
@@ -464,6 +479,7 @@ function SplitNodeView({
   hideCompactHeader,
   onExitFocusMode,
   ownsWorkspaceHeader,
+  tabsInTitlebar,
   renderMainHeader,
   renderCompactHeader,
   availableWidth,
@@ -558,6 +574,7 @@ function SplitNodeView({
             hideCompactHeader={hideCompactHeader}
             onExitFocusMode={onExitFocusMode}
             ownsWorkspaceHeader={ownsWorkspaceHeader}
+            tabsInTitlebar={tabsInTitlebar}
             renderMainHeader={renderMainHeader}
             renderCompactHeader={renderCompactHeader}
             availableWidth={availableWidth}
@@ -640,6 +657,7 @@ function SplitNodeView({
                 hideCompactHeader={hideCompactHeader}
                 onExitFocusMode={onExitFocusMode}
                 ownsWorkspaceHeader={ownsWorkspaceHeader}
+                tabsInTitlebar={tabsInTitlebar}
                 renderMainHeader={renderMainHeader}
                 renderCompactHeader={renderCompactHeader}
                 availableWidth={childAvailableWidth}
@@ -663,6 +681,65 @@ function SplitNodeView({
         );
       })}
     </View>
+  );
+}
+
+function usePaneTabChrome(tabsInTitlebar: boolean, availableWidth: number) {
+  const chromeWidth = useWindowChromeInlineWidth();
+  const ownsLeft = useOwnsWindowChromeCorner("top-left");
+  const ownsRight = useOwnsWindowChromeCorner("top-right");
+  const leading = useLeadingPresentation();
+  const showSidebarToggle = tabsInTitlebar && ownsLeft && leading !== "dock";
+  const reserveDragSpace = tabsInTitlebar && ownsRight;
+  const tabWidth = tabsInTitlebar
+    ? Math.max(
+        0,
+        availableWidth -
+          chromeWidth -
+          (showSidebarToggle ? SIDEBAR_TOGGLE_WIDTH : 0) -
+          (reserveDragSpace ? TITLEBAR_DRAG_WIDTH : 0),
+      )
+    : availableWidth;
+
+  return { tabWidth, showSidebarToggle, reserveDragSpace };
+}
+
+function PaneTabChrome({
+  tabsInTitlebar,
+  focusModeEnabled,
+  showSidebarToggle,
+  reserveDragSpace,
+  children,
+}: {
+  tabsInTitlebar: boolean;
+  focusModeEnabled?: boolean;
+  showSidebarToggle: boolean;
+  reserveDragSpace: boolean;
+  children: ReactNode;
+}) {
+  const rail = tabsInTitlebar ? (
+    <View style={styles.tabLine}>
+      {showSidebarToggle ? (
+        <View style={styles.sidebarToggle}>
+          <SidebarMenuToggle style={styles.toggleButton} />
+        </View>
+      ) : null}
+      <View style={styles.tabRail}>{children}</View>
+      {reserveDragSpace ? (
+        <View testID="workspace-titlebar-drag-space" style={styles.dragSpace} />
+      ) : null}
+    </View>
+  ) : (
+    children
+  );
+  return (
+    <WindowChromeRegion corners={focusModeEnabled || tabsInTitlebar ? "both" : "none"}>
+      <TitlebarDragSurface style={styles.paneTabsDragSurface}>
+        <WindowChromeSafeArea placement="inline" style={styles.paneTabs}>
+          {rail}
+        </WindowChromeSafeArea>
+      </TitlebarDragSurface>
+    </WindowChromeRegion>
   );
 }
 
@@ -704,12 +781,17 @@ const SplitPaneView = memo(function SplitPaneView({
   hideCompactHeader,
   onExitFocusMode,
   ownsWorkspaceHeader,
+  tabsInTitlebar,
   renderMainHeader,
   renderCompactHeader,
   availableWidth,
 }: SplitPaneViewProps) {
   recordRenderProfileReasons(`SplitPaneView:${pane.id}`, ["render"]);
   const paneRef = useRef<View | null>(null);
+  const { tabWidth, showSidebarToggle, reserveDragSpace } = usePaneTabChrome(
+    tabsInTitlebar,
+    availableWidth,
+  );
   const stableOnFocusPane = useStableEvent(onFocusPane);
   const paneState = useMemo(
     () =>
@@ -866,48 +948,49 @@ const SplitPaneView = memo(function SplitPaneView({
       >
         {compact && hideCompactHeader ? null : (
           <AdaptiveWorkspaceChrome compactHeader={compactHeader}>
-            {ownsWorkspaceHeader ? renderMainHeader?.() : null}
-            <WindowChromeRegion corners={focusModeEnabled ? "both" : "none"}>
-              <TitlebarDragSurface style={styles.paneTabsDragSurface}>
-                <WindowChromeSafeArea placement="inline" style={styles.paneTabs}>
-                  <WorkspaceDesktopTabsRow
-                    paneId={pane.id}
-                    isFocused={isFocused && isWorkspaceFocused}
-                    tabs={desktopTabRowItems}
-                    normalizedServerId={normalizedServerId}
-                    normalizedWorkspaceId={normalizedWorkspaceId}
-                    setHoveredCloseTabKey={setHoveredCloseTabKey}
-                    onNavigateTab={onNavigateTab}
-                    onCloseTab={onCloseTab}
-                    onCopyResumeCommand={onCopyResumeCommand}
-                    onCopyAgentId={onCopyAgentId}
-                    onCopyTerminalId={onCopyTerminalId}
-                    onReloadAgent={onReloadAgent}
-                    onRenameTab={onRenameTab}
-                    onCloseTabsToLeft={handleCloseTabsToLeft}
-                    onCloseTabsToRight={handleCloseTabsToRight}
-                    onCloseOtherTabs={handleCloseOtherTabs}
-                    onCreateNewTab={onCreateNewTab}
-                    onReorderTabs={handleReorderTabs}
-                    ownsKeyboardShortcuts={false}
-                    externalDndContext
-                    activeDragTabId={activeDragTabId}
-                    tabDropPreviewIndex={
-                      tabDropPreview?.paneId === pane.id ? tabDropPreview.indicatorIndex : null
-                    }
-                    showPaneSplitActions={!focusModeEnabled}
-                    showPaneMaximizeAction={workspaceHasMultiplePanes && !focusModeEnabled}
-                    paneMaximized={paneId === maximizedPaneId}
-                    onTogglePaneMaximized={handleTogglePaneMaximized}
-                    onSplitRight={handleSplitRight}
-                    onSplitDown={handleSplitDown}
-                    focusModeEnabled={Boolean(focusModeEnabled)}
-                    onExitFocusMode={onExitFocusMode}
-                    availableWidth={availableWidth}
-                  />
-                </WindowChromeSafeArea>
-              </TitlebarDragSurface>
-            </WindowChromeRegion>
+            {ownsWorkspaceHeader && !tabsInTitlebar ? renderMainHeader?.() : null}
+            <PaneTabChrome
+              tabsInTitlebar={tabsInTitlebar}
+              focusModeEnabled={focusModeEnabled}
+              showSidebarToggle={showSidebarToggle}
+              reserveDragSpace={reserveDragSpace}
+            >
+              <WorkspaceDesktopTabsRow
+                paneId={pane.id}
+                isFocused={isFocused && isWorkspaceFocused}
+                tabs={desktopTabRowItems}
+                normalizedServerId={normalizedServerId}
+                normalizedWorkspaceId={normalizedWorkspaceId}
+                setHoveredCloseTabKey={setHoveredCloseTabKey}
+                onNavigateTab={onNavigateTab}
+                onCloseTab={onCloseTab}
+                onCopyResumeCommand={onCopyResumeCommand}
+                onCopyAgentId={onCopyAgentId}
+                onCopyTerminalId={onCopyTerminalId}
+                onReloadAgent={onReloadAgent}
+                onRenameTab={onRenameTab}
+                onCloseTabsToLeft={handleCloseTabsToLeft}
+                onCloseTabsToRight={handleCloseTabsToRight}
+                onCloseOtherTabs={handleCloseOtherTabs}
+                onCreateNewTab={onCreateNewTab}
+                onReorderTabs={handleReorderTabs}
+                ownsKeyboardShortcuts={false}
+                externalDndContext
+                activeDragTabId={activeDragTabId}
+                tabDropPreviewIndex={
+                  tabDropPreview?.paneId === pane.id ? tabDropPreview.indicatorIndex : null
+                }
+                showPaneSplitActions={!focusModeEnabled}
+                showPaneMaximizeAction={workspaceHasMultiplePanes && !focusModeEnabled}
+                paneMaximized={paneId === maximizedPaneId}
+                onTogglePaneMaximized={handleTogglePaneMaximized}
+                onSplitRight={handleSplitRight}
+                onSplitDown={handleSplitDown}
+                focusModeEnabled={Boolean(focusModeEnabled)}
+                onExitFocusMode={onExitFocusMode}
+                availableWidth={tabWidth}
+              />
+            </PaneTabChrome>
           </AdaptiveWorkspaceChrome>
         )}
 
@@ -990,6 +1073,11 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
     overflow: "hidden",
   },
+  tabLine: { flexDirection: "row", alignItems: "center", minWidth: 0 },
+  sidebarToggle: { width: SIDEBAR_TOGGLE_WIDTH, alignItems: "center" },
+  toggleButton: { marginLeft: 0 },
+  tabRail: { flex: 1, minWidth: 0, overflow: "hidden" },
+  dragSpace: { width: TITLEBAR_DRAG_WIDTH, alignSelf: "stretch" },
   paneTabsDragSurface: {
     position: "relative",
     minWidth: 0,

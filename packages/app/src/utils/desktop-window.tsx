@@ -220,6 +220,14 @@ export function useWindowChromeCorners(): WindowChromeCorners {
   return useContext(WindowChromeCornersContext);
 }
 
+/** Width consumed by the inline safe area of this pane, before measuring its tab labels. */
+export function useWindowChromeInlineWidth(): number {
+  const obstruction = useContext(WindowChromeContext);
+  const corners = useWindowChromeCorners();
+  const safeArea = resolveWindowChromeSafeArea({ obstruction, corners, placement: "inline" });
+  return "paddingLeft" in safeArea ? safeArea.paddingLeft + safeArea.paddingRight : 0;
+}
+
 export function useOwnsWindowChromeCorner(corner: WindowChromeCorner): boolean {
   const corners = useContext(WindowChromeCornersContext);
   return windowChromeCornersInclude(corners, corner);
