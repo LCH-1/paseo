@@ -27,7 +27,7 @@ import {
   type SelectFieldOption,
 } from "@/components/ui/select-field";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
-import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { usePickerSnapshot } from "@/hooks/use-providers-snapshot";
 import { buildSelectableProviderSelectorProviders } from "@/provider-selection/provider-selection";
 import { ICON_SIZE } from "@/styles/theme";
 import { AgentProfileGlyph } from "../internal/agent-profile-glyph";
@@ -327,7 +327,7 @@ export function AgentProfileFormFields({
 }: AgentProfileFormFieldsProps): ReactElement {
   const { t } = useTranslation();
   const nameInputRef = useRef<EditingTextInputHandle>(null);
-  const { entries, isLoading, isFetching, isRefreshing, refresh } = useProvidersSnapshot(serverId, {
+  const { entries, isLoading, isFetching, isRefreshing, refresh } = usePickerSnapshot(serverId, {
     cwd: null,
   });
 

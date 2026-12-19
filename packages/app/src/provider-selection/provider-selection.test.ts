@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { AgentModelDefinition, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
+import { createModelPickerState, projectModelPicker } from "@/components/model-browser-panes-view";
+import {
+  createMobileModelPageState,
+  projectMobileModelPage,
+} from "@/components/mobile-model-page-view";
+import { withPickerAliases, groupPickerEntries } from "./picker-visibility";
 import { i18n } from "@/i18n/i18next";
 import {
   buildProviderQualifiedDescription,
   buildProviderSelectorProviders,
   buildSelectableProviderSelectorProviders,
+  getProviderModelRows,
+  getProfileProviderIds,
   buildSelectedTriggerLabel,
   buildSelectorProvider,
   filterAndRankModelRows,
@@ -14,6 +22,159 @@ import {
   resolveSelectedModelLabel,
   resolveSubmissionReadiness,
 } from "./provider-selection";
+
+const codexModel: AgentModelDefinition = {
+  provider: "codex",
+  id: "gpt-5.4",
+  label: "GPT-5.4",
+};
+
+function snapshotEntry(
+  overrides: Partial<ProviderSnapshotEntry> & Pick<ProviderSnapshotEntry, "provider">,
+): ProviderSnapshotEntry {
+  return {
+    ...overrides,
+    provider: overrides.provider,
+    status: overrides.status ?? "ready",
+    enabled: overrides.enabled ?? true,
+    label: overrides.label ?? overrides.provider,
+    description: overrides.description ?? `${overrides.provider} provider`,
+    defaultModeId: overrides.defaultModeId ?? "default",
+    modes: overrides.modes ?? [],
+    models: overrides.models ?? [codexModel],
+  };
+}
+
+describe("account aliases in the model picker", () => {
+  const aliasId = "claude-0123456789ab";
+  const entries = [
+    snapshotEntry({
+      provider: "claude",
+      source: "builtin",
+      label: "Claude",
+      models: [
+        { provider: "claude", id: "opus", label: "Opus" },
+        { provider: "claude", id: "fable", label: "Fable" },
+      ],
+    }),
+    snapshotEntry({ provider: "codex", source: "builtin", label: "Codex" }),
+    snapshotEntry({
+      provider: aliasId,
+      source: "custom",
+      label: "Claude",
+      models: [{ provider: aliasId, id: "opus", label: "Opus" }],
+    }),
+  ];
+  const hidden = { [aliasId]: { extends: "claude", selectable: false } };
+
+  it.each([null, "codex", "claude", aliasId])(
+    "shows a single Claude on desktop and mobile when %s is selected",
+    (selectedProvider) => {
+      const providers = buildSelectableProviderSelectorProviders(
+        withPickerAliases(entries, hidden),
+        { selectedProvider },
+      );
+      const input = {
+        providers,
+        profiles: [],
+        canCreateProfile: true,
+        selectedProvider: selectedProvider ?? "",
+        selectedModel: "",
+      };
+      const desktop = projectModelPicker(input, createModelPickerState(input));
+      const mobile = projectMobileModelPage(input, createMobileModelPageState(input));
+      const id = selectedProvider === aliasId ? aliasId : "claude";
+      expect(
+        desktop.rail.map((row) => (row.kind === "provider" ? row.providerId : row.kind)),
+      ).toEqual(["profiles", id, "codex"]);
+      expect(
+        mobile.kind === "browse" &&
+          mobile.sections.map((row) => (row.kind === "provider" ? row.providerId : row.kind)),
+      ).toEqual(["profiles", id, "codex"]);
+      expect(getProfileProviderIds(providers)).toEqual(["claude", aliasId, "codex"]);
+      const search = projectModelPicker(input, {
+        ...createModelPickerState(input),
+        query: "Opus",
+      });
+      expect(search.pane.kind === "search" && search.pane.models).toHaveLength(1);
+      expect(getProviderModelRows(providers[0]).map((row) => [row.provider, row.modelId])).toEqual(
+        id === aliasId
+          ? [[aliasId, "opus"]]
+          : [
+              ["claude", "opus"],
+              ["claude", "fable"],
+            ],
+      );
+    },
+  );
+
+  it("uses the generated account format before config arrives, without modifying the snapshot", () => {
+    const cold = withPickerAliases(entries, undefined);
+    expect(groupPickerEntries(cold ?? [], null).map(({ entry }) => entry.provider)).toEqual([
+      "claude",
+      "codex",
+    ]);
+    expect(entries[2]).not.toHaveProperty("pickerAliasOf");
+    expect(withPickerAliases(undefined, hidden)).toBeUndefined();
+    expect(
+      withPickerAliases(entries, { [aliasId]: { extends: "claude", selectable: true } }),
+    ).toEqual(entries);
+    expect(
+      withPickerAliases(entries, { [aliasId]: { extends: "acp", selectable: false } }),
+    ).toEqual(entries);
+  });
+
+  it("does not merge by label, and keeps distinct custom providers and their icons", () => {
+    const custom = snapshotEntry({ provider: "my-claude", source: "custom", label: "Claude" });
+    const catalog = withPickerAliases([...entries, custom], hidden);
+    expect(groupPickerEntries(catalog ?? [], null).map(({ entry }) => entry.provider)).toEqual([
+      "claude",
+      "codex",
+      "my-claude",
+    ]);
+  });
+
+  it("keeps a selected unavailable alias and preserves its error instead of switching accounts", () => {
+    const alias = snapshotEntry({
+      provider: "work",
+      source: "custom",
+      label: "Claude",
+      enabled: false,
+      status: "unavailable",
+      models: [],
+      error: "Offline",
+    });
+    const catalog = withPickerAliases([...entries, alias], {
+      ...hidden,
+      work: { extends: "claude", selectable: false },
+    });
+    const selected = buildSelectableProviderSelectorProviders(catalog, {
+      selectedProvider: "work",
+    });
+    expect(selected.map((p) => p.id)).toEqual(["work", "codex"]);
+    expect(selected[0].modelSelection).toEqual({ kind: "error", message: "Offline" });
+    const others = buildSelectableProviderSelectorProviders(catalog, { selectedProvider: null });
+    expect(getProfileProviderIds(others)).not.toContain("work");
+  });
+
+  it("respects daemon visibility for other account aliases while retaining the only working provider", () => {
+    const codex = snapshotEntry({ provider: "codex-office", source: "custom", label: "Codex" });
+    const catalog = withPickerAliases([codex, ...entries], {
+      ...hidden,
+      "codex-office": { extends: "codex", selectable: false },
+    });
+    expect(
+      buildSelectableProviderSelectorProviders(catalog, { selectedProvider: null }).map(
+        (p) => p.id,
+      ),
+    ).toEqual(["codex", "claude"]);
+    expect(
+      buildSelectableProviderSelectorProviders(catalog?.slice(0, 1), {
+        selectedProvider: null,
+      }).map((p) => p.id),
+    ).toEqual(["codex-office"]);
+  });
+});
 
 describe("combined model selector data", () => {
   it("shows a disconnected error for unfinished catalogs while keeping known models", () => {
@@ -30,28 +191,6 @@ describe("combined model selector data", () => {
     });
     expect(providers[1].modelSelection.kind).toBe("models");
   });
-
-  const codexModel: AgentModelDefinition = {
-    provider: "codex",
-    id: "gpt-5.4",
-    label: "GPT-5.4",
-  };
-
-  function snapshotEntry(
-    overrides: Partial<ProviderSnapshotEntry> & Pick<ProviderSnapshotEntry, "provider">,
-  ): ProviderSnapshotEntry {
-    return {
-      ...overrides,
-      provider: overrides.provider,
-      status: overrides.status ?? "ready",
-      enabled: overrides.enabled ?? true,
-      label: overrides.label ?? overrides.provider,
-      description: overrides.description ?? `${overrides.provider} provider`,
-      defaultModeId: overrides.defaultModeId ?? "default",
-      modes: overrides.modes ?? [],
-      models: overrides.models ?? [codexModel],
-    };
-  }
 
   it("builds selector providers from ready enabled snapshot entries", () => {
     expect(

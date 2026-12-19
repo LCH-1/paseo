@@ -24,6 +24,19 @@ describe("resolveProviderIconName", () => {
     expect(resolveProviderIconName("traecli")).toEqual({ kind: "catalog", id: "traecli" });
   });
 
+  it("uses the family icon for generated account ids without overriding explicit icons", () => {
+    expect(resolveProviderIconName("claude-0123456789ab")).toEqual({
+      kind: "builtin",
+      id: "claude",
+    });
+    expect(resolveProviderIconName("codex-0123456789ab")).toEqual({ kind: "builtin", id: "codex" });
+    expect(resolveProviderIconName("claude-0123456789ab", "<svg/>")).toEqual({
+      kind: "svg",
+      svg: "<svg/>",
+    });
+    expect(resolveProviderIconName("claude-custom")).toEqual({ kind: "bot" });
+  });
+
   it("falls back to the bot icon for unknown custom providers", () => {
     expect(resolveProviderIconName("custom-claude-profile")).toEqual({ kind: "bot" });
   });

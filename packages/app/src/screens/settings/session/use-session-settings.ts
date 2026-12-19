@@ -4,13 +4,14 @@ import { useTranslation } from "react-i18next";
 import { useFetchQuery } from "@/data/query";
 import { useToast } from "@/contexts/toast-api-context";
 import { useFormPreferences } from "@/hooks/use-form-preferences";
-import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { usePickerSnapshot } from "@/hooks/use-providers-snapshot";
 import {
   getHostRuntimeStore,
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
   useHosts,
 } from "@/runtime/host-runtime";
+import { groupPickerEntries } from "@/provider-selection/picker-visibility";
 import { filterSelectableModels, findModelByReference } from "@/provider-selection/model-catalog";
 import {
   applySessionSettings,
@@ -37,11 +38,11 @@ function useSessionCatalog(state: SessionFormState) {
   }, [hostId, registered]);
   const client = useHostRuntimeClient(hostId);
   const connected = useHostRuntimeIsConnected(hostId);
-  const catalog = useProvidersSnapshot(hostId || null);
+  const catalog = usePickerSnapshot(hostId || null);
   const defaults = useFormPreferences();
-  const providers =
-    catalog.entries?.filter((entry) => entry.enabled && entry.status === "ready") ?? [];
   const preferredProvider = state.provider || defaults.preferences.provider;
+  const ready = catalog.entries?.filter((entry) => entry.enabled && entry.status === "ready") ?? [];
+  const providers = groupPickerEntries(ready, preferredProvider ?? null).map(({ entry }) => entry);
   const preferredEntry = providers.find((item) => item.provider === preferredProvider);
   const entry = state.provider ? preferredEntry : (preferredEntry ?? providers[0]);
   return { t, hosts, hostId, client, connected, catalog, defaults, providers, entry };

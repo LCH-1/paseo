@@ -17,7 +17,7 @@ import { FormTextInput } from "@/components/ui/form-field";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { usePickerSnapshot } from "@/hooks/use-providers-snapshot";
 import { buildSelectableProviderSelectorProviders } from "@/provider-selection/provider-selection";
 import { useHostFeature } from "@/runtime/host-features";
 import { settingsStyles } from "@/styles/settings";
@@ -174,7 +174,7 @@ function MetadataModelSelectionRows({
   patchConfig: (patch: MutableDaemonConfigPatch) => Promise<unknown>;
 }) {
   const { t } = useTranslation();
-  const snapshot = useProvidersSnapshot(serverId);
+  const snapshot = usePickerSnapshot(serverId);
   const configuredProvider = configuredProviders[0] ?? null;
   const providers = useMemo(
     () =>

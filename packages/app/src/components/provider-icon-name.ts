@@ -2,6 +2,7 @@ import {
   BUILTIN_PROVIDER_ICON_NAMES,
   KNOWN_PROVIDER_ICON_NAMES,
 } from "@getpaseo/protocol/provider-icon-names";
+import { managedAccountFamily } from "@/provider-selection/picker-visibility";
 
 export type ProviderIconName =
   | { kind: "builtin"; id: string }
@@ -18,6 +19,8 @@ export function resolveProviderIconName(provider: string, iconSvg?: string): Pro
   if (iconSvg) {
     return { kind: "svg", svg: iconSvg };
   }
+  const family = managedAccountFamily(provider);
+  if (family) return { kind: "builtin", id: family };
   if (KNOWN_PROVIDER_IDS.has(provider)) {
     return { kind: "catalog", id: provider };
   }

@@ -18,11 +18,12 @@ import {
   buildProviderSelectorProviders,
   buildSelectableProviderSelectorProviders,
   buildSelectorProvider,
+  getProfileProviderIds,
   type ProviderSelectorProvider,
 } from "@/provider-selection/provider-selection";
 import { filterSelectableModels } from "@/provider-selection/model-catalog";
 import { useSessionStore } from "@/stores/session-store";
-import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { usePickerSnapshot } from "@/hooks/use-providers-snapshot";
 import { useDraftProviderOptions } from "@/hooks/use-draft-provider-options";
 import {
   clearStagedProviderSwitch,
@@ -417,7 +418,7 @@ function resolveSnapshotModeIds(
 
 function buildAgentProviderDefinitions(
   agentProvider: string | undefined,
-  snapshotEntries: ReturnType<typeof useProvidersSnapshot>["entries"],
+  snapshotEntries: ReturnType<typeof usePickerSnapshot>["entries"],
 ): AgentProviderDefinition[] {
   const definition = agentProvider
     ? resolveProviderDefinition(agentProvider, snapshotEntries)
@@ -1107,7 +1108,7 @@ function resolveDraftModeId(
 function buildStagedProviderSwitchDraft(input: {
   nextProvider: string;
   modelId: string;
-  snapshotEntries: ReturnType<typeof useProvidersSnapshot>["entries"];
+  snapshotEntries: ReturnType<typeof usePickerSnapshot>["entries"];
   providerPreferences: ReturnType<typeof useFormPreferences>["preferences"]["providerPreferences"];
 }) {
   const { nextProvider, modelId, snapshotEntries, providerPreferences } = input;
@@ -1199,7 +1200,7 @@ export const AgentControls = memo(function AgentControls({
     isRefreshing: snapshotIsRefreshing,
     refresh: refreshSnapshot,
     refetchIfStale: refetchSnapshotIfStale,
-  } = useProvidersSnapshot(serverId, { cwd: agent?.cwd });
+  } = usePickerSnapshot(serverId, { cwd: agent?.cwd });
 
   const stagedProvider = activeStagedSwitch ? activeStagedSwitch.provider : null;
   const effectiveProvider = stagedProvider ?? agent?.provider;
@@ -1449,7 +1450,7 @@ export const AgentControls = memo(function AgentControls({
 
   const profileProviders = useMemo(() => {
     if (supportsProviderSwitching) {
-      return agentModelSelectorProviders.map((entry) => entry.id);
+      return getProfileProviderIds(agentModelSelectorProviders);
     }
     return agentProvider ? [agentProvider] : [];
   }, [agentModelSelectorProviders, agentProvider, supportsProviderSwitching]);
@@ -1755,7 +1756,7 @@ export function DraftAgentControls({
   // The draft form is the one surface that can switch provider, so every profile
   // the host can actually run is offered here.
   const profileProviders = useMemo(
-    () => modelSelectorProviders.map((entry) => entry.id),
+    () => getProfileProviderIds(modelSelectorProviders),
     [modelSelectorProviders],
   );
   const profileTarget = useMemo<AgentProfileApplyTarget>(

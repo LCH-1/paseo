@@ -3,6 +3,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { AgentProvider, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { withPickerAliases } from "@/provider-selection/picker-visibility";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -139,6 +141,25 @@ export function useProvidersSnapshot(
     refresh,
     refetchIfStale,
   };
+}
+
+/** Only model menus need account visibility. Reuse the host's shared config query. */
+export function usePickerSnapshot(
+  serverId: string | null,
+  options: UseProvidersSnapshotOptions = {},
+) {
+  const snapshot = useProvidersSnapshot(serverId, options);
+  const active = useRetainedPanelActive();
+  const needsConfig =
+    active &&
+    options.enabled !== false &&
+    snapshot.entries?.some((entry) => entry.source === "custom");
+  const { config } = useDaemonConfig(needsConfig ? serverId : null);
+  const entries = useMemo(
+    () => withPickerAliases(snapshot.entries, config?.providers),
+    [snapshot.entries, config?.providers],
+  );
+  return { ...snapshot, entries };
 }
 
 export function prefetchProvidersSnapshot(

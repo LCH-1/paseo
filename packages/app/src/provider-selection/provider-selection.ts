@@ -8,6 +8,7 @@ import type { AgentProviderDefinition } from "@getpaseo/protocol/provider-manife
 import type { DraftCommandTarget } from "@/agent-commands";
 import { i18n } from "@/i18n/i18next";
 import { compareMatchScores, scoreTextFields } from "@getpaseo/protocol/search/text-match";
+import { groupPickerEntries } from "./picker-visibility";
 import { filterSelectableModels } from "./model-catalog";
 
 export interface ProviderSelectionModelRow {
@@ -40,6 +41,8 @@ export interface ProviderSelectorProvider {
   id: string;
   label: string;
   modelSelection: ProviderModelSelection;
+  /** Account-specific profiles remain runnable behind a shared menu row. */
+  profileProviderIds?: readonly string[];
   /** User-picked model IDs, in display order. Absent means the user picked none. */
   shownModels?: readonly string[];
 }
@@ -172,12 +175,19 @@ export function buildSelectableProviderSelectorProviders(
   options: { isConnected?: boolean; selectedProvider: string | null },
 ): ProviderSelectorProvider[] {
   const { isConnected = true, selectedProvider } = options;
-  return (entries ?? [])
-    .filter(
-      (entry) =>
-        entry.provider === selectedProvider || (entry.enabled && entry.status !== "unavailable"),
-    )
-    .map((entry) => buildSelectorProvider(entry, isConnected));
+  const eligible = (entries ?? []).filter(
+    (entry) =>
+      entry.provider === selectedProvider || (entry.enabled && entry.status !== "unavailable"),
+  );
+  return groupPickerEntries(eligible, selectedProvider).map(({ entry, members }) => {
+    const provider = buildSelectorProvider(entry, isConnected);
+    if (members.length > 1) provider.profileProviderIds = members.map((item) => item.provider);
+    return provider;
+  });
+}
+
+export function getProfileProviderIds(providers: readonly ProviderSelectorProvider[]): string[] {
+  return providers.flatMap((entry) => entry.profileProviderIds ?? [entry.id]);
 }
 
 export function getProviderModelRows(

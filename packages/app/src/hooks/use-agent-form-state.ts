@@ -15,7 +15,7 @@ import {
 import { filterSelectableModels } from "@/provider-selection/model-catalog";
 import { OptimisticFormPreferences } from "@/create-agent-preferences/optimistic-preferences";
 import { applyAgentProfilePreferences } from "@/create-agent-preferences/preferences";
-import { useProvidersSnapshot } from "./use-providers-snapshot";
+import { usePickerSnapshot } from "./use-providers-snapshot";
 import {
   useFormPreferences,
   mergeProviderPreferences,
@@ -199,7 +199,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
     error: snapshotError,
     refresh: refreshSnapshot,
     refetchIfStale: refetchSnapshotIfStale,
-  } = useProvidersSnapshot(serverId, { cwd: workingDir });
+  } = usePickerSnapshot(serverId, { cwd: workingDir });
 
   const isConnected = useHostRuntimeIsConnected(serverId ?? "");
 
