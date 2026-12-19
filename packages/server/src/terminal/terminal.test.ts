@@ -254,6 +254,24 @@ describe("createTerminal", () => {
     ).toBe("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
   });
 
+  it.runIf(isPlatform("win32"))(
+    "resolves a Windows terminal launcher without starting it with --version",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "paseo-terminal-resolution-"));
+      const launcher = join(root, "profile wrapper.cmd");
+      const marker = join(root, "unexpected.txt");
+      try {
+        writeFileSync(launcher, '@echo off\r\n@echo %*>"%~dp0unexpected.txt"\r\n');
+        const resolved = await resolveTerminalSpawnCommand(launcher, ["real-argument"]);
+        expect(resolved.args).toContain(launcher);
+        expect(resolved.args).toContain("real-argument");
+        expect(existsSync(marker)).toBe(false);
+      } finally {
+        rmSync(root, { force: true, recursive: true });
+      }
+    },
+  );
+
   it("passes profile commands through untouched on non-Windows", async () => {
     const resolveExecutable = vi.fn(async () => "/usr/local/bin/claude");
     const resolved = await resolveTerminalSpawnCommand("claude", ["--foo"], {

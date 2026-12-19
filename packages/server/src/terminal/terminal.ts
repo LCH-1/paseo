@@ -327,8 +327,11 @@ export async function resolveTerminalSpawnCommand(
     return { command, args };
   }
 
-  const resolveExecutable = options.resolveExecutable ?? findExecutable;
-  const resolved = await resolveExecutable(command);
+  // A profile or a plugin wrapper can perform real work even with --version.
+  // Keep Windows shim and WinGet lookup, but only start the command inside the PTY.
+  const resolved = options.resolveExecutable
+    ? await options.resolveExecutable(command)
+    : await findExecutable(command, { probe: false, env: options.env });
   if (!resolved) {
     // Leave the command as-is so the terminal itself surfaces the "not found"
     // error to the user instead of silently doing nothing.
