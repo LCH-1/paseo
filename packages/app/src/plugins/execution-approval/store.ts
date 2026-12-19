@@ -473,7 +473,8 @@ export class PluginExecutionApprovals {
   }
 }
 
-// Compiled Suite clients for 0.21.6 and 0.12 hosts (Aster 0.3.38, Sync 0.6.11, Tabs 1.0.47).
+// Compiled Suite clients for 0.21.6 and 0.12 hosts (Aster 0.3.38, Sync 0.6.11/12, Tabs 1.0.47).
+// Legacy bundling includes relative paths. Keep both verified builds during the rolling upgrade.
 // Never grant persistent ID-based permission from these pins or trust a host-supplied digest.
 const suitePins = new Map<string, readonly string[]>([
   [
@@ -481,6 +482,7 @@ const suitePins = new Map<string, readonly string[]>([
     [
       "ec79bf40d12cfc62c209bc1988ae34be00cf73bf12e9d0d24fdbb112bf944e9a",
       "093eba899560ff2e09b61971efa089167ee23edb1ac320c863550b3bd24f9a27",
+      "4aca33b7c5ce97d1c61ff4c82858dd5e4846794ed1cfb6b6cb8701ae90cba8b0",
     ],
   ],
   [
@@ -488,6 +490,8 @@ const suitePins = new Map<string, readonly string[]>([
     [
       "0eac331cf1b2731bcb75e7415cb030c3f652471d6d161282443bddfae3525e1f",
       "fd8ded120c4e04fbc1757ff79799493f690e1a0ee8e7e62685bb09a3fe3b723c",
+      "5b3d7b74e1bfae60477833238ad0f59b8a576178f37bdb33d2202d9ffd719860",
+      "1c163dd1aaa8ade6406d217212da0eeee0eb3f40c0de2a2697cf9ecff1f760b7",
     ],
   ],
   [
