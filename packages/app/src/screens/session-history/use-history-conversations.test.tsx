@@ -306,6 +306,58 @@ describe("createHistoryRowsBuilder", () => {
 });
 
 describe("useHistoryConversations", () => {
+  it("shares the four history slots across pages so a long tool trace cannot starve the next row", async () => {
+    const requests: string[] = [];
+    let inFlight = 0;
+    let peak = 0;
+    runtime.client = {
+      fetchAgentTimeline: async (id, options) => {
+        const firstPage = (options as { direction: string }).direction === "tail";
+        requests.push(String(id));
+        peak = Math.max(peak, ++inFlight);
+        await Promise.resolve();
+        inFlight--;
+        return id !== "short" && firstPage
+          ? { entries: [], hasOlder: true, startCursor: { epoch: "e", seq: 20 } }
+          : timelinePage("done", RESPONDED_AT);
+      },
+    };
+    const ids = ["a", "b", "c", "d", "short"];
+    const { result } = renderConversations(seed(ids.map((id) => makeAgent({ id }))));
+    const previews = () => result.current.rows.map((row) => row.summary.preview);
+    await waitFor(() => expect(previews()).toEqual(Array(ids.length).fill("done")));
+    expect(peak).toBe(4);
+    expect(requests.slice(0, 5)).toEqual(ids);
+    expect(requests).toHaveLength(9);
+  });
+
+  it("cancels history transport waits on unmount and never sends the queued fifth lookup", async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    const releases: (() => void)[] = [];
+    runtime.client = {
+      fetchAgentTimeline: async (_id, options) => {
+        const signal = (options as { signal?: AbortSignal }).signal;
+        signals.push(signal);
+        await new Promise<void>((resolve) => {
+          releases.push(resolve);
+          signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+        return timelinePage("closed", RESPONDED_AT);
+      },
+    };
+    const ids = ["a", "b", "c", "d", "e"];
+    const { unmount } = renderConversations(seed(ids.map((id) => makeAgent({ id }))));
+    try {
+      await waitFor(() => expect(signals).toHaveLength(4));
+      unmount();
+      await act(async () => {});
+      expect(signals).toHaveLength(4);
+      expect(signals.every((signal) => signal?.aborted)).toBe(true);
+    } finally {
+      for (const release of releases) release();
+    }
+  });
+
   it("does not render or rebuild rows while agents outside the list stream", () => {
     const agents = seed([
       makeAgent({ id: "a" }),

@@ -80,6 +80,44 @@ export function summarizeStream(items: readonly StreamItem[] | undefined): Conve
   return result;
 }
 
+// Share the budget per page. A long trace goes behind rows still waiting for their first page.
+const pendingPages = new Set<() => void>();
+let activePages = 0;
+async function withHistorySlot<T>(
+  signal: AbortSignal | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (signal?.aborted) throw new Error("History conversation lookup cancelled");
+  if (activePages < 4) {
+    activePages++;
+  } else {
+    await new Promise<void>((resolve, reject) => {
+      function resume() {
+        signal?.removeEventListener("abort", cancel);
+        resolve();
+      }
+      function cancel() {
+        pendingPages.delete(resume);
+        reject(new Error("History conversation lookup cancelled"));
+      }
+      pendingPages.add(resume);
+      signal?.addEventListener("abort", cancel, { once: true });
+    });
+  }
+  try {
+    if (signal?.aborted) throw new Error("History conversation lookup cancelled");
+    return await run();
+  } finally {
+    const next = pendingPages.values().next().value;
+    if (next) {
+      pendingPages.delete(next);
+      next();
+    } else {
+      activePages--;
+    }
+  }
+}
+
 export async function fetchConversationSummary(
   client: Pick<DaemonClient, "fetchAgentTimeline">,
   agentId: string,
@@ -88,15 +126,17 @@ export async function fetchConversationSummary(
   let result = EMPTY_CONVERSATION;
   let cursor: { epoch: string; seq: number } | undefined;
   const visited = new Set<string>();
-  if (signal?.aborted) throw new Error("History conversation lookup cancelled");
   for (;;) {
-    const page = await client.fetchAgentTimeline(agentId, {
-      direction: cursor ? "before" : "tail",
-      ...(cursor ? { cursor } : {}),
-      limit: 32,
-      projection: "canonical",
-      mergeWindow: true,
-    });
+    const page = await withHistorySlot(signal, () =>
+      client.fetchAgentTimeline(agentId, {
+        signal,
+        direction: cursor ? "before" : "tail",
+        ...(cursor ? { cursor } : {}),
+        limit: 32,
+        projection: "canonical",
+        mergeWindow: true,
+      }),
+    );
     if (signal?.aborted) throw new Error("History conversation lookup cancelled");
     if (page.agent?.lastUserMessageAt)
       result = mergeConversationSummaries(result, {

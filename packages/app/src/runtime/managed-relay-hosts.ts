@@ -20,7 +20,8 @@ const managedHost = z.object({
 const directory = z.object({ hosts: z.array(z.unknown()).max(128) });
 type ManagedHost = z.infer<typeof managedHost>;
 
-export async function fetchManagedRelayHosts(): Promise<ManagedHost[]> {
+// Only transport failures and temporary server failures warrant a prompt retry.
+export async function fetchManagedRelayHosts(): Promise<ManagedHost[] | null> {
   if (globalThis.location?.protocol !== "https:") return [];
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 3500);
@@ -35,7 +36,7 @@ export async function fetchManagedRelayHosts(): Promise<ManagedHost[]> {
       body: "{}",
       signal: controller.signal,
     });
-    if (!response.ok) return [];
+    if (!response.ok) return response.status === 408 || response.status >= 500 ? null : [];
     const parsed = directory.safeParse(await response.json());
     if (!parsed.success) return [];
     return parsed.data.hosts.flatMap((row) => {
@@ -43,8 +44,7 @@ export async function fetchManagedRelayHosts(): Promise<ManagedHost[]> {
       return result.success ? [result.data] : [];
     });
   } catch {
-    // A private deployment can omit this service. Manual pairing stays available.
-    return [];
+    return null;
   } finally {
     clearTimeout(timeout);
   }

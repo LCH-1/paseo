@@ -235,7 +235,10 @@ export class PluginRegistry {
     const key = `${serverId}/${entry.id}`;
     let installation: InstalledPlugin | undefined;
     try {
-      if (!entry.clientBundle) return [];
+      if (!entry.clientBundle) {
+        this.evaluationErrors.delete(key);
+        return [];
+      }
       assertPluginCompatibility({ ...entry, version: this.dependencies.version, runtime: "app" });
       if (!this.isAllowed(serverId, entry.id, entry.clientBundle)) {
         this.evaluationErrors.delete(key);
@@ -323,8 +326,11 @@ export class PluginRegistry {
       void installation?.paseo
         .dispose()
         .catch((failure) => console.warn(`[Plugins] API cleanup failed for ${key}`, failure));
-      this.evaluationErrors.set(key, error instanceof Error ? error.message : String(error));
-      console.warn(`[Plugins] Failed to evaluate ${serverId}/${entry.id}`, error);
+      const message = error instanceof Error ? error.message : String(error);
+      if (this.evaluationErrors.get(key) !== message) {
+        this.evaluationErrors.set(key, message);
+        console.warn(`[Plugins] Failed to evaluate ${serverId}/${entry.id}`, error);
+      }
       return [];
     }
   }

@@ -39,13 +39,9 @@ export class AsyncStorageCreateAgentPreferenceStorage implements CreateAgentPref
   }
 
   async write(preferences: FormPreferences): Promise<void> {
-    const result = FormPreferencesSchema.safeParse(preferences);
-    if (!result.success) {
-      await AsyncStorage.removeItem(CREATE_AGENT_PREFERENCES_STORAGE_KEY);
-      return;
-    }
+    const validated = FormPreferencesSchema.parse(preferences);
     const defaults: Record<string, string> = Object.create(null);
-    for (const [id, provider] of Object.entries(result.data.providerPreferences ?? {})) {
+    for (const [id, provider] of Object.entries(validated.providerPreferences ?? {})) {
       if (provider.mode && provider.modeIsDefault) defaults[id] = provider.mode;
       // Keep the marker separate for clients with a strict preference schema.
       delete provider.modeIsDefault;
@@ -57,7 +53,7 @@ export class AsyncStorageCreateAgentPreferenceStorage implements CreateAgentPref
       await AsyncStorage.setItem(DEFAULT_MODE_STORAGE_KEY, next);
     }
     try {
-      await AsyncStorage.setItem(CREATE_AGENT_PREFERENCES_STORAGE_KEY, JSON.stringify(result.data));
+      await AsyncStorage.setItem(CREATE_AGENT_PREFERENCES_STORAGE_KEY, JSON.stringify(validated));
     } catch (error) {
       if (previous !== next) {
         if (previous === null) await AsyncStorage.removeItem(DEFAULT_MODE_STORAGE_KEY);

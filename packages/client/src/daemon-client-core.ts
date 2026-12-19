@@ -1030,6 +1030,8 @@ export interface FetchAgentOptions {
 }
 type LegacyFetchAgentOptions = Omit<FetchAgentOptions, "agentId">;
 export interface FetchAgentTimelineOptions {
+  /** Stops waiting locally. No cancellation frame is required from the daemon. */
+  signal?: AbortSignal;
   /** Prefer whole-turn pages when supported; older hosts retain item-based paging. */
   wholeTurns?: boolean;
   direction?: FetchAgentTimelineDirection;
@@ -4608,6 +4610,7 @@ export class DaemonClientCore {
       requestId: resolvedRequestId,
       message,
       timeout: options.timeout,
+      signal: options.signal,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "fetch_agent_timeline_response") {

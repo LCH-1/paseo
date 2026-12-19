@@ -2091,6 +2091,7 @@ export class HostRuntimeStore {
   private registryLoad: Promise<void> | null = null;
   private managedHostRefresh: Promise<void> | null = null;
   private nextManagedHostRefreshAt = 0;
+  private appVisible = true;
   private readonly hostConfirmations = new HostConfirmations();
   private storage: HostRuntimeStorage;
   private replicaCache: ReplicaCache;
@@ -2255,18 +2256,32 @@ export class HostRuntimeStore {
     this.emitHostList();
   }
 
-  private refreshManagedHosts(): Promise<void> {
+  private refreshManagedHosts(allowRetry = true): Promise<void> {
     if (this.managedHostRefresh) return this.managedHostRefresh;
-    if (Date.now() < this.nextManagedHostRefreshAt) return Promise.resolve();
-    this.managedHostRefresh = this.loadManagedHosts().finally(() => {
+    if (performance.now() < this.nextManagedHostRefreshAt) return Promise.resolve();
+    this.managedHostRefresh = this.loadManagedHosts(allowRetry).finally(() => {
       this.managedHostRefresh = null;
     });
     return this.managedHostRefresh;
   }
 
-  private async loadManagedHosts(): Promise<void> {
+  private async loadManagedHosts(allowRetry: boolean): Promise<void> {
     const managed = await fetchManagedRelayHosts();
-    this.nextManagedHostRefreshAt = managed.length ? Date.now() + 60_000 : 0;
+    // A resume can fire online, focus and visibilitychange in quick succession.
+    // Do not poll a missing or forbidden directory, or slow down saved connections.
+    if (managed === null && allowRetry && this.hosts.length === 0) {
+      const retryDelayMs = 5_000;
+      const retryAt = performance.now() + retryDelayMs;
+      this.nextManagedHostRefreshAt = retryAt;
+      setTimeout(() => {
+        if (this.nextManagedHostRefreshAt !== retryAt) return;
+        this.nextManagedHostRefreshAt = 0;
+        if (this.appVisible && !this.hosts.length) void this.refreshManagedHosts(false);
+      }, retryDelayMs);
+      return;
+    }
+    this.nextManagedHostRefreshAt = performance.now() + 60_000;
+    if (!managed?.length) return;
     const next = mergeManagedRelayHosts(
       this.hosts,
       managed.filter(
@@ -3309,6 +3324,7 @@ export class HostRuntimeStore {
   }
 
   setAppVisible(visible: boolean): void {
+    this.appVisible = visible;
     // Hidden windows batch replica writes; either transition writes what is pending at once.
     void this.replicaCache.setAppVisible(visible);
     // Keep normal reconnect backoff running while hidden, for as long as the OS

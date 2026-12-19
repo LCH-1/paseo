@@ -58,20 +58,6 @@ function awaitsRefresh(state: FetchedConversationState, activityAt: number): boo
   return attemptedAt !== undefined && attemptedAt < activityAt;
 }
 
-let activeRequests = 0;
-const waiting: (() => void)[] = [];
-async function withHistorySlot<T>(run: () => Promise<T>): Promise<T> {
-  if (activeRequests >= 4) await new Promise<void>((resolve) => waiting.push(resolve));
-  else activeRequests++;
-  try {
-    return await run();
-  } finally {
-    const next = waiting.shift();
-    if (next) next();
-    else activeRequests--;
-  }
-}
-
 type SessionStoreSnapshot = ReturnType<typeof useSessionStore.getState>;
 
 /** What one listed conversation reads from the session store. */
@@ -269,9 +255,7 @@ export function useHistoryConversations(agents: AggregatedAgent[]) {
         select: selectSummary,
         queryFn: async ({ signal }: { signal: AbortSignal }): Promise<FetchedConversation> => {
           try {
-            const summary = await withHistorySlot(() =>
-              fetchConversationSummary(client!, agent.id, signal),
-            );
+            const summary = await fetchConversationSummary(client!, agent.id, signal);
             return { summary, activityAt };
           } catch (cause) {
             throw new ConversationFetchError(activityAt, { cause });

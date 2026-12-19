@@ -17,6 +17,12 @@ import {
   withSessionSettingsHosts,
 } from "@/screens/settings/session/model";
 import { CreateAgentPreferencesService } from "./service";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+  AsyncStorageCreateAgentPreferenceStorage,
+  CREATE_AGENT_PREFERENCES_STORAGE_KEY,
+  DEFAULT_MODE_STORAGE_KEY,
+} from "./storage";
 import {
   applyAgentProfilePreferences,
   mergeCreateAgentSelectionPreferences,
@@ -714,6 +720,73 @@ describe("create agent preferences", () => {
         },
       },
     });
+  });
+
+  it("rejects a non-JSON provider option without replacing the saved preferences with empty defaults", async () => {
+    const initial = {
+      provider: "codex",
+      providerPreferences: { codex: { mode: "full-access", modeIsDefault: true as const } },
+    };
+    const write = vi.fn(async () => {});
+    const preferences = new CreateAgentPreferencesService({ read: async () => initial, write });
+    await expect(
+      preferences.update((current) =>
+        mergeProviderPreferences({
+          preferences: current,
+          provider: "claude",
+          updates: { options: { max_tokens: Number.NaN } },
+        }),
+      ),
+    ).rejects.toThrow();
+    expect(write).not.toHaveBeenCalled();
+    expect(await preferences.update({ isolation: "worktree" })).toEqual({
+      ...initial,
+      isolation: "worktree",
+    });
+  });
+
+  it("keeps explicit defaults and the prior form when validation or the second storage write fails", async () => {
+    const form = { provider: "claude", providerPreferences: { claude: { mode: "default" } } };
+    const original = new Map([
+      [CREATE_AGENT_PREFERENCES_STORAGE_KEY, JSON.stringify(form)],
+      [DEFAULT_MODE_STORAGE_KEY, JSON.stringify({ claude: "default" })],
+    ]);
+    const data = new Map(original);
+    const get = vi
+      .spyOn(AsyncStorage, "getItem")
+      .mockImplementation(async (key) => data.get(key) ?? null);
+    const remove = vi.spyOn(AsyncStorage, "removeItem").mockImplementation(async (key) => {
+      data.delete(key);
+    });
+    const set = vi.spyOn(AsyncStorage, "setItem").mockImplementation(async (key, value) => {
+      if (key === CREATE_AGENT_PREFERENCES_STORAGE_KEY) throw new Error("disk full");
+      data.set(key, value);
+    });
+    try {
+      const storage = new AsyncStorageCreateAgentPreferenceStorage();
+      await expect(
+        storage.write({
+          providerPreferences: { claude: { options: { invalid: undefined } } },
+        }),
+      ).rejects.toThrow();
+      expect(data).toEqual(original);
+      expect(set).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+      await expect(
+        storage.write({
+          providerPreferences: { codex: { mode: "full-access", modeIsDefault: true } },
+        }),
+      ).rejects.toThrow("disk full");
+      expect(data).toEqual(original);
+      expect(await storage.read()).toEqual({
+        provider: "claude",
+        providerPreferences: { claude: { mode: "default", modeIsDefault: true } },
+      });
+    } finally {
+      get.mockRestore();
+      set.mockRestore();
+      remove.mockRestore();
+    }
   });
 
   it("does not commit a failed write or leak it into the next update", async () => {

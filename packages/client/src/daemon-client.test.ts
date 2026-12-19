@@ -12536,6 +12536,34 @@ describe("agent queue RPCs and observation", () => {
     );
   });
 
+  test("fetchAgentTimeline cancels local waits without sending the abort signal to older hosts", async () => {
+    const { client, transport } = await connectQueueClient({});
+    const cancelled = new AbortController();
+    cancelled.abort();
+    await expect(
+      client.fetchAgentTimeline("a", { signal: cancelled.signal, timeout: 500 }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(transport.sent).toHaveLength(0);
+
+    const pending = new AbortController();
+    const page = client.fetchAgentTimeline("a", {
+      signal: pending.signal,
+      direction: "tail",
+      timeout: 1_000,
+    });
+    await vi.waitFor(() => expect(transport.sent).toHaveLength(1));
+    expect(parseSentFrame(transport.sent[0])).toEqual({
+      type: "fetch_agent_timeline_request",
+      requestId: expect.any(String),
+      agentId: "a",
+      direction: "tail",
+    });
+    pending.abort();
+    await expect(page).rejects.toMatchObject({ name: "AbortError" });
+    expect(transport.sent).toHaveLength(1);
+    await client.close();
+  });
+
   test("listArchivedWorkspaces aborts pre-aborted and in-flight requests via AbortSignal", async () => {
     const { client, transport } = await connectQueueClient({ workspaceArchiveList: true });
 

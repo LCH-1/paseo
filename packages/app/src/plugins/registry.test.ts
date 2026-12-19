@@ -82,6 +82,29 @@ afterEach(() => {
 });
 
 describe("PluginRegistry", () => {
+  it("reports a repeated compatibility failure once and clears it when the client bundle goes away", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const plugin = {
+      id: "example",
+      clientBundle: bundle("old"),
+      requirements: { paseo: "<0.1.0" },
+    };
+    const options = { client: daemonClient, audio };
+    try {
+      registry.installCatalog("host-a", [plugin], options);
+      registry.installCatalog("host-a", [plugin], options);
+      expect(registry.getEvaluationError("host-a", plugin.id)).toBeTruthy();
+      expect(installedPluginIds()).toEqual([]);
+      expect(warn).toHaveBeenCalledOnce();
+      registry.installCatalog("host-a", [{ ...plugin, clientBundle: "" }], options);
+      expect(registry.getEvaluationError("host-a", plugin.id)).toBeUndefined();
+      registry.installCatalog("host-a", [plugin], options);
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("publishes synchronous setup once after storing the installation", () => {
     const snapshots: string[][] = [];
     const unsubscribe = pluginRegistry.subscribe(() => {

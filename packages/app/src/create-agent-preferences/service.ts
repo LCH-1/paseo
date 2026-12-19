@@ -1,5 +1,5 @@
 import { AsyncStorageCreateAgentPreferenceStorage } from "./storage";
-import { parseFormPreferences, type FormPreferences } from "./preferences";
+import { FormPreferencesSchema, parseFormPreferences, type FormPreferences } from "./preferences";
 import type { CreateAgentPreferenceStorage } from "./storage";
 
 export type FormPreferenceUpdate =
@@ -31,7 +31,8 @@ export class CreateAgentPreferencesService {
   private async applyUpdate(update: FormPreferenceUpdate): Promise<FormPreferences> {
     const current = await this.load();
     const next = typeof update === "function" ? update(current) : { ...current, ...update };
-    const parsed = parseFormPreferences(next);
+    // The empty fallback is for loading legacy data, never for committing a failed update.
+    const parsed = FormPreferencesSchema.parse(next);
     await this.storage.write(parsed);
     return parsed;
   }

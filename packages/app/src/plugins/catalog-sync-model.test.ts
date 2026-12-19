@@ -1,6 +1,6 @@
 import { getPluginClientApi } from "./client-state/api";
 import appPackage from "../../package.json";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { QueryObserver } from "@tanstack/react-query";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type {
@@ -659,6 +659,38 @@ it("hydrates provider snapshot icons before installing plugins and refreshes the
     "snapshot:hash-2",
     `catalog:${secondSvg}`,
   ]);
+});
+
+it("installs the catalog while icons are stalled and discards a stale icon reply", async () => {
+  replaceProviderSnapshotIcons("host", []);
+  const blocked = Promise.withResolvers<GetProvidersSnapshotResponseMessage["payload"]>();
+  const current = '<svg viewBox="0 0 24 24"><path d="M1 1h20v20H1z" /></svg>';
+  const h = harness();
+  const snapshot = vi
+    .spyOn(h.client, "getProvidersSnapshot")
+    .mockReturnValueOnce(blocked.promise)
+    .mockResolvedValue(providerSnapshotPayload("direct-example", current, "new-icons"));
+  vi.useFakeTimers();
+  try {
+    h.sync({ supportsProviderSnapshots: true });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(snapshot).toHaveBeenCalledOnce();
+    expect(h.registry.getCatalogStatus("host")).toBe("ready");
+    expect(h.evaluations()).toBe(1);
+    h.client.update({
+      type: "status",
+      payload: { status: "plugin_catalog_changed", pluginId: "direct-example" },
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(snapshot).toHaveBeenCalledTimes(2);
+    expect(providerSnapshotIcons.getState().get("host")?.get("direct-example")).toBe(current);
+    blocked.resolve(providerSnapshotPayload("direct-example", "<svg/>", "old-icons"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(providerSnapshotIcons.getState().get("host")?.get("direct-example")).toBe(current);
+  } finally {
+    blocked.resolve(providerSnapshotPayload("direct-example", "<svg/>", "old-icons"));
+    vi.useRealTimers();
+  }
 });
 
 it("still installs the plugin catalog when provider icon hydration fails", async () => {

@@ -70,24 +70,38 @@ export function syncPluginCatalog({
   }
   const installationOptions = { client, channel, audio };
   let cancelled = false;
-  const abortController = new AbortController();
+  let iconRequest: AbortController | undefined;
   let latestCatalog: CatalogPlugin[] | null = null;
   let verified = new Map<string, string>();
   let applying = false;
   let refreshQueue = Promise.resolve();
   async function prepareProviderIcons() {
     if (!supportsProviderSnapshots) return;
-    try {
-      await fetchProvidersSnapshot({
-        client,
-        serverId,
-        cwd: null,
-        signal: abortController.signal,
-      });
-    } catch (error) {
-      if (!cancelled && !(error instanceof CancelledError)) {
+    iconRequest?.abort();
+    const request = new AbortController();
+    iconRequest = request;
+    // Prefer icons on the first paint, but never hold up tabs or execution approvals
+    // for a slow provider. A late result still updates the live icon store.
+    const icons = fetchProvidersSnapshot({
+      client,
+      serverId,
+      cwd: null,
+      signal: request.signal,
+    }).catch((error) => {
+      if (!request.signal.aborted && !(error instanceof CancelledError)) {
         console.warn(`[Plugins] Failed to load provider icons for ${serverId}`, error);
       }
+    });
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        icons,
+        new Promise<void>((resolve) => {
+          timeout = setTimeout(resolve, 250);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeout);
     }
   }
   function applyCatalog(replacePluginId?: string) {
@@ -203,7 +217,7 @@ export function syncPluginCatalog({
   });
   return () => {
     cancelled = true;
-    abortController.abort();
+    iconRequest?.abort();
     unsubscribeApprovals?.();
     void observation
       .release()

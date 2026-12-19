@@ -5563,15 +5563,18 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       serverId: "srv_desktop_reopened",
       connections: [{ id: "direct:localhost:6799", type: "directTcp", endpoint: "localhost:6799" }],
     });
-    const storage = createMemoryHostRuntimeStorage();
-    await storage.setItem("@paseo:daemon-registry", JSON.stringify([host]));
+    // This fixture has a desktop-managed daemon, not a second web localhost probe.
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:e2e": "1",
+      [REGISTRY_KEY]: JSON.stringify([host]),
+    });
     const credentialRequests: string[] = [];
+    const credentials: { serverId: string; password?: string; credential?: string }[] = [];
     const store = new HostRuntimeStore({
       storage,
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async ({ host: probeHost, connection }) => {
-          expect(probeHost.password).toBeUndefined();
           const credential = await readDesktopManagedLocalCredential(
             { serverId: probeHost.serverId, connection },
             async (listen) => {
@@ -5579,7 +5582,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
               return listen === "localhost:6799" ? "local-token" : null;
             },
           );
-          expect(credential).toBe("local-token");
+          credentials.push({
+            serverId: probeHost.serverId,
+            password: probeHost.password,
+            credential,
+          });
           return {
             client: makeConnectedProbeClient(5) as unknown as DaemonClient,
             serverId: host.serverId,
@@ -5596,9 +5603,16 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
         startIfEnabled: async () => ({ ok: true }),
       },
     });
-    await waitForHostOnline(store, host.serverId);
-    expect(credentialRequests).toContain("localhost:6799");
-    store.syncHosts([]);
+    try {
+      await store.boot();
+      await waitForHostOnline(store, host.serverId);
+      expect(credentialRequests).toEqual(["localhost:6799"]);
+      expect(credentials).toEqual([
+        { serverId: host.serverId, password: undefined, credential: "local-token" },
+      ]);
+    } finally {
+      store.syncHosts([]);
+    }
   });
   it("requires a new password and stops reconnecting after a previously connected client is rejected", async () => {
     const client = makeConnectedProbeClient(5);
@@ -6273,6 +6287,91 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
     store.syncHosts([]);
   });
+
+  it.each([200, 403, 405, 429])(
+    "coalesces PWA resume events after a managed directory response of %i",
+    async (status) => {
+      vi.useFakeTimers();
+      vi.stubEnv("EXPO_PUBLIC_SAME_ORIGIN_RELAY", "1");
+      vi.stubGlobal("location", new URL("https://pwa.test"));
+      const request = vi.fn(async () => Response.json({ hosts: [] }, { status }));
+      vi.stubGlobal("fetch", request);
+      const store = new HostRuntimeStore({
+        storage: createMemoryHostRuntimeStorage(),
+        deps: makeDeps({}, []),
+      });
+      try {
+        await store.boot();
+        expect(request).toHaveBeenCalledOnce();
+        for (let i = 0; i < 3; i++) {
+          store.setAppVisible(true);
+          await vi.advanceTimersByTimeAsync(100);
+        }
+        expect(request).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(60_000);
+        store.setAppVisible(true);
+        store.setAppVisible(true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(request).toHaveBeenCalledTimes(2);
+      } finally {
+        store.syncHosts([]);
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it.each(["recover", "offline", "hidden"] as const)(
+    "retries a transient directory failure only once on an empty visible PWA (%s)",
+    async (scenario) => {
+      vi.useFakeTimers();
+      vi.stubEnv("EXPO_PUBLIC_SAME_ORIGIN_RELAY", "1");
+      vi.stubGlobal("location", new URL("https://pwa.test"));
+      const offer = makeOffer({
+        daemonPublicKeyB64: "A".repeat(43) + "=",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: true },
+      });
+      const request = vi
+        .fn(async () =>
+          scenario === "offline"
+            ? new Response(null, { status: 503 })
+            : Response.json({ hosts: [{ label: "test", offer }] }),
+        )
+        .mockRejectedValueOnce(new TypeError("network down"));
+      vi.stubGlobal("fetch", request);
+      const deps = makeDeps({}, []);
+      vi.spyOn(deps, "connectToDaemon").mockRejectedValue(new Error("offline"));
+      const storage = createMemoryHostRuntimeStorage();
+      const store = new HostRuntimeStore({ storage, deps });
+      try {
+        await store.boot();
+        store.setAppVisible(scenario !== "hidden");
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(request).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(5_000);
+        if (scenario === "hidden") {
+          expect(request).toHaveBeenCalledOnce();
+          store.setAppVisible(true);
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(request).toHaveBeenCalledTimes(2);
+        if (scenario === "offline") {
+          await vi.advanceTimersByTimeAsync(120_000);
+          expect(request).toHaveBeenCalledTimes(2);
+          expect(store.getHosts()).toEqual([]);
+        } else {
+          expect(store.getHosts().map((host) => host.serverId)).toEqual([offer.serverId]);
+          expect(await storage.getItem(REGISTRY_KEY)).toContain(offer.serverId);
+        }
+      } finally {
+        store.syncHosts([]);
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it("reconnects a saved PWA host without waiting for the icon cache", async () => {
     vi.stubEnv("EXPO_PUBLIC_SAME_ORIGIN_RELAY", "1");
