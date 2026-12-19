@@ -8,8 +8,7 @@ import type { AgentProviderDefinition } from "@getpaseo/protocol/provider-manife
 import type { DraftCommandTarget } from "@/agent-commands";
 import { i18n } from "@/i18n/i18next";
 import { compareMatchScores, scoreTextFields } from "@getpaseo/protocol/search/text-match";
-import { groupPickerEntries } from "./picker-visibility";
-import { filterSelectableModels } from "./model-catalog";
+import { filterSelectableModels, groupPickerEntries } from "./model-catalog";
 
 export interface ProviderSelectionModelRow {
   /**

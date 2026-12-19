@@ -6,7 +6,7 @@ import {
   createMobileModelPageState,
   projectMobileModelPage,
 } from "@/components/mobile-model-page-view";
-import { withPickerAliases, groupPickerEntries } from "./picker-visibility";
+import { withPickerAliases, groupPickerEntries } from "./model-catalog";
 import { i18n } from "@/i18n/i18next";
 import {
   buildProviderQualifiedDescription,

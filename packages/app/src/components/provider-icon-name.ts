@@ -2,7 +2,11 @@ import {
   BUILTIN_PROVIDER_ICON_NAMES,
   KNOWN_PROVIDER_ICON_NAMES,
 } from "@getpaseo/protocol/provider-icon-names";
-import { managedAccountFamily } from "@/provider-selection/picker-visibility";
+
+/** Settings Sync assigns account providers a family and a twelve-digit identity suffix. */
+export function managedAccountFamily(provider: string): string | undefined {
+  return /^(claude|codex)-[a-f0-9]{12}$/.exec(provider)?.[1];
+}
 
 export type ProviderIconName =
   | { kind: "builtin"; id: string }

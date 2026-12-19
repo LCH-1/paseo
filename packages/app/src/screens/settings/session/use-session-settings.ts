@@ -11,8 +11,11 @@ import {
   useHostRuntimeIsConnected,
   useHosts,
 } from "@/runtime/host-runtime";
-import { groupPickerEntries } from "@/provider-selection/picker-visibility";
-import { filterSelectableModels, findModelByReference } from "@/provider-selection/model-catalog";
+import {
+  filterSelectableModels,
+  findModelByReference,
+  groupPickerEntries,
+} from "@/provider-selection/model-catalog";
 import {
   applySessionSettings,
   hasSessionSettings,

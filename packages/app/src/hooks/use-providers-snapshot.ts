@@ -3,8 +3,6 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { AgentProvider, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { withPickerAliases } from "@/provider-selection/picker-visibility";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -18,6 +16,8 @@ import {
   fetchProvidersSnapshot,
   refreshAndApplyProvidersSnapshot,
 } from "@/data/providers-snapshot";
+import { withPickerAliases } from "@/provider-selection/model-catalog";
+import { useDaemonConfig } from "./use-daemon-config";
 
 export {
   providersSnapshotQueryKey,
