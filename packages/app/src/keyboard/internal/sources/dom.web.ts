@@ -5,6 +5,8 @@ import type { KeyboardSourceHandlers } from "./contract";
 export function attachDomKeyboardSource(handlers: KeyboardSourceHandlers): () => void {
   const down = (event: KeyboardEvent) => {
     if (document.visibilityState !== "visible" || keyBelongsToDomPopover(event)) return;
+    // A previously mounted tab bar can claim the press before this listener.
+    if (event.defaultPrevented && event.ctrlKey && event.key === "Tab") return;
     handlers.keyDown({
       event: {
         key: event.key,

@@ -5,6 +5,7 @@ import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import type { SidebarShortcutWorkspaceTarget } from "@/utils/sidebar-shortcuts";
 import { createAppShellRuns, type AppShell } from "./app-shell-runs";
 import { createCoreRegistries } from "./provider";
+import { agentTabPresenceBridge } from "@/workspace-tabs/agent-tab-presence";
 
 const SIDEBAR_TARGETS = [
   { serverId: "srv", workspaceId: "ws-1" },
@@ -320,6 +321,68 @@ describe("toggle dialogs", () => {
     expect(useKeyboardShortcutsStore.getState().shortcutsDialogOpen).toBe(true);
     actions.dispatch("paseo/shortcuts-dialog.toggle");
     expect(useKeyboardShortcutsStore.getState().shortcutsDialogOpen).toBe(false);
+  });
+});
+
+describe("direct desktop tab cycling", () => {
+  it("uses the active tab bar even on history and new-workspace routes, without a HUD", () => {
+    const steps: number[] = [];
+    const release = agentTabPresenceBridge.register({
+      read: () => ({ isOpen: false, lastClosedAt: null }),
+      subscribe: () => () => {},
+      cycle: (delta) => {
+        steps.push(delta);
+        return true;
+      },
+    });
+    const tab = { code: "Tab", key: "Tab", ctrlKey: true };
+    try {
+      for (const pathname of ["/sessions", "/new", "/h/srv/workspace/ws-1"]) {
+        const { did, press } = createShell({ pathname });
+        expect(press(tab)).toMatchObject({
+          handled: true,
+          preventDefault: true,
+          stopPropagation: true,
+        });
+        expect(press({ ...tab, repeat: true }).handled).toBe(true);
+        expect(press({ ...tab, shiftKey: true }).handled).toBe(true);
+        expect(did).toEqual([]);
+      }
+      expect(steps).toEqual([1, 1, -1, 1, 1, -1, 1, 1, -1]);
+    } finally {
+      release();
+    }
+    const { press, did } = createShell();
+    expect(press(tab).handled).toBe(false);
+    expect(did).toEqual([]);
+  });
+
+  it("keeps user overrides for the recent-workspace HUD separate from tab cycling", () => {
+    const { press, did } = createShell({
+      overrides: {
+        "workspace-tab-next-ctrl-tab-desktop": "Ctrl+J",
+        "workspace-switcher-next-ctrl-tab-desktop": "Alt+`",
+      },
+    });
+    const seen: number[] = [];
+    const release = agentTabPresenceBridge.register({
+      read: () => ({ isOpen: false, lastClosedAt: null }),
+      subscribe: () => () => {},
+      cycle: (delta) => {
+        seen.push(delta);
+        return true;
+      },
+    });
+    try {
+      expect(press({ code: "Tab", key: "Tab", ctrlKey: true }).handled).toBe(false);
+      expect(seen).toEqual([]);
+      expect(press({ code: "KeyJ", key: "j", ctrlKey: true }).handled).toBe(true);
+      expect(seen).toEqual([1]);
+      expect(press({ code: "Backquote", key: "`", altKey: true }).handled).toBe(true);
+      expect(did).toEqual([["workspace-switcher-cycle", 1]]);
+    } finally {
+      release();
+    }
   });
 });
 

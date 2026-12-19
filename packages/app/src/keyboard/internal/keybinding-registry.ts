@@ -38,7 +38,7 @@ export interface KeybindingInput {
   stopPropagation?: boolean;
   /**
    * The action keeps going while the combo's modifier stays held, and
-   * releasing it finishes the action, as Ctrl+Tab does in the workspace
+   * releasing it finishes the action, as in the recent workspace
    * switcher. Key sources that sit outside the app, such as the Electron
    * browser pane, forward the key-up for it.
    */

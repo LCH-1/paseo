@@ -13,6 +13,7 @@ import {
 import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
 import { useWorkspaceFileActions } from "@/workspace/file-actions";
 import { useWindowLayout, resolveWorkspaceActionPlacement } from "@/window-layout";
+import { agentTabPresenceBridge } from "@/workspace-tabs/agent-tab-presence";
 import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
 import { ExplorerSidebarDock } from "@/screens/workspace/explorer-sidebar";
 import { ForgeShorthandProvider } from "@/git/forge-shorthand";
@@ -2378,6 +2379,9 @@ function WorkspaceScreenContent({
         }
         case "paseo/workspace.tab.previous":
         case "paseo/workspace.tab.next": {
+          // Let the shell use the displayed tab order across workspaces. Without
+          // the shared tab bar, this pane still owns its local tab shortcuts.
+          if (agentTabPresenceBridge.canCycle()) return DECLINED;
           if (tabs.length > 0) {
             const delta = invocation.actionId === "paseo/workspace.tab.next" ? 1 : -1;
             const currentIndex = tabs.findIndex((tab) => tab.tabId === activeTabId);

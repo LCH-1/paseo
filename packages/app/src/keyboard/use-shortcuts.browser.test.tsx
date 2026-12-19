@@ -44,6 +44,32 @@ describe("useKeyboardShortcuts", () => {
     delete window.paseoDesktop;
   });
 
+  it("takes each unclaimed Ctrl+Tab keydown once and leaves composition and cancelled keys alone", () => {
+    const scopes = createActionScopeStore();
+    const actions = createActionRegistry({ scopes });
+    actions.registerAction({ id: CHORD_ACTION, title: "Cycle tab" });
+    const keybindings = createKeybindingRegistry({ actions, scopes });
+    keybindings.registerBinding({ id: "cycle-tab", actionId: CHORD_ACTION, combo: "Ctrl+Tab" });
+    render(
+      <ActionRegistryProvider actions={actions} scopes={scopes}>
+        <KeybindingRegistryProvider keybindings={keybindings}>
+          <ShortcutHost />
+        </KeybindingRegistryProvider>
+      </ActionRegistryProvider>,
+    );
+    const input = { key: "Tab", code: "Tab", ctrlKey: true, cancelable: true, bubbles: true };
+    const cancelled = new KeyboardEvent("keydown", input);
+    cancelled.preventDefault();
+    window.dispatchEvent(cancelled);
+    window.dispatchEvent(new KeyboardEvent("keydown", { ...input, isComposing: true }));
+    expect(chordRuns).toBe(0);
+    window.dispatchEvent(new KeyboardEvent("keydown", input));
+    expect(chordRuns).toBe(1);
+    window.dispatchEvent(new KeyboardEvent("keydown", { ...input, repeat: true }));
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "Control", code: "ControlLeft" }));
+    expect(chordRuns).toBe(2);
+  });
+
   it("keeps a pending chord policy active when unrelated bindings change mid-chord", () => {
     const scopes = createActionScopeStore();
     const actions = createActionRegistry({ scopes });

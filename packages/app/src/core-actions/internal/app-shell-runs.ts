@@ -1,4 +1,5 @@
 import type { ActionDeclined, ActionHandler } from "@/actions";
+import { agentTabPresenceBridge } from "@/workspace-tabs/agent-tab-presence";
 import { COMMAND_CENTER_FILES_SUBLIST_ID } from "@/command-center/sublist";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import {
@@ -29,6 +30,8 @@ export const APP_SHELL_ACTION_IDS = [
   "paseo/workspace.next",
   "paseo/workspace.switcher.next",
   "paseo/workspace.switcher.previous",
+  "paseo/workspace.tab.next",
+  "paseo/workspace.tab.previous",
 ] as const;
 
 export type AppShellActionId = (typeof APP_SHELL_ACTION_IDS)[number];
@@ -134,6 +137,9 @@ export function createAppShellRuns(shell: AppShell): AppShellRuns {
     "paseo/workspace.next": () => jumpRelative(1),
     "paseo/workspace.switcher.next": () => cycleSwitcher(1),
     "paseo/workspace.switcher.previous": () => cycleSwitcher(-1),
+    // History and draft tabs share the tab bar without a mounted workspace.
+    "paseo/workspace.tab.next": () => (agentTabPresenceBridge.cycle(1) ? undefined : DECLINED),
+    "paseo/workspace.tab.previous": () => (agentTabPresenceBridge.cycle(-1) ? undefined : DECLINED),
   };
 }
 

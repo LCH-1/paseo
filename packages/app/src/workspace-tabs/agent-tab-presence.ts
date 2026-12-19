@@ -1,3 +1,5 @@
+import { getIsElectron } from "@/constants/platform";
+
 export interface AgentTabPresence {
   isOpen: boolean;
   lastClosedAt: number | null;
@@ -16,6 +18,7 @@ interface PresenceSource {
   read(serverId: string, agentId: string): AgentTabPresence;
   subscribe(listener: () => void): () => void;
   retain?(tab: RetainedAgentTab): void;
+  cycle?(delta: 1 | -1): boolean;
   closeWorkspace?(workspace: WorkspaceTabScope): void;
 }
 let source: PresenceSource | null = null;
@@ -28,6 +31,17 @@ function notify() {
 }
 
 export const agentTabPresenceBridge = {
+  // Older tab plugins listen on window. New ones let desktop keybindings handle
+  // the event once, including shortcut overrides and embedded browser input.
+  get handlesCtrlTab() {
+    return getIsElectron();
+  },
+  canCycle(): boolean {
+    return typeof source?.cycle === "function";
+  },
+  cycle(delta: 1 | -1): boolean {
+    return source?.cycle?.(delta) ?? false;
+  },
   closeWorkspace(workspace: WorkspaceTabScope): void {
     source?.closeWorkspace?.(workspace);
   },

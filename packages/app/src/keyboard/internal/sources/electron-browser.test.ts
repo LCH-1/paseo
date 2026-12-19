@@ -387,7 +387,7 @@ describe("Electron guest source through shared resolution", () => {
     pipeline.dispose();
   });
 
-  it("publishes Ctrl+Tab and Ctrl+Shift+Tab and forwards guest keyUp payloads", () => {
+  it("cycles guest tabs immediately without capturing release and forwards guest keyUp payloads", () => {
     const bindings = effectiveBindings({});
     const policy = buildBrowserKeyboardPolicy({ bindings, isMac: true, usesDesktopBindings: true });
 
@@ -395,7 +395,6 @@ describe("Electron guest source through shared resolution", () => {
       alt: false,
       code: "Tab",
       control: true,
-      holdRelease: true,
       meta: false,
       shift: false,
     });
@@ -403,15 +402,10 @@ describe("Electron guest source through shared resolution", () => {
       alt: false,
       code: "Tab",
       control: true,
-      holdRelease: true,
       meta: false,
       shift: true,
     });
-    // Unrelated shortcuts must not request hold-release / pending-Escape capture.
-    const unrelatedWithHoldRelease = policy.prefixes.filter(
-      (prefix) => prefix.holdRelease === true && prefix.code !== "Tab",
-    );
-    expect(unrelatedWithHoldRelease).toEqual([]);
+    expect(policy.prefixes.filter((prefix) => prefix.holdRelease)).toEqual([]);
 
     const keyUps: Array<{ key: string; code: string; ctrlKey: boolean }> = [];
     let receive: (payload: unknown) => void = () => {};

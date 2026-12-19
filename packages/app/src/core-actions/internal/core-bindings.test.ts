@@ -1678,7 +1678,7 @@ describe("shortcut capture completion", () => {
   });
 });
 
-describe("fast workspace switcher shortcuts", () => {
+describe("direct tab navigation and recent workspace shortcuts", () => {
   it.each([
     { name: "macOS desktop", context: { isMac: true, usesDesktopBindings: true } },
     { name: "non-mac desktop", context: { isMac: false, usesDesktopBindings: true } },
@@ -1687,12 +1687,12 @@ describe("fast workspace switcher shortcuts", () => {
       expectShortcutResolution({
         event: { key: "Tab", code: "Tab", ctrlKey: true },
         context: { ...context, focusScope },
-        action: "paseo/workspace.switcher.next",
+        action: "paseo/workspace.tab.next",
       });
       expectShortcutResolution({
         event: { key: "Tab", code: "Tab", ctrlKey: true, shiftKey: true },
         context: { ...context, focusScope },
-        action: "paseo/workspace.switcher.previous",
+        action: "paseo/workspace.tab.previous",
       });
     }
     expectNoShortcutResolution({
@@ -1729,7 +1729,7 @@ describe("fast workspace switcher shortcuts", () => {
         platform: macDesktop,
         bindings: effectiveBindings(),
       }),
-    ).toBe("Control");
+    ).toBeNull();
     expect(
       getWorkspaceSwitcherReleaseModifier({
         delta: -1,
@@ -1759,7 +1759,7 @@ describe("fast workspace switcher shortcuts", () => {
         platform: { isMac: true, usesDesktopBindings: true },
         bindings: effectiveBindings(),
       }),
-    ).toBe("Tab");
+    ).toBeNull();
     expect(
       getWorkspaceSwitcherCycleKey({
         platform: { isMac: false, usesDesktopBindings: false },

@@ -502,6 +502,8 @@ const suitePins = new Map<string, readonly string[]>([
       "edd32b33d94c14408cd3cddce53098a43f8e070f1d1a5e1e9e4ef027c1fae520",
       "646fc63d4b4e3add59ff7c57f9bb143b4c546df1c995b0599ab658ff3f9cb693",
       "bca1418edcafd49678ec68194664a42ab04e715c227a3a7654e5526a05f1293b",
+      "11f735631e91b70e85fa65b5795d0e5150b56db58709aaf10d617600f0338ad4",
+      "50deb6cbf639523b2c4bafe27a1bd0f39a63ea0af5e3bcf53884b3c931d1c0f6",
     ],
   ],
 ]);

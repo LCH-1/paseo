@@ -76,8 +76,8 @@ export function getWorkspaceSwitcherReleaseModifier(input: {
 const MODIFIER_SHORTCUT_KEYS = new Set<ShortcutKey>(["ctrl", "alt", "shift", "mod", "meta"]);
 
 /**
- * The non-modifier key of the forward switcher binding (`Tab` on desktop, `` ` ``
- * on web), so the HUD's hints name what actually cycles.
+ * The non-modifier key of the forward switcher binding so
+ * the HUD can name the current shortcut, including user overrides.
  */
 export function getWorkspaceSwitcherCycleKey(input: {
   platform: DisplayPlatform;

@@ -269,20 +269,19 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     when: { desktop: false, commandCenter: false },
   },
   // --- Fast MRU workspace switcher ---
-  // Physical Ctrl+Tab / Ctrl+Shift+Tab on all desktop OSes (macOS, Windows, Linux), including
-  // terminal focus. Web browsers reserve Ctrl+Tab, so web uses Alt+` / Alt+Shift+` in Paseo's
-  // existing Alt+* workspace namespace.
+  // Keep desktop IDs and saved overrides, but leave the HUD unassigned by default.
+  // Alt+Backquote belongs to web only: Option+Backquote types on hardware keyboards.
   {
     id: "workspace-switcher-next-ctrl-tab-desktop",
     actionId: "paseo/workspace.switcher.next",
-    combo: "Ctrl+Tab",
+    combo: "",
     when: { desktop: true, commandCenter: false },
     holdRelease: true,
   },
   {
     id: "workspace-switcher-prev-ctrl-shift-tab-desktop",
     actionId: "paseo/workspace.switcher.previous",
-    combo: "Ctrl+Shift+Tab",
+    combo: "",
     when: { desktop: true, commandCenter: false },
     holdRelease: true,
   },
@@ -314,6 +313,18 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     actionId: "paseo/workspace.tab.next",
     combo: "Cmd+Shift+]",
     when: { mac: true, desktop: true, commandCenter: false },
+  },
+  {
+    id: "workspace-tab-next-ctrl-tab-desktop",
+    actionId: "paseo/workspace.tab.next",
+    combo: "Ctrl+Tab",
+    when: { desktop: true, commandCenter: false },
+  },
+  {
+    id: "workspace-tab-previous-ctrl-shift-tab-desktop",
+    actionId: "paseo/workspace.tab.previous",
+    combo: "Ctrl+Shift+Tab",
+    when: { desktop: true, commandCenter: false },
   },
   {
     id: "workspace-tab-navigate-relative-alt-shift-left",
