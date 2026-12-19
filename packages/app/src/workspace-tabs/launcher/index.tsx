@@ -125,20 +125,26 @@ export function useWorkspaceTabLaunchCatalog(input: {
   }, [router, serverId]);
 
   return useMemo(() => {
+    const agent: WorkspaceTabLaunchItem = {
+      id: "agent",
+      label: t("workspace.tabs.fallback.agent"),
+      Icon: SquarePen,
+      shortcutActionId: "paseo/workspace.tab.target.agent",
+      disabled: false,
+      panelKind: "draft",
+      launch: launchSelection(BUILT_IN_SELECTIONS.agent),
+    };
+    // History and creation tabs can mount before the first workspace registers its panels.
+    if (launcher.creationOnly) {
+      return [{ id: "tabs", label: null, items: [agent] }];
+    }
+
     const changesPresentation = getLaunchPresentation("changes_tree");
     const diffPresentation = getLaunchPresentation("working_diff");
     const filesPresentation = getLaunchPresentation("files");
     const pullRequestPresentation = getLaunchPresentation("pull_request");
     const builtIns: Record<BuiltInLaunchItemId, WorkspaceTabLaunchItem & { hidden?: boolean }> = {
-      agent: {
-        id: "agent",
-        label: t("workspace.tabs.fallback.agent"),
-        Icon: SquarePen,
-        shortcutActionId: "paseo/workspace.tab.target.agent",
-        disabled: false,
-        panelKind: "draft",
-        launch: launchSelection(BUILT_IN_SELECTIONS.agent),
-      },
+      agent,
       terminal: {
         id: "terminal",
         label: t("workspace.tabs.fallback.terminal"),
@@ -201,9 +207,6 @@ export function useWorkspaceTabLaunchCatalog(input: {
       const item = builtIns[id];
       return item.hidden || !panelSupportsHost(item.panelKind, host) ? [] : [item];
     });
-    if (launcher.creationOnly) {
-      return [{ id: "tabs", label: null, items: [builtIns.agent] }];
-    }
 
     const pluginItems = buildPluginWorkspaceTabLaunchItems({
       plugins,
