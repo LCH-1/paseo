@@ -1,6 +1,6 @@
 import type { AgentModelDefinition, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { i18n } from "@/i18n/i18next";
-import { formatThinkingOptionLabel } from "@/agent-controls/labels";
+import { formatModelLabel, formatThinkingOptionLabel } from "@/agent-controls/labels";
 import {
   FAST_MODE_FEATURE_ID,
   PLAN_MODE_FEATURE_ID,
@@ -153,8 +153,9 @@ function resolveModelDisplay(
 ): { activeModelId: string | null; displayModel: string } {
   return {
     activeModelId: selectedModel?.id ?? preferredModelId ?? null,
-    displayModel:
+    displayModel: formatModelLabel(
       selectedModel?.label ?? preferredModelId ?? fallbackModel?.label ?? unknownModelLabel,
+    ),
   };
 }
 

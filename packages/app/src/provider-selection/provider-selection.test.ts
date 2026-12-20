@@ -438,6 +438,32 @@ describe("combined model selector data", () => {
     expect(filterAndRankModelRows(rows, "gpt54").map((row) => row.modelId)).toEqual(["gpt-5.4"]);
   });
 
+  it("labels missing and raw Claude models without changing selection IDs or custom names", () => {
+    const providers = buildSelectableProviderSelectorProviders(
+      [
+        snapshotEntry({
+          provider: "claude",
+          label: "Claude",
+          models: [
+            { provider: "claude", id: "claude-opus-4-6", label: "claude-opus-4-6" },
+            { provider: "claude", id: "claude-sonnet-4-6", label: "Team model" },
+          ],
+        }),
+      ],
+      { selectedProvider: null },
+    );
+    const label = (selectedModel: string) =>
+      resolveSelectedModelLabel({
+        providers,
+        selectedProvider: "claude",
+        selectedModel,
+        isLoading: false,
+      });
+    expect(label("claude-fable-5-2")).toBe("Fable 5.2");
+    expect(label("claude-opus-4-6")).toBe("Opus 4.6");
+    expect(label("claude-sonnet-4-6")).toBe("Team model");
+  });
+
   it("keeps the selected trigger label model-only", () => {
     expect(buildSelectedTriggerLabel("GPT-5.4")).toBe("GPT-5.4");
   });

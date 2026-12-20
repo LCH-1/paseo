@@ -6,6 +6,7 @@ import type {
 } from "@getpaseo/protocol/agent-types";
 import type { AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 import type { DraftCommandTarget } from "@/agent-commands";
+import { formatModelLabel } from "@/agent-controls/labels";
 import { i18n } from "@/i18n/i18next";
 import { compareMatchScores, scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import { filterSelectableModels, groupPickerEntries } from "./model-catalog";
@@ -70,7 +71,7 @@ function buildModelRows(
     provider,
     providerLabel,
     modelId: model.id,
-    modelLabel: model.label,
+    modelLabel: formatModelLabel(model.label),
     description: model.description ?? model.id,
     isDefault: model.isDefault,
     ...(model.legacy ? { legacy: true } : {}),
@@ -233,7 +234,7 @@ export function resolveSelectedModelLabel(input: {
   const model = provider.modelSelection.rows.find((entry) => entry.modelId === input.selectedModel);
   const selectedModel = input.selectedModel.trim();
   if (!model && selectedModel) {
-    return selectedModel;
+    return formatModelLabel(selectedModel);
   }
   const defaultModel = provider.modelSelection.rows.find((row) => row.isDefault);
   return (

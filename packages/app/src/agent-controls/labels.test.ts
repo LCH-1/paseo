@@ -1,5 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { formatAgentModeLabel, formatThinkingOptionLabel } from "./labels";
+import { formatAgentModeLabel, formatModelLabel, formatThinkingOptionLabel } from "./labels";
+
+describe("formatModelLabel", () => {
+  it.each([
+    ["claude-fable-5-2", "Fable 5.2"],
+    ["claude-fable-5", "Fable 5"],
+    ["claude-sonnet-4-6", "Sonnet 4.6"],
+    ["claude-opus-4-6[1m]", "Opus 4.6 1M"],
+    ["claude-haiku-4-5-20251001", "Haiku 4.5"],
+    ["claude-fable-5-2-custom", "claude-fable-5-2-custom"],
+    ["claude-custom-4-5", "claude-custom-4-5"],
+    ["gpt-6.1-sol", "gpt-6.1-sol"],
+    ["Default (Sonnet 4.6)", "Default (Sonnet 4.6)"],
+  ])("formats %s for display only", (id, label) => {
+    expect(formatModelLabel(id)).toBe(label);
+  });
+});
 
 describe("formatAgentModeLabel", () => {
   it("sentence-cases provider mode labels", () => {

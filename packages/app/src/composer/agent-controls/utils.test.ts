@@ -259,6 +259,18 @@ describe("resolveAgentModelSelection", () => {
     expect(selection.displayThinking).toBe("Low");
   });
 
+  it("keeps the original runtime ID when showing a compact Claude name", () => {
+    const selection = resolveAgentModelSelection({
+      models: null,
+      runtimeModelId: "claude-fable-5-2",
+      configuredModelId: null,
+      runtimeThinkingOptionId: null,
+      explicitThinkingOptionId: null,
+    });
+    expect(selection.activeModelId).toBe("claude-fable-5-2");
+    expect(selection.displayModel).toBe("Fable 5.2");
+  });
+
   it("shows the agent's own model when the catalog does not list it", () => {
     const selection = resolveAgentModelSelection({
       models: [

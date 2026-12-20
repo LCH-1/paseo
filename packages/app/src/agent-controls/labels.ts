@@ -12,6 +12,18 @@ function sentenceCase(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1).toLowerCase();
 }
 
+// A restored session can reference a model missing from the current account's catalog.
+export function formatModelLabel(label: string): string {
+  const match =
+    /^claude-(fable|opus|sonnet|haiku|mythos)-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?(\[1m\])?$/i.exec(
+      label,
+    );
+  if (!match) return label;
+  const [, family, major, minor, extended] = match;
+  const version = minor ? major + "." + minor : major;
+  return sentenceCase(family) + " " + version + (extended ? " 1M" : "");
+}
+
 function splitCompactLabel(value: string, splitHyphen: boolean): string {
   const separatorPattern = splitHyphen ? /[_-]+/g : /_+/g;
 
