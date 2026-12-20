@@ -159,7 +159,7 @@ export function UsageGauges({
     groups.set(id, group);
   }
   return (
-    <Tooltip delayDuration={250}>
+    <Tooltip delayDuration={250} mouseHoverOnly>
       <TooltipTrigger asChild>
         <Pressable
           testID="sidebar-usage"

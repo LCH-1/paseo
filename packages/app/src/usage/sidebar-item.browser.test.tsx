@@ -2,6 +2,10 @@ import React, { act, Profiler, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { View } from "react-native";
+import {
+  PointerCapabilitiesProvider,
+  createPointerCapabilitiesSource,
+} from "@/hooks/pointer-capabilities";
 import { i18n } from "@/i18n/i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PinnedUsageSource, UsageSidebarItemState } from "./pinned";
@@ -296,4 +300,34 @@ it("keeps a separate gauge per account and groups icons even on narrow sidebars"
   expect(meters).toHaveLength(3);
   for (const meter of meters) expect(meter.getBoundingClientRect().width).toBeGreaterThan(0);
   expect(container.textContent).not.toContain("31%");
+});
+
+it("shows account percentages on mouse hover even when the display reports no fine pointer", async () => {
+  const onPress = vi.fn();
+  const accounts = [makeSource("0%"), { ...makeSource("84%"), key: "claude:second" }];
+  const container = mount(
+    <PointerCapabilitiesProvider value={createPointerCapabilitiesSource(null)}>
+      <UsageGauges sources={accounts} label="Usage" errorLabel="Error" onPress={onPress} />
+    </PointerCapabilitiesProvider>,
+  );
+  const meter = container.querySelector<HTMLElement>('[data-testid="sidebar-usage-meter"]')!;
+  const details = () =>
+    document.querySelector<HTMLElement>('[data-testid="sidebar-usage-details"]');
+  const pointer = (type: string, pointerType: string) =>
+    act(() => {
+      meter.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType }));
+    });
+  pointer("pointerover", "touch");
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  expect(details()).toBeNull();
+  pointer("pointerout", "touch");
+  pointer("pointerover", "mouse");
+  await expect.poll(() => details()?.textContent).toContain("84%");
+  expect(details()?.textContent).toContain("0%");
+  expect(onPress).not.toHaveBeenCalled();
+  pointer("pointerout", "mouse");
+  await expect.poll(details).toBeNull();
+  act(() => meter.click());
+  expect(onPress).toHaveBeenCalledOnce();
+  expect(details()).toBeNull();
 });
