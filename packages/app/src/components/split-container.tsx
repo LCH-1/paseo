@@ -51,6 +51,7 @@ import type { WorkspacePaneContentModel } from "@/screens/workspace/workspace-pa
 import { WorkspacePanelHost } from "@/screens/workspace/workspace-panel-host";
 import {
   WorkspaceDesktopTabsRow,
+  paneTabKeyboardProps,
   useWorkspaceNewTabKeyboardAction,
   type WorkspaceDesktopTabRowItem,
 } from "@/screens/workspace/workspace-desktop-tabs-row";
@@ -957,7 +958,7 @@ const SplitPaneView = memo(function SplitPaneView({
             >
               <WorkspaceDesktopTabsRow
                 paneId={pane.id}
-                isFocused={isFocused && isWorkspaceFocused}
+                {...paneTabKeyboardProps(isFocused && isWorkspaceFocused)}
                 tabs={desktopTabRowItems}
                 normalizedServerId={normalizedServerId}
                 normalizedWorkspaceId={normalizedWorkspaceId}
@@ -974,7 +975,6 @@ const SplitPaneView = memo(function SplitPaneView({
                 onCloseOtherTabs={handleCloseOtherTabs}
                 onCreateNewTab={onCreateNewTab}
                 onReorderTabs={handleReorderTabs}
-                ownsKeyboardShortcuts={false}
                 externalDndContext
                 activeDragTabId={activeDragTabId}
                 tabDropPreviewIndex={

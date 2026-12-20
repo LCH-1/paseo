@@ -8,6 +8,7 @@ import type { WorkspaceTabDescriptor } from "./workspace-tabs-types";
 import type { WorkspaceTabPresentation } from "./workspace-tab-presentation";
 import {
   WorkspaceDesktopTabsRow,
+  paneTabKeyboardProps,
   type WorkspaceDesktopTabRowItem,
   type WorkspaceDesktopTabsRowProps,
 } from "./workspace-desktop-tabs-row";
@@ -232,6 +233,19 @@ async function firstFrames(host: HTMLElement): Promise<number[]> {
   }
   return counts;
 }
+
+it("keeps navigation on the focused rail when the pane owns the new-tab shortcut", () => {
+  expect(paneTabKeyboardProps(true)).toEqual({
+    isFocused: true,
+    ownsKeyboardShortcuts: true,
+    ownsNewTabShortcut: false,
+  });
+  expect(paneTabKeyboardProps(false)).toEqual({
+    isFocused: false,
+    ownsKeyboardShortcuts: false,
+    ownsNewTabShortcut: false,
+  });
+});
 
 it("paints measured tabs immediately and retains them through the first returned frames", async () => {
   const host = document.createElement("div");

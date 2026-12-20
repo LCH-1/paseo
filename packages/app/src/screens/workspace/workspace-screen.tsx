@@ -147,6 +147,7 @@ import {
 } from "@/screens/workspace/use-workspace-tab-rename";
 import {
   WorkspaceDesktopTabsRow,
+  paneTabKeyboardProps,
   useWorkspaceNewTabKeyboardAction,
   type WorkspaceDesktopTabRowItem,
 } from "@/screens/workspace/workspace-desktop-tabs-row";
@@ -3375,8 +3376,7 @@ function WorkspaceScreenContent({
           <NewTabLauncherProvider value={newTabLauncher}>
             <WorkspaceDesktopTabsRow
               paneId={focusedPaneIdOrUndefined}
-              ownsKeyboardShortcuts={false}
-              isFocused={isRouteFocused}
+              {...paneTabKeyboardProps(isRouteFocused)}
               tabs={desktopTabRowItems}
               normalizedServerId={normalizedServerId}
               normalizedWorkspaceId={normalizedWorkspaceId}

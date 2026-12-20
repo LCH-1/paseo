@@ -581,6 +581,7 @@ export interface WorkspaceDesktopTabsRowProps {
   paneId?: string;
   isFocused?: boolean;
   ownsKeyboardShortcuts?: boolean;
+  ownsNewTabShortcut?: boolean;
   tabs: WorkspaceDesktopTabRowItem[];
   normalizedServerId: string;
   normalizedWorkspaceId: string;
@@ -1119,6 +1120,12 @@ export function useWorkspaceNewTabKeyboardAction({
   useActionHandler("paseo/workspace.tab.menu.open", createNewTab, { scope: actionScope });
 }
 
+// The pane already handles the new-tab menu. Its focused rail still owns
+// navigation and close shortcuts, including those provided by tab plugins.
+export function paneTabKeyboardProps(isFocused: boolean) {
+  return { isFocused, ownsKeyboardShortcuts: isFocused, ownsNewTabShortcut: false };
+}
+
 export function WorkspaceDesktopTabsRow(props: WorkspaceDesktopTabsRowProps) {
   const [presentations, setPresentations] = useState(
     () => new Map<string, WorkspaceTabPresentation>(),
@@ -1327,8 +1334,13 @@ function useRetainedRailWidth(availableWidth: number | undefined, retainedPanelA
   return retainedPanelActive ? railWidth : retainedWidth.current;
 }
 
-function ownsRowActions(ownsKeys: boolean, active: boolean, globalDraft: boolean) {
-  return ownsKeys && active && !globalDraft;
+function ownsRowActions(
+  ownsKeys: boolean,
+  active: boolean,
+  globalDraft: boolean,
+  ownsNewTab?: boolean,
+) {
+  return ownsKeys && ownsNewTab !== false && active && !globalDraft;
 }
 
 function ResolvedWorkspaceDesktopTabsRow({
@@ -1338,6 +1350,7 @@ function ResolvedWorkspaceDesktopTabsRow({
   paneId,
   isFocused = false,
   ownsKeyboardShortcuts = isFocused,
+  ownsNewTabShortcut,
   tabs,
   expectedTabKeys,
   normalizedServerId,
@@ -1546,6 +1559,7 @@ function ResolvedWorkspaceDesktopTabsRow({
       ownsKeyboardShortcuts,
       retainedPanelActive,
       globalDraftContext,
+      ownsNewTabShortcut,
     ),
     createNewTab,
   });
