@@ -124,6 +124,14 @@ describe("sidebar activity sessions", () => {
     expect(groups([reviewed, completed])).toEqual({ running: [], unreviewed: [completed] });
   });
 
+  it("distinguishes a Codex shell from a live turn or child", () => {
+    const shell = session({ id: "shell", provider: "codex", backgroundWork: { count: 1 } });
+    expect(groups([shell]).running).toEqual([]);
+    expect(groups([{ ...shell, turn: openTurn }]).running).toHaveLength(1);
+    expect(groups([{ ...shell, familyRunning: true }]).running).toHaveLength(1);
+    expect(groups([{ ...shell, provider: "claude" }]).running).toHaveLength(1);
+  });
+
   it("uses the open turn instead of stale lifecycle status", () => {
     const working = session({ id: "working", status: "idle", turn: openTurn });
     const stale = session({ id: "stale", status: "running" });

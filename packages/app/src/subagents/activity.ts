@@ -1,6 +1,15 @@
 import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
-import { isAgentRunning } from "@getpaseo/protocol/agent-state-bucket";
+import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
 import type { Agent } from "@/stores/session-store";
+
+// Codex reports surviving shell processes here. They stay visible in the
+// background track, but only open turns and live children keep its tabs running.
+export function hasRunningAgentWork(agent: Pick<Agent, "provider" | "turn" | "backgroundWork">) {
+  return (
+    agent.turn.phase === "open" ||
+    (agent.provider !== "codex" && countedBackgroundWork(agent.backgroundWork) > 0)
+  );
+}
 
 const EMPTY_AGENTS: ReadonlyMap<string, Agent> = new Map();
 const cache = new WeakMap<
@@ -45,10 +54,7 @@ export function getRunningAgentFamilies(
     }
   };
   for (const agent of directory.values()) {
-    if (
-      agent.turn.phase === "open" ||
-      isAgentRunning({ status: null, backgroundWork: agent.backgroundWork })
-    ) {
+    if (hasRunningAgentWork(agent)) {
       addFamily(agent.id);
     }
   }

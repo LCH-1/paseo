@@ -77,6 +77,22 @@ describe("running agent families", () => {
     startedAt: null,
     cancellationRequestId: null,
   };
+  it("does not promote a finished Codex turn with a lingering shell to a running family", () => {
+    const parent = makeAgent({ id: "parent" });
+    const child = makeAgent({
+      id: "child",
+      parentAgentId: parent.id,
+      backgroundWork: { count: 1 },
+    });
+    const directory = new Map([
+      [parent.id, parent],
+      [child.id, child],
+    ]);
+    expect([...getRunningAgentFamilies(directory, new Map(), SERVER_ID)]).toEqual([]);
+    const active = new Map(directory).set(child.id, { ...child, turn: open });
+    expect(getRunningAgentFamilies(active, new Map(), SERVER_ID).has(parent.id)).toBe(true);
+  });
+
   it("uses the running count from a Claude host before its child list arrives", () => {
     const descriptors = new Map();
     const agent = makeAgent({
