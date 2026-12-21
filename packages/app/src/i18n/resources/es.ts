@@ -174,6 +174,8 @@ export const es: TranslationResources = {
       accessibilityLabel: "Agente de mensajes...",
       terminalAccessibilityLabel: "Terminal prompt",
       fullscreen: "Pantalla completa",
+      resize:
+        "Altura del mensaje · Arrastra o usa ↑↓, haz doble clic o pulsa Intro para volver a la altura automática",
       exitFullscreen: "Salir de pantalla completa",
       focusHint: "{{shortcut}}para enfocar",
       addAttachment: "Agregar archivo adjunto",

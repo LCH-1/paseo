@@ -174,6 +174,8 @@ export const ru: TranslationResources = {
       accessibilityLabel: "Написать агенту...",
       terminalAccessibilityLabel: "Terminal prompt",
       fullscreen: "Полный экран",
+      resize:
+        "Высота поля ввода · Перетащите или нажмите ↑↓, двойной щелчок или Enter вернёт автоматическую высоту",
       exitFullscreen: "Выйти из полноэкранного режима",
       focusHint: "{{shortcut}}, для фокуса",
       addAttachment: "Добавить вложение",

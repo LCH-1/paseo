@@ -173,6 +173,7 @@ export const ko: TranslationResources = {
       accessibilityLabel: "에이전트에게 메시지...",
       terminalAccessibilityLabel: "터미널 프롬프트",
       fullscreen: "전체 화면",
+      resize: "입력창 높이 조절 · 드래그하거나 ↑↓ 키로 조절, 더블클릭 또는 Enter로 자동 높이 복원",
       exitFullscreen: "전체 화면 종료",
       focusHint: "{{shortcut}}로 포커스",
       addAttachment: "첨부 추가",

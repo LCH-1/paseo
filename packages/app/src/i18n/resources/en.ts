@@ -171,6 +171,7 @@ export const en = {
       accessibilityLabel: "Message agent...",
       terminalAccessibilityLabel: "Terminal prompt",
       fullscreen: "Fullscreen",
+      resize: "Resize composer · Drag or use ↑↓, double-click or press Enter for automatic height",
       exitFullscreen: "Exit fullscreen",
       focusHint: "{{shortcut}} to focus",
       addAttachment: "Add attachment",

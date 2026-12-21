@@ -173,6 +173,8 @@ export const ar: TranslationResources = {
       accessibilityLabel: "وكيل الرسائل...",
       terminalAccessibilityLabel: "Terminal prompt",
       fullscreen: "ملء الشاشة",
+      resize:
+        "ارتفاع حقل الكتابة · اسحب أو استخدم ↑↓، وانقر مرتين أو اضغط Enter لاستعادة الارتفاع التلقائي",
       exitFullscreen: "الخروج من ملء الشاشة",
       focusHint: "{{shortcut}}للتركيز",
       addAttachment: "إضافة مرفق",

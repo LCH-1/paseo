@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type ReactNode, type Ref } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { View, type ViewProps } from "react-native";
 import Maximize2 from "lucide-react-native/icons/maximize-2";
 import Minimize2 from "lucide-react-native/icons/minimize-2";
@@ -16,6 +16,109 @@ import {
 import { StyleSheet } from "react-native-unistyles";
 import { useComposerFullscreenExit } from "./fullscreen-exit";
 import { resolveGlyphRailOffset } from "./state";
+
+interface ResizeControl {
+  min: number;
+  max: number;
+  height: number;
+  readHeight: () => number;
+  resize: (height: number | undefined) => void;
+}
+
+function ComposerGrip({ control }: { control: ResizeControl }) {
+  const { t } = useTranslation();
+  const label = t("composer.input.resize");
+  const drag = useRef<{ id: number; y: number; height: number; moved?: boolean } | null>(null);
+  const [active, setActive] = useState(false);
+  const handlers = useMemo<React.HTMLAttributes<HTMLDivElement>>(
+    () => ({
+      style: {
+        position: "absolute",
+        top: -5,
+        left: "50%",
+        transform: "translateX(-50%)",
+        width: 84,
+        height: 22,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        cursor: "ns-resize",
+        touchAction: "none",
+        userSelect: "none",
+        borderRadius: 8,
+      },
+      onPointerEnter: () => setActive(true),
+      onPointerLeave: () => {
+        if (!drag.current) setActive(false);
+      },
+      onPointerDown: (event) => {
+        if (!event.isPrimary || event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        drag.current = { id: event.pointerId, y: event.clientY, height: control.readHeight() };
+      },
+      onPointerMove: (event) => {
+        const start = drag.current;
+        if (!start || event.pointerId !== start.id) return;
+        const dy = start.y - event.clientY;
+        if (!start.moved && Math.abs(dy) < 3) return;
+        start.moved = true;
+        control.resize(start.height + dy);
+      },
+      onLostPointerCapture: () => {
+        drag.current = null;
+        setActive(false);
+      },
+      onDoubleClick: (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        control.resize(undefined);
+      },
+      onKeyDown: (event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
+        switch (event.key) {
+          case "ArrowUp":
+            control.resize(control.readHeight() + 24);
+            break;
+          case "ArrowDown":
+            control.resize(control.readHeight() - 24);
+            break;
+          case "Home":
+            control.resize(control.min);
+            break;
+          case "End":
+            control.resize(control.max);
+            break;
+          case "Enter":
+            control.resize(undefined);
+            break;
+          default:
+            return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+      },
+    }),
+    [control],
+  );
+  return (
+    <div
+      data-testid="composer-resize"
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label={label}
+      title={label}
+      aria-valuemin={control.min}
+      aria-valuemax={control.max}
+      aria-valuenow={control.height}
+      tabIndex={0}
+      {...handlers}
+    >
+      <View pointerEvents="none" style={[styles.grip, { opacity: active ? 0.95 : 0.48 }]} />
+    </div>
+  );
+}
 
 function keepEditorFocused(event: import("react-native").PointerEvent) {
   if (isWeb) event.preventDefault();
@@ -39,6 +142,7 @@ export function ComposerInputPresentation({
   inputWrapperRef,
   inputWrapperStyle,
   inputPointerEvents,
+  resizeControl,
   attachmentSlot,
   showFullscreenButton,
   onEnter,
@@ -55,6 +159,7 @@ export function ComposerInputPresentation({
   inputWrapperRef: Ref<View>;
   inputWrapperStyle: ViewProps["style"];
   inputPointerEvents: ViewProps["pointerEvents"];
+  resizeControl?: ResizeControl;
   attachmentSlot: ReactNode;
   showFullscreenButton: boolean;
   onEnter: () => void;
@@ -131,6 +236,9 @@ export function ComposerInputPresentation({
           </View>
           {/* Keep the agent controls mounted for composer commands in fullscreen. */}
           {toolbar}
+          {!fullscreen && inputPointerEvents !== "none" && resizeControl ? (
+            <ComposerGrip control={resizeControl} />
+          ) : null}
         </View>
       </ComposerFullscreenBody>
       {fullscreen ? (
@@ -145,6 +253,7 @@ export function ComposerInputPresentation({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  grip: { width: 36, height: 4, borderRadius: 4, backgroundColor: theme.colors.foregroundMuted },
   inline: { flexShrink: 1, position: "relative" },
   inlineTextSurface: { flexShrink: 1, position: "relative" },
   iconButton: {

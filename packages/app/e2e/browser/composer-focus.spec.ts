@@ -308,6 +308,53 @@ test.describe("touch screen wide enough for the desktop layout", () => {
     hasTouch: true,
   });
 
+  test("touch dragging the composer grip respects compact bounds and resets after send", async ({
+    page,
+  }) => {
+    await resizeComposerViewport(page, "portrait");
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "composer-touch-resize-",
+      title: "Touch resize",
+    });
+    try {
+      await openAgentRoute(page, agent);
+      const editor = composerLocator(page);
+      const draft = "긴 초안입니다.\n".repeat(40);
+      await editor.fill(draft);
+      const height = () => editor.evaluate((el) => el.clientHeight);
+      await expect.poll(height).toBe(160);
+      const grip = page.getByTestId("composer-resize").filter({ visible: true });
+      await expect(grip).toBeVisible();
+      const box = await grip.boundingBox();
+      if (!box) throw new Error("Missing resize grip");
+      const x = box.x + box.width / 2,
+        y = box.y + box.height / 2;
+      const cdp = await page.context().newCDPSession(page);
+      try {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x, y: y - 340 }],
+        });
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      } finally {
+        await cdp.detach();
+      }
+      await expect.poll(height).toBeGreaterThan(300);
+      expect(await height()).toBeLessThanOrEqual(422);
+      await expectComposerDraft(page, draft);
+      await resizeComposerViewport(page, "short");
+      await expect.poll(height).toBeLessThanOrEqual(195);
+      await resizeComposerViewport(page, "portrait");
+      await expect.poll(height).toBeGreaterThan(300);
+      await submitMessageWithButton(page, "Resize and submit");
+      await expectComposerDraft(page, "");
+      await expect.poll(height).toBeLessThan(100);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("remounting an inline composer does not restore focus on touch", async ({ page }) => {
     const agent = await seedMockAgentWorkspace({
       repoPrefix: "composer-touch-remount-",
@@ -469,6 +516,61 @@ test("closing compact panels keeps the composer unfocused and preserves its draf
         await expectWorkspaceHeaderVisible(page);
       });
     }
+  } finally {
+    await agent.cleanup();
+  }
+});
+
+test("dragging the composer grip resizes a long draft without losing focus or selection", async ({
+  page,
+}) => {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "composer-resize-",
+    title: "Resize draft",
+    initialPrompt: "Ready",
+  });
+  try {
+    await agent.client.waitForFinish(agent.agentId, 15_000);
+    await openAgentRoute(page, agent);
+    const editor = composerLocator(page);
+    const grip = page.getByTestId("composer-resize").filter({ visible: true });
+    const draft = "한글 초안과 긴 단락 내용\n".repeat(90);
+    await editor.fill(draft);
+    await selectComposerDraftRange(page, 3, 8);
+    const height = () => editor.evaluate((el) => el.clientHeight);
+    await expect.poll(height).toBeGreaterThan(180);
+    const auto = await height();
+    const drag = async (delta: number) => {
+      const box = await grip.boundingBox();
+      if (!box) throw new Error("Missing resize grip");
+      const x = box.x + box.width / 2,
+        y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + delta, { steps: 5 });
+      await page.mouse.up();
+    };
+    await drag(-80);
+    await expect.poll(height).toBeGreaterThan(auto + 60);
+    await drag(170);
+    await expect.poll(height).toBeLessThan(auto - 60);
+    await expect(editor).toBeFocused();
+    expect(
+      await editor.evaluate((el) => [
+        (el as HTMLTextAreaElement).selectionStart,
+        (el as HTMLTextAreaElement).selectionEnd,
+      ]),
+    ).toEqual([3, 8]);
+    await grip.dblclick();
+    await expect.poll(height).toBe(auto);
+    await grip.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(height).toBe(auto - 24);
+    await page.keyboard.press("Enter");
+    await expect.poll(height).toBe(auto);
+    await expectComposerDraft(page, draft);
+    await editor.fill("짧은 글");
+    await expect.poll(height).toBeLessThan(100);
   } finally {
     await agent.cleanup();
   }

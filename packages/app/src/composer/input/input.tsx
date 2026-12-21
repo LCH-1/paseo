@@ -1156,6 +1156,78 @@ function computeIsDictationStartEnabled(
   return (isReadyForDictation ?? isConnected) && !disabled;
 }
 
+function useInlineResize({
+  composerHeight,
+  editingSession,
+  webTextareaRef,
+  windowHeight,
+  maxInputHeight,
+  isCompact,
+  readOnly,
+  disabled,
+}: {
+  composerHeight: ReturnType<typeof useComposerHeight>;
+  editingSession: ComposerEditingSession;
+  webTextareaRef: React.RefObject<HTMLElement | null>;
+  windowHeight: number;
+  maxInputHeight: number;
+  isCompact: boolean;
+  readOnly: boolean;
+  disabled: boolean;
+}) {
+  // Keep measuring the draft in automatic mode even while a user override is active.
+  // Switching back then needs no editor remount or change to the live text selection.
+  const [manualHeight, setManualHeight] = useState<number>();
+  useLayoutEffect(() => setManualHeight(undefined), [editingSession]);
+  const resizeLimit = Math.max(maxInputHeight, Math.floor(windowHeight * (isCompact ? 0.5 : 0.75)));
+  const inlineHeight = manualHeight === undefined ? undefined : Math.min(manualHeight, resizeLimit);
+  const composerHeightStyle = useMemo(
+    () =>
+      inlineHeight === undefined
+        ? composerHeight.style
+        : {
+            height: inlineHeight,
+            minHeight: MIN_INPUT_HEIGHT,
+            maxHeight: resizeLimit,
+          },
+    [inlineHeight, composerHeight.style, resizeLimit],
+  );
+  const isComposerScrollEnabled = inlineHeight !== undefined || composerHeight.scrollEnabled;
+
+  const restoreHeight = useCallback(() => setManualHeight(undefined), []);
+  const measuredHeight =
+    composerHeight.mode === "measured" ? composerHeight.style.height : undefined;
+  const resizeControl = useMemo<
+    React.ComponentProps<typeof ComposerInputPresentation>["resizeControl"]
+  >(
+    () =>
+      composerHeight.mode === "measured" && !readOnly && !disabled
+        ? {
+            min: MIN_INPUT_HEIGHT,
+            max: resizeLimit,
+            height: inlineHeight ?? Number(measuredHeight ?? MIN_INPUT_HEIGHT),
+            readHeight: () => webTextareaRef.current?.clientHeight || MIN_INPUT_HEIGHT,
+            resize: (next) =>
+              setManualHeight(
+                next === undefined
+                  ? undefined
+                  : Math.round(Math.max(MIN_INPUT_HEIGHT, Math.min(next, resizeLimit))),
+              ),
+          }
+        : undefined,
+    [
+      composerHeight.mode,
+      readOnly,
+      disabled,
+      resizeLimit,
+      inlineHeight,
+      measuredHeight,
+      webTextareaRef,
+    ],
+  );
+  return { composerHeightStyle, isComposerScrollEnabled, resizeControl, restoreHeight };
+}
+
 function resolveMaxInputHeight(windowHeight: number, compact: boolean): number {
   if (compact) return DEFAULT_MAX_INPUT_HEIGHT;
   if (!Number.isFinite(windowHeight) || windowHeight <= 0) return DEFAULT_MAX_INPUT_HEIGHT;
@@ -1498,7 +1570,18 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       onRenderedLinesChange: setRenderedLines,
       presentationKey: isFullscreen,
     });
-    const { style: composerHeightStyle, scrollEnabled: isComposerScrollEnabled } = composerHeight;
+
+    const { composerHeightStyle, isComposerScrollEnabled, resizeControl, restoreHeight } =
+      useInlineResize({
+        composerHeight,
+        editingSession,
+        webTextareaRef,
+        windowHeight,
+        maxInputHeight,
+        isCompact,
+        readOnly,
+        disabled,
+      });
     const intrinsicHeight = composerHeight.mode === "intrinsic" ? composerHeight.style : undefined;
     const measuredComposerHeight = composerHeight.mode === "measured" ? composerHeight : undefined;
     const updateComposerHeightForText = measuredComposerHeight?.onTextChange;
@@ -1827,8 +1910,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     ]);
 
     const minimizeInputHeight = useCallback(() => {
+      restoreHeight();
       resetComposerHeight?.();
-    }, [resetComposerHeight]);
+    }, [resetComposerHeight, restoreHeight]);
 
     const handleSendMessage = useCallback(() => {
       const liveValue = textInputRef.current?.getText() ?? valueRef.current;
@@ -2473,6 +2557,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           inputWrapperRef={inputWrapperRef}
           inputWrapperStyle={inputWrapperCombinedStyle}
           inputPointerEvents={surfacePresentation.input.pointerEvents}
+          resizeControl={resizeControl}
           attachmentSlot={attachmentSlot}
           showFullscreenButton={shouldShowFullscreenControl(
             isCompact,

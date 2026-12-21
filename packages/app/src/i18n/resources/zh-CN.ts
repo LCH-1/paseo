@@ -173,6 +173,7 @@ export const zhCN: TranslationResources = {
       accessibilityLabel: "给 Agent 发消息...",
       terminalAccessibilityLabel: "Terminal prompt",
       fullscreen: "全屏",
+      resize: "调整输入框高度 · 拖动或按 ↑↓，双击或按 Enter 恢复自动高度",
       exitFullscreen: "退出全屏",
       focusHint: "{{shortcut}} 聚焦",
       addAttachment: "添加附件",
