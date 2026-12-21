@@ -3,8 +3,12 @@ import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import type { LucideIcon } from "lucide-react-native";
+// oxlint-disable-next-line import/no-unassigned-import -- Preserve Metro module IDs for installed Suite 0.21.6 tab plugins.
+import "lucide-react-native/icons/arrow-right-to-line";
 import Copy from "lucide-react-native/icons/copy";
 import ExternalLink from "lucide-react-native/icons/external-link";
+// oxlint-disable-next-line import/no-unassigned-import -- Preserve Metro module IDs for installed Suite 0.21.6 tab plugins.
+import "lucide-react-native/icons/file-text";
 import Globe from "lucide-react-native/icons/globe";
 import { ContextMenuContent, ContextMenuItem } from "@/components/ui/context-menu";
 import { getIsElectron } from "@/constants/platform";
