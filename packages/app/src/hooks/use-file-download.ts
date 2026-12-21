@@ -20,7 +20,12 @@ export function useFileDownload({
   serverId,
   workspaceId,
   workspaceRoot,
-}: UseFileDownloadParams): (input: { fileName: string; path: string; cwd?: string }) => void {
+}: UseFileDownloadParams): (input: {
+  fileName: string;
+  path: string;
+  cwd?: string;
+  directory?: boolean;
+}) => void {
   const daemons = useHosts();
   const daemonProfile = useMemo(
     () => daemons.find((daemon) => daemon.serverId === serverId),
@@ -39,17 +44,26 @@ export function useFileDownload({
   const startDownload = useDownloadStore((state) => state.startDownload);
 
   return useCallback(
-    ({ fileName, path, cwd }) => {
+    ({ fileName, path, cwd, directory }) => {
       if (!workspaceScopeId) {
         return;
       }
+      const runtime = getHostRuntimeStore();
+      const client = runtime.getClient(serverId);
       void startDownload({
         serverId,
         scopeId: workspaceScopeId,
         fileName,
         path,
         daemonProfile,
-        activeConnectionId: getHostRuntimeStore().getSnapshot(serverId)?.activeConnectionId ?? null,
+        activeConnectionId: runtime.getSnapshot(serverId)?.activeConnectionId ?? null,
+        listFolder: directory
+          ? async (relativePath) => {
+              if (!cwd || !client || runtime.getClient(serverId) !== client)
+                throw new Error("Folder connection lost");
+              return client.listDirectory(cwd, relativePath);
+            }
+          : undefined,
         requestFileDownloadToken: (targetPath) => requestFileDownloadToken(targetPath, cwd),
         readFile: (targetPath, maxBytes) => requestFileBytes(targetPath, maxBytes, cwd),
       });

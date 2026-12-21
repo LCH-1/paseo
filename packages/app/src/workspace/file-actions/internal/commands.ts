@@ -29,13 +29,16 @@ export type WorkspaceFileActionFailure =
 export interface WorkspaceFileCommandsHost {
   workspaceRoot: string;
   /** Null when this client cannot reach the host's file manager. */
-  fileManager: { name: string; reveal: (absolutePath: string) => Promise<void> } | null;
+  fileManager: {
+    name: string;
+    reveal: (absolutePath: string, kind?: WorkspaceFileKind) => Promise<void>;
+  } | null;
   /** Null when this client cannot open files in the host's applications. */
   defaultApp: ((absolutePath: string) => Promise<void>) | null;
   writeClipboard: (text: string) => Promise<void>;
   notifyCopied: (what: "path" | "relativePath") => void;
   notifyFailure: (failure: WorkspaceFileActionFailure, cause?: unknown) => void;
-  download: (input: { cwd: string; path: string; fileName: string }) => void;
+  download: (input: { cwd: string; path: string; fileName: string; directory?: boolean }) => void;
   /** Resolves false when the entry is no longer in the workspace tree. */
   revealInFiles: (relativePath: string) => Promise<boolean>;
 }
@@ -46,7 +49,7 @@ export interface WorkspaceFileCommands {
   actionsFor: (path: string, kind: WorkspaceFileKind, surface?: "chat") => WorkspaceFileAction[];
   copyPath: (path: string) => Promise<void>;
   copyRelativePath: (path: string) => Promise<void>;
-  revealInFileManager: (path: string) => Promise<void>;
+  revealInFileManager: (path: string, kind?: WorkspaceFileKind) => Promise<void>;
   openInDefaultApp: (path: string) => Promise<void>;
   download: (path: string) => void;
   revealInFiles: (path: string) => Promise<void>;
@@ -86,9 +89,9 @@ export function createWorkspaceFileCommands(
       if (relativePath) await copy(relativePath, "relativePath");
     },
 
-    async revealInFileManager(path) {
+    async revealInFileManager(path, kind) {
       try {
-        await host.fileManager?.reveal(absolutePathOf(path));
+        await host.fileManager?.reveal(absolutePathOf(path), kind);
       } catch (cause) {
         host.notifyFailure("revealInFileManager", cause);
       }
@@ -120,11 +123,29 @@ export function createWorkspaceFileCommands(
     },
 
     actionsFor(path, kind, surface) {
-      if (surface === "chat" && kind === "file") {
+      if (surface === "chat") {
         return [
           host.fileManager
-            ? { id: "open-folder", run: () => void commands.revealInFileManager(path) }
-            : { id: "download", run: () => commands.download(path) },
+            ? { id: "open-folder", run: () => void commands.revealInFileManager(path, kind) }
+            : {
+                id: "download",
+                run: () => {
+                  if (kind === "file") return commands.download(path);
+                  const cwd = absolutePathOf(path).replace(/[\\/]+$/, "");
+                  const name = cwd.split(/[\\/]/).pop();
+                  if (
+                    !name ||
+                    name === "~" ||
+                    name === "." ||
+                    name === ".." ||
+                    /^[a-z]:$/i.test(cwd)
+                  ) {
+                    host.notifyFailure("outsideWorkspace");
+                    return;
+                  }
+                  host.download({ cwd, path: ".", fileName: name + ".zip", directory: true });
+                },
+              },
           { id: "copy-path", run: () => void commands.copyPath(path) },
         ];
       }

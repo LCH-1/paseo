@@ -1,3 +1,4 @@
+import type { ListFolder } from "./folder-archive";
 import { create } from "zustand";
 import { File as FSFile, Paths } from "expo-file-system";
 import * as LegacyFileSystem from "expo-file-system/legacy";
@@ -58,6 +59,7 @@ interface DownloadState {
     }>;
     /** Reads the whole file over the session socket; used when no direct HTTP endpoint is active. */
     readFile: (path: string, maxBytes: number) => Promise<{ bytes: Uint8Array; size: number }>;
+    listFolder?: ListFolder;
     saveFile?: typeof saveDownloadedBytes;
     fetchFile?: typeof fetch;
   }) => Promise<void>;
@@ -67,6 +69,22 @@ interface DownloadState {
   failDownload: (id: string, message: string) => void;
   dismissDownload: (id: string) => void;
   dismissAllCompleted: () => void;
+}
+
+function transferProgress(
+  start: number,
+  bytesWritten: number,
+  totalBytes: number,
+): DownloadProgress {
+  const elapsed = (Date.now() - start) / 1000;
+  const speed = elapsed > 0 ? bytesWritten / elapsed : 0;
+  return {
+    bytesWritten,
+    totalBytes,
+    percent: totalBytes ? bytesWritten / totalBytes : 1,
+    speed,
+    eta: speed ? (totalBytes - bytesWritten) / speed : 0,
+  };
 }
 
 function generateDownloadId(): string {
@@ -119,6 +137,7 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
     activeConnectionId,
     requestFileDownloadToken,
     readFile,
+    listFolder,
     saveFile = saveDownloadedBytes,
     fetchFile = fetch,
   }) => {
@@ -138,6 +157,24 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
     }));
 
     try {
+      if (listFolder) {
+        const { archiveFolder } = await import("./folder-archive");
+        const parts = await archiveFolder({
+          rootName: fileName.replace(/\.zip$/i, ""),
+          listFolder,
+          readFile,
+          cancelled: () => !get().downloads.has(id),
+          report(bytesWritten, totalBytes) {
+            get().updateProgress(
+              id,
+              transferProgress(download.startedAt, bytesWritten, totalBytes),
+            );
+          },
+        });
+        await saveFolderArchive(parts, fileName, saveFile);
+        get().completeDownload(id);
+        return;
+      }
       const tokenResponse = await requestFileDownloadToken(path);
       if (tokenResponse.error || !tokenResponse.token) {
         throw new Error(tokenResponse.error ?? i18n.t("downloads.requestTokenFailed"));
@@ -208,26 +245,12 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
           ? { headers: { Authorization: downloadTarget.authHeader } }
           : undefined,
         (data) => {
-          const now = Date.now();
           const { totalBytesWritten, totalBytesExpectedToWrite } = data;
-
-          if (totalBytesExpectedToWrite <= 0) {
-            return;
-          }
-
-          const percent = totalBytesWritten / totalBytesExpectedToWrite;
-          const elapsed = (now - downloadStartTime) / 1000;
-          const speed = elapsed > 0 ? totalBytesWritten / elapsed : 0;
-          const remaining = totalBytesExpectedToWrite - totalBytesWritten;
-          const eta = speed > 0 ? remaining / speed : 0;
-
-          get().updateProgress(id, {
-            percent,
-            bytesWritten: totalBytesWritten,
-            totalBytes: totalBytesExpectedToWrite,
-            speed,
-            eta,
-          });
+          if (totalBytesExpectedToWrite > 0)
+            get().updateProgress(
+              id,
+              transferProgress(downloadStartTime, totalBytesWritten, totalBytesExpectedToWrite),
+            );
         },
       );
 
@@ -408,6 +431,27 @@ async function fetchDownload(fetchFile: typeof fetch, url: string): Promise<Blob
  * Saves bytes read over the session. Web and Electron hand them to the browser's download
  * manager and return `null`; native writes the file and returns its URI for the share sheet.
  */
+async function saveFolderArchive(
+  parts: Uint8Array<ArrayBuffer>[] | null,
+  fileName: string,
+  saveFile: typeof saveDownloadedBytes,
+) {
+  if (!parts) return;
+  const mimeType = "application/zip";
+  if (isWeb) {
+    saveBrowserFile(new Blob(parts, { type: mimeType }), fileName);
+  } else {
+    const bytes = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
+    let offset = 0;
+    for (const part of parts) {
+      bytes.set(part, offset);
+      offset += part.length;
+    }
+    const uri = await saveFile({ fileName, bytes, mimeType });
+    if (uri !== null) await shareSavedFile(uri, mimeType, fileName);
+  }
+}
+
 async function saveDownloadedBytes({
   bytes,
   fileName,

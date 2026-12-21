@@ -25,10 +25,12 @@ const ICONS = {
 /** Rows for a menu surface that already holds the file's actions. */
 export function WorkspaceFileActionItems({
   actions,
+  directory = false,
   revealTargetName,
   testIDBase,
 }: {
   actions: readonly WorkspaceFileAction[];
+  directory?: boolean;
   revealTargetName: string | null;
   testIDBase: string;
 }): ReactElement {
@@ -38,7 +40,7 @@ export function WorkspaceFileActionItems({
     "reveal-in-files": t("workspace.fileActions.revealInFiles"),
     "reveal-in-file-manager": t("workspace.fileActions.revealIn", { target: revealTargetName }),
     "open-in-default-app": t("workspace.fileActions.openInDefaultApp"),
-    download: t("workspace.fileActions.download"),
+    download: t("workspace.fileActions.download") + (directory ? " (.zip)" : ""),
     "copy-path": t("workspace.fileActions.copyPath"),
     "copy-relative-path": t("workspace.fileActions.copyRelativePath"),
   };

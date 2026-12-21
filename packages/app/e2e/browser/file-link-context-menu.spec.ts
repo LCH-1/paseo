@@ -1,5 +1,7 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { mkdtemp, rm, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { unzipSync, strFromU8 } from "fflate";
 import { expect, test, type Page } from "../support/fixtures";
 import { commandCenterSection, openCommandCenter } from "../support/helpers/command-center";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -81,8 +83,13 @@ test("links in chat and file tabs offer file actions and reveal the file in File
     await dismissMenu(page);
 
     await replyLink(page, "data folder").click({ button: "right" });
-    await expectMenuItems(page, ["Reveal in Files", "Copy path", "Copy relative path"]);
-    await dismissMenu(page);
+    await expectMenuItems(page, ["Download (.zip)", "Copy path"]);
+    const zipReceived = page.waitForEvent("download", { timeout: 15000 });
+    await linkMenu(page).getByRole("menuitem", { name: "Download (.zip)" }).click();
+    const zip = await zipReceived;
+    expect(zip.suggestedFilename()).toBe("data.zip");
+    const archive = unzipSync(await readFile(await zip.path()));
+    expect(strFromU8(archive["data/report.csv"])).toBe("name,total\nalpha,1\n");
 
     await replyLink(page, "website").click({ button: "right" });
     await expectMenuItems(page, ["Open in default browser", "Copy link"]);
@@ -189,5 +196,40 @@ test("chat links classify internal, custom-scheme, and blocked URLs on web", asy
     expect(context.pages().length).toBe(pagesBeforeClick);
   } finally {
     await agent.cleanup();
+  }
+});
+
+test("outside inline folder links download a ZIP with Unicode paths", async ({ page }) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "paseo-zip-"));
+  try {
+    const folder = path.join(dir, "scl_wbs_원본");
+    await mkdir(path.join(folder, "하위"), { recursive: true });
+    await writeFile(path.join(folder, "하위", "파일.xlsx"), Buffer.from([0, 255, 1]));
+    const link = folder.replaceAll("\\", "/") + "/";
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "outside-folder-menu-",
+      title: "Outside directory",
+      initialPrompt: "Show folder",
+      featureValues: { mockAssistantResponse: "Folder: `" + link + "`" },
+    });
+    try {
+      await agent.client.waitForFinish(agent.agentId, 30_000);
+      await openAgentRoute(page, agent);
+      await page
+        .getByTestId("assistant-message")
+        .getByText(link, { exact: true })
+        .click({ button: "right", timeout: 10000 });
+      await expectMenuItems(page, ["Download (.zip)", "Copy path"]);
+      const received = page.waitForEvent("download", { timeout: 15000 });
+      await linkMenu(page).getByRole("menuitem", { name: "Download (.zip)" }).click();
+      const zip = await received;
+      expect(zip.suggestedFilename()).toBe("scl_wbs_원본.zip");
+      const result = unzipSync(await readFile(await zip.path()));
+      expect(Array.from(result["scl_wbs_원본/하위/파일.xlsx"])).toEqual([0, 255, 1]);
+    } finally {
+      await agent.cleanup();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

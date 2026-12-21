@@ -67,8 +67,12 @@ export function useWorkspaceFileActions({
         fileManager: fileManager
           ? {
               name: fileManager.label,
-              reveal: (filePath) =>
-                openDesktopTarget({ editorId: fileManager.id, workspacePath: root, filePath }),
+              reveal: (filePath, kind) =>
+                openDesktopTarget(
+                  kind === "directory"
+                    ? { editorId: fileManager.id, workspacePath: filePath }
+                    : { editorId: fileManager.id, workspacePath: root, filePath },
+                ),
             }
           : null,
         defaultApp: canOpenInDefaultApp ? openInDesktopDefaultApp : null,
@@ -80,7 +84,7 @@ export function useWorkspaceFileActions({
           toast.error(
             failure !== "copy" && cause instanceof Error ? cause.message : t(FAILURE_KEYS[failure]),
           ),
-        download: ({ cwd, path, fileName }) => downloadFile({ cwd, path, fileName }),
+        download: downloadFile,
         revealInFiles: (relativePath) => {
           onRevealInFiles?.();
           openExplorerSidebarView({

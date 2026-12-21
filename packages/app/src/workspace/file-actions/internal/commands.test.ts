@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createWorkspaceFileCommands, type WorkspaceFileCommandsHost } from "./commands";
 
 class FakeHost implements WorkspaceFileCommandsHost {
@@ -74,11 +74,27 @@ describe("chat file link actions", () => {
     expect(host.revealedInFileManager).toEqual([]);
   });
 
-  it("keeps directory links separate and never downloads a directory", () => {
-    const commands = createWorkspaceFileCommands(new FakeHost());
-    expect(commands.actionsFor("data", "directory", "chat").map((a) => a.id)).toEqual(
-      commands.actionsFor("data", "directory").map((a) => a.id),
-    );
+  it("downloads a remote directory with a trailing slash as a ZIP rooted at the selected folder", () => {
+    const host = new FakeHost();
+    host.fileManager = null;
+    const path = "/home/ubuntu/.paseo/uploads/scl_wbs_원본/";
+    const actions = createWorkspaceFileCommands(host).actionsFor(path, "directory", "chat");
+    expect(actions.map((a) => a.id)).toEqual(["download", "copy-path"]);
+    actions[0].run();
+    expect(host.downloads).toEqual([
+      { cwd: path.slice(0, -1), path: ".", fileName: "scl_wbs_원본.zip", directory: true },
+    ]);
+  });
+
+  it("opens the local directory itself and never downloads it", () => {
+    const host = new FakeHost();
+    const reveal = vi.fn(async () => {});
+    host.fileManager = { name: "Explorer", reveal };
+    const actions = createWorkspaceFileCommands(host).actionsFor("data", "directory", "chat");
+    expect(actions.map((a) => a.id)).toEqual(["open-folder", "copy-path"]);
+    actions[0].run();
+    expect(reveal).toHaveBeenCalledWith("/repo/data", "directory");
+    expect(host.downloads).toEqual([]);
   });
 });
 

@@ -1,3 +1,5 @@
+import { unzipSync, strToU8 } from "fflate";
+import { archiveFolder } from "./folder-archive";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
@@ -361,5 +363,73 @@ describe("download store transport selection", () => {
       message: "File transfer incomplete: expected 6 bytes, received 0.",
     });
     expect(saver.savedFiles).toEqual([]);
+  });
+});
+
+describe("chat folder ZIP", () => {
+  const options = {
+    rootName: "한글 폴더",
+    report: vi.fn(),
+    cancelled: () => false,
+    readFile: async () => ({ bytes: strToU8("abc"), size: 3 }),
+  };
+  it("retains the selected folder, nested files, empty directories and zero byte files", async () => {
+    const parts = await archiveFolder({
+      ...options,
+      listFolder: async (path) => {
+        if (path === ".")
+          return {
+            entries: [
+              { name: "비어 있음", kind: "directory", size: 0 },
+              { name: "하위", kind: "directory", size: 0 },
+            ],
+          };
+        if (path === "하위")
+          return {
+            entries: [
+              { name: "빈 파일", kind: "file", size: 0 },
+              { name: "보고서.xlsx", kind: "file", size: 3 },
+            ],
+          };
+        return { entries: [] };
+      },
+      readFile: async (path) =>
+        path === "하위/빈 파일" ? { bytes: new Uint8Array(0), size: 0 } : options.readFile(),
+    });
+    const data = unzipSync(new Uint8Array(await new Blob(parts ?? []).arrayBuffer()));
+    expect(Object.keys(data)).toEqual([
+      "한글 폴더/",
+      "한글 폴더/비어 있음/",
+      "한글 폴더/하위/",
+      "한글 폴더/하위/빈 파일",
+      "한글 폴더/하위/보고서.xlsx",
+    ]);
+    expect(data["한글 폴더/하위/보고서.xlsx"]).toEqual(strToU8("abc"));
+  });
+  it.each(["..", "a/b", "a\\b", "C:evil"])("rejects unsafe member %s", async (name) => {
+    await expect(
+      archiveFolder({
+        ...options,
+        listFolder: async () => ({ entries: [{ name, kind: "file", size: 3 }] }),
+      }),
+    ).rejects.toThrow("Invalid ZIP");
+  });
+  it("does not return partial data on changes or oversized files", async () => {
+    for (const size of [4, 129 * 1024 * 1024]) {
+      await expect(
+        archiveFolder({
+          ...options,
+          listFolder: async () => ({ entries: [{ name: "file", kind: "file", size }] }),
+        }),
+      ).rejects.toThrow(size === 4 ? "incomplete" : "limit");
+    }
+  });
+  it("bounds directory link cycles and stops on cancellation", async () => {
+    const listFolder = vi.fn(async () => ({
+      entries: [{ name: "loop", kind: "directory" as const, size: 0 }],
+    }));
+    expect(await archiveFolder({ ...options, listFolder, cancelled: () => true })).toBeNull();
+    expect(listFolder).not.toHaveBeenCalled();
+    await expect(archiveFolder({ ...options, listFolder })).rejects.toThrow("depth limit");
   });
 });

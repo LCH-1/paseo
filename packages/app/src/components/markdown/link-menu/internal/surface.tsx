@@ -103,6 +103,7 @@ function PathLinkMenu({ link }: { link: Extract<OpenedLink, { kind: "path" }> })
     <ContextMenuContent testID={TEST_ID} sheetTitle={shown.path}>
       <WorkspaceFileActionItems
         actions={actions}
+        directory={shown.kind === "directory"}
         revealTargetName={fileActions.revealTargetName}
         testIDBase={TEST_ID}
       />
