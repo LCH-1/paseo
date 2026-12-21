@@ -1050,21 +1050,17 @@ export function DiffSurface(props: DiffSurfaceProps) {
         {surface}
       </ContextMenuTrigger>
       <ContextMenuContent align="start" minWidth={180} testID="diff-source-context-menu">
-        <ContextMenuItem
-          disabled={!hasSelection}
-          onSelect={copySelectedSource}
-          testID="diff-source-copy-selection"
-        >
-          {t("common.actions.copy")}
-        </ContextMenuItem>
-        <ContextMenuItem
-          disabled={!contextHit}
-          onSelect={copyContextLine}
-          testID="diff-source-copy-line"
-        >
-          {t("common.actions.copyLine")}
-        </ContextMenuItem>
-        <ContextMenuSeparator />
+        {hasSelection ? (
+          <ContextMenuItem onSelect={copySelectedSource} testID="diff-source-copy-selection">
+            {t("common.actions.copy")}
+          </ContextMenuItem>
+        ) : null}
+        {contextHit ? (
+          <ContextMenuItem onSelect={copyContextLine} testID="diff-source-copy-line">
+            {t("common.actions.copyLine")}
+          </ContextMenuItem>
+        ) : null}
+        {hasSelection || contextHit ? <ContextMenuSeparator /> : null}
         <ContextMenuItem onSelect={selectAll} testID="diff-source-select-all">
           {t("common.actions.selectAll")}
         </ContextMenuItem>

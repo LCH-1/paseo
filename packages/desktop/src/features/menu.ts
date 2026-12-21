@@ -1,4 +1,4 @@
-import { app, Menu, BrowserWindow, ipcMain } from "electron";
+import { app, clipboard, Menu, BrowserWindow, ipcMain } from "electron";
 import { getActivePaseoBrowserWebContentsForHostWindow } from "./browser-webviews/index.js";
 
 interface ShowContextMenuInput {
@@ -196,7 +196,7 @@ export function setupApplicationMenu(options: ApplicationMenuOptions): void {
   applicationMenuOptions = options;
   rebuildApplicationMenu();
 
-  ipcMain.handle("paseo:menu:showContextMenu", (event, input?: ShowContextMenuInput) => {
+  ipcMain.handle("paseo:menu:showContextMenu", async (event, input?: ShowContextMenuInput) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) {
       return;
@@ -206,26 +206,12 @@ export function setupApplicationMenu(options: ApplicationMenuOptions): void {
       return;
     }
 
-    const contextMenu = Menu.buildFromTemplate([
-      {
-        label: "Copy",
-        role: "copy",
-        enabled: input.hasSelection === true,
-      },
-      {
-        label: "Paste",
-        role: "paste",
-      },
-      {
-        type: "separator",
-      },
-      {
-        label: "Select All",
-        role: "selectAll",
-      },
-    ]);
-
-    contextMenu.popup({ window: win });
+    const items: Electron.MenuItemConstructorOptions[] = [];
+    if (input.hasSelection) items.push({ role: "copy" });
+    if (await clipboard.has("text/plain").catch(() => true)) items.push({ role: "paste" });
+    items.push({ role: "selectAll" });
+    if (win.isDestroyed()) return;
+    Menu.buildFromTemplate(items).popup({ window: win });
   });
 
   // Disable the zoom accelerators while capturing a shortcut so combos like

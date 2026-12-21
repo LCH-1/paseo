@@ -281,40 +281,37 @@ function showBrowserWebviewContextMenu(
   contents: Electron.WebContents,
   params: Electron.ContextMenuParams,
 ): void {
-  const menu = Menu.buildFromTemplate([
-    ...buildStandardContextMenuItems(contents, params, {
-      httpOnlyLinks: true,
-      onOpenLink: (url) => {
-        void externalUrlOpener.open(url, { parentWindow: win }).catch((error) => {
-          log.warn("[browser-webview] failed to open context menu link", error);
+  const items = buildStandardContextMenuItems(contents, params, {
+    httpOnlyLinks: true,
+    onOpenLink: (url) => {
+      void externalUrlOpener.open(url, { parentWindow: win }).catch((error) => {
+        log.warn("[browser-webview] failed to open context menu link", error);
+      });
+    },
+  });
+  if (!app.isPackaged) {
+    if (items.length) items.push({ type: "separator" });
+    items.push({
+      label: "Inspect Element",
+      click: () => {
+        log.info("[browser-devtools] inspect-element.request", {
+          webContentsId: contents.id,
+          browserId: getPaseoBrowserIdForWebContents(contents),
+          x: params.x,
+          y: params.y,
+          isDevToolsOpened: contents.isDevToolsOpened(),
+        });
+        contents.openDevTools({ mode: "detach" });
+        contents.inspectElement(params.x, params.y);
+        log.info("[browser-devtools] inspect-element.done", {
+          webContentsId: contents.id,
+          isDevToolsOpened: contents.isDevToolsOpened(),
         });
       },
-    }),
-    ...(app.isPackaged
-      ? []
-      : [
-          { type: "separator" as const },
-          {
-            label: "Inspect Element",
-            click: () => {
-              log.info("[browser-devtools] inspect-element.request", {
-                webContentsId: contents.id,
-                browserId: getPaseoBrowserIdForWebContents(contents),
-                x: params.x,
-                y: params.y,
-                isDevToolsOpened: contents.isDevToolsOpened(),
-              });
-              contents.openDevTools({ mode: "detach" });
-              contents.inspectElement(params.x, params.y);
-              log.info("[browser-devtools] inspect-element.done", {
-                webContentsId: contents.id,
-                isDevToolsOpened: contents.isDevToolsOpened(),
-              });
-            },
-          },
-        ]),
-  ]);
-  menu.popup({ window: win });
+    });
+  }
+  if (!items.length) return;
+  Menu.buildFromTemplate(items).popup({ window: win });
 }
 
 function getBrowserPopupWindowOptions(

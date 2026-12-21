@@ -527,6 +527,56 @@ describe("window-manager", () => {
       editFlags: { canCut: false },
     } as never;
 
+    function rows(params: Partial<Electron.ContextMenuParams>) {
+      return buildStandardContextMenuItems(
+        fakeContents,
+        { ...(baseParams as object), ...params } as Electron.ContextMenuParams,
+        { onOpenLink: vi.fn() },
+      ).map((item) => item.label ?? item.role ?? item.type);
+    }
+    it("shows image actions only, even with a stale selection", () => {
+      expect(
+        rows({
+          hasImageContents: true,
+          srcURL: "https://example.test/a.png",
+          selectionText: "old",
+        }),
+      ).toEqual(["Copy Image", "Save Image As…"]);
+    });
+    it("retains a distinct destination for a linked image without repeating the same image URL", () => {
+      const image = { hasImageContents: true, srcURL: "https://example.test/a.png" };
+      expect(rows({ ...image, linkURL: image.srcURL })).toEqual(["Copy Image", "Save Image As…"]);
+      expect(rows({ ...image, linkURL: "https://example.test/details" })).toEqual([
+        "Copy Image",
+        "Save Image As…",
+        "separator",
+        "Open Link in Browser",
+        "Copy Link Address",
+      ]);
+    });
+    it("omits empty menus and limits non-editable text to a real selection", () => {
+      expect(rows({})).toEqual([]);
+      expect(
+        rows({ selectionText: "text", editFlags: { canCopy: true } as Electron.EditFlags }),
+      ).toEqual(["copy"]);
+      expect(rows({ linkURL: "https://example.test", selectionText: "text" })).toEqual([
+        "Open Link in Browser",
+        "Copy Link Address",
+      ]);
+    });
+    it("only offers available edits and distinct spelling fixes", () => {
+      const editable = {
+        isEditable: true,
+        editFlags: { canPaste: true, canSelectAll: true } as Electron.EditFlags,
+      };
+      expect(rows(editable)).toEqual(["paste", "selectAll"]);
+      expect(
+        rows({ ...editable, misspelledWord: "bad", dictionarySuggestions: ["good", "good"] }),
+      ).toEqual(["good", "Add to Dictionary", "separator", "paste", "selectAll"]);
+      expect(
+        rows({ ...editable, editFlags: { canCut: true, canCopy: true } as Electron.EditFlags }),
+      ).toEqual(["cut", "copy"]);
+    });
     it("routes web, custom-scheme, and internal paseo:// links through onOpenLink in main window", () => {
       const opened: string[] = [];
       const onOpenLink = (url: string) => opened.push(url);

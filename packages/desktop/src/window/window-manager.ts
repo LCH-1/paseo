@@ -375,77 +375,70 @@ export function buildStandardContextMenuItems(
 ): MenuItemConstructorOptions[] {
   const items: MenuItemConstructorOptions[] = [];
 
-  if (params.misspelledWord) {
-    if (params.dictionarySuggestions.length > 0) {
-      for (const suggestion of params.dictionarySuggestions) {
-        items.push({
-          label: suggestion,
-          click: () => contents.replaceMisspelling(suggestion),
-        });
-      }
-    } else {
-      items.push({ label: "No suggestions", enabled: false });
-    }
-    items.push({ type: "separator" });
-    items.push({
-      label: "Add to Dictionary",
-      click: () => contents.session.addWordToSpellCheckerDictionary(params.misspelledWord),
-    });
-    items.push({ type: "separator" });
+  const image = Boolean(params.hasImageContents && params.srcURL);
+  if (image) {
+    items.push(
+      {
+        label: "Copy Image",
+        click: () => contents.copyImageAt(params.x, params.y),
+      },
+      {
+        label: "Save Image As…",
+        click: () => contents.downloadURL(params.srcURL),
+      },
+    );
   }
 
-  if (params.linkURL) {
+  if (params.linkURL && (!image || params.linkURL !== params.srcURL)) {
     const classified = classifyLink(params.linkURL);
     const allowedLink =
       classified.kind === "web" ||
       (!options.httpOnlyLinks &&
         (classified.kind === "external-protocol" || classified.kind === "internal"));
     if (allowedLink) {
-      const openLabel = getContextMenuOpenLinkLabel(classified.kind);
-      if (options.onOpenLink) {
-        const targetUrl = classified.url;
-        const onOpenLink = options.onOpenLink;
+      if (image) items.push({ type: "separator" });
+      const onOpenLink = options.onOpenLink;
+      if (onOpenLink) {
         items.push({
-          label: openLabel,
-          click: () => {
-            onOpenLink(targetUrl);
-          },
+          label: getContextMenuOpenLinkLabel(classified.kind),
+          click: () => onOpenLink(classified.url),
         });
       }
-      items.push({
-        label: "Copy Link Address",
-        click: () => clipboard.writeText(classified.url),
-      });
-      items.push({ type: "separator" });
+      items.push({ label: "Copy Link Address", click: () => clipboard.writeText(classified.url) });
     }
   }
+  if (items.length) return items;
 
-  if (params.hasImageContents && params.srcURL) {
-    items.push({
-      label: "Copy Image",
-      click: () => contents.copyImageAt(params.x, params.y),
-    });
-    items.push({
-      label: "Save Image As…",
-      click: () => contents.downloadURL(params.srcURL),
-    });
-    items.push({ type: "separator" });
+  if (!params.isEditable) {
+    if (params.selectionText && params.editFlags.canCopy) items.push({ role: "copy" });
+    return items;
   }
 
-  if (params.isEditable) {
-    items.push({ role: "cut", enabled: params.editFlags.canCut });
-    items.push({ role: "copy", enabled: params.editFlags.canCopy });
-    items.push({ role: "paste", enabled: params.editFlags.canPaste });
-    items.push({ type: "separator" });
-    items.push({ role: "selectAll" });
-  } else {
-    items.push({ role: "copy", enabled: params.selectionText.length > 0 });
-    items.push({ role: "paste" });
-    items.push({ type: "separator" });
-    items.push({ role: "selectAll" });
+  return editableContextMenuItems(contents, params);
+}
+
+function editableContextMenuItems(
+  contents: WebContents,
+  params: Electron.ContextMenuParams,
+): MenuItemConstructorOptions[] {
+  const items: MenuItemConstructorOptions[] = [];
+  if (params.misspelledWord) {
+    for (const suggestion of new Set(params.dictionarySuggestions)) {
+      items.push({ label: suggestion, click: () => contents.replaceMisspelling(suggestion) });
+    }
+    items.push({
+      label: "Add to Dictionary",
+      click: () => contents.session.addWordToSpellCheckerDictionary(params.misspelledWord),
+    });
   }
 
-  return items;
+  const edits: MenuItemConstructorOptions[] = [];
+  if (params.editFlags.canCut) edits.push({ role: "cut" });
+  if (params.editFlags.canCopy) edits.push({ role: "copy" });
+  if (params.editFlags.canPaste) edits.push({ role: "paste" });
+  if (params.editFlags.canSelectAll) edits.push({ role: "selectAll" });
+  if (items.length && edits.length) items.push({ type: "separator" });
+  return [...items, ...edits];
 }
 
 export function setupDefaultContextMenu(
@@ -453,9 +446,9 @@ export function setupDefaultContextMenu(
   options: StandardContextMenuOptions = {},
 ): void {
   win.webContents.on("context-menu", (_event, params) => {
-    const menu = Menu.buildFromTemplate(
-      buildStandardContextMenuItems(win.webContents, params, options),
-    );
+    const items = buildStandardContextMenuItems(win.webContents, params, options);
+    if (!items.length) return;
+    const menu = Menu.buildFromTemplate(items);
     menu.popup({ window: win });
   });
 }

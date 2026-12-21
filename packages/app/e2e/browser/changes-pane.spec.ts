@@ -1976,7 +1976,8 @@ test("selects, preserves, copies, and dismisses diff text without opening a revi
     await clickFirstChangedLine(page);
     await expect(page.getByTestId("inline-review-editor")).toHaveCount(0);
     await rightClickFirstChangedLine(page);
-    await expect(page.getByTestId("diff-source-copy-selection")).toBeDisabled();
+    await expect(page.getByTestId("diff-source-copy-line")).toBeVisible();
+    await expect(page.getByTestId("diff-source-copy-selection")).toHaveCount(0);
     await page.keyboard.press("Escape");
     await clickFirstChangedLine(page);
     await expect(page.getByTestId("inline-review-editor")).toHaveCount(0);
@@ -1991,7 +1992,8 @@ test("canvas diff clears a selection when collapsing an earlier file", async ({ 
   await dragExactAddedText(page, { startOffset: 2, endOffset: 8 }, 1);
   await page.getByTestId("diff-file-0-toggle").click();
   await rightClickFirstChangedLine(page, 1);
-  await expect(page.getByTestId("diff-source-copy-selection")).toBeDisabled();
+  await expect(page.getByTestId("diff-source-copy-line")).toBeVisible();
+  await expect(page.getByTestId("diff-source-copy-selection")).toHaveCount(0);
 });
 
 test("canvas diff replaces a selection with forward and backward drags", async ({

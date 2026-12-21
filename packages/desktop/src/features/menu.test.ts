@@ -2,12 +2,18 @@ import { describe, expect, it, vi } from "vitest";
 import { reloadActiveBrowserOrWindow, setupApplicationMenu } from "./menu.js";
 
 const electron = vi.hoisted(() => ({
+  clipboard: { has: vi.fn() },
   app: { name: "Paseo", on: vi.fn() },
   Menu: {
-    buildFromTemplate: vi.fn((template: Electron.MenuItemConstructorOptions[]) => ({ template })),
+    buildFromTemplate: vi.fn((template: Electron.MenuItemConstructorOptions[]) => ({
+      template,
+      popup: vi.fn(),
+    })),
     setApplicationMenu: vi.fn(),
   },
-  BrowserWindow: vi.fn(),
+  BrowserWindow: Object.assign(vi.fn(), {
+    fromWebContents: vi.fn(() => ({ isDestroyed: () => false })),
+  }),
   ipcMain: { handle: vi.fn() },
 }));
 
@@ -113,4 +119,19 @@ describe("reloadActiveBrowserOrWindow", () => {
     expect(browserReloads.secondBrowser.reloads).toEqual(["force-reload"]);
     expect(browserReloads.secondWindow.webContents.reloads).toEqual([]);
   });
+});
+
+it("only offers available terminal clipboard actions", async () => {
+  setupApplicationMenu({ onNewWindow: vi.fn() });
+  const show = electron.ipcMain.handle.mock.calls.find(
+    ([name]) => name === "paseo:menu:showContextMenu",
+  )?.[1];
+  const roles = () =>
+    electron.Menu.buildFromTemplate.mock.calls.at(-1)?.[0].map((item) => item.role);
+  electron.clipboard.has.mockResolvedValue(false);
+  await show({ sender: {} }, { kind: "terminal", hasSelection: false });
+  expect(roles()).toEqual(["selectAll"]);
+  electron.clipboard.has.mockResolvedValue(true);
+  await show({ sender: {} }, { kind: "terminal", hasSelection: true });
+  expect(roles()).toEqual(["copy", "paste", "selectAll"]);
 });
