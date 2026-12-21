@@ -570,6 +570,7 @@ export const ar: TranslationResources = {
       openFailed: "تعذر فتح الرابط",
     },
     fileActions: {
+      openFolder: "فتح المجلد",
       revealInFiles: "إظهار في الملفات",
       openInDefaultApp: "فتح بالتطبيق الافتراضي",
       pathCopiedLabel: "المسار",

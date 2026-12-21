@@ -76,14 +76,7 @@ test("links in chat and file tabs offer file actions and reveal the file in File
     await openAgentRoute(page, agent);
 
     await replyLink(page, "the report").click({ button: "right" });
-    await expectMenuItems(page, [
-      "Open file",
-      "Open to the side",
-      "Reveal in Files",
-      "Download",
-      "Copy path",
-      "Copy relative path",
-    ]);
+    await expectMenuItems(page, ["Download", "Copy path"]);
     await screenshot(page, "chat-file-link-menu");
     await dismissMenu(page);
 
@@ -102,10 +95,11 @@ test("links in chat and file tabs offer file actions and reveal the file in File
     await expect(page.getByTestId("assistant-file-link-not-found-toast")).toContainText("gone.md");
 
     await replyLink(page, "the report").click({ button: "right" });
-    await linkMenu(page).getByRole("menuitem", { name: "Reveal in Files" }).click();
-    await expect(selectedTreeRow(page)).toContainText("report.csv");
-    await expect(replyLink(page, "the report")).toBeVisible();
-    await screenshot(page, "reveal-in-files-from-chat-link");
+    const received = page.waitForEvent("download");
+    await linkMenu(page).getByRole("menuitem", { name: "Download" }).click();
+    const download = await received;
+    expect(download.suggestedFilename()).toBe("report.csv");
+    expect(await download.failure()).toBeNull();
 
     // A hidden folder, a freshly expanded tree and a row far below the fold.
     await replyLink(page, "settings").click();

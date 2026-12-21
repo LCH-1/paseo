@@ -570,6 +570,7 @@ export const zhCN: TranslationResources = {
       openFailed: "无法打开链接",
     },
     fileActions: {
+      openFolder: "打开文件夹",
       revealInFiles: "在文件中显示",
       openInDefaultApp: "用默认应用打开",
       pathCopiedLabel: "路径",

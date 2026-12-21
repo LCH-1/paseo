@@ -571,6 +571,7 @@ export const ko: TranslationResources = {
       openFailed: "링크를 열 수 없습니다",
     },
     fileActions: {
+      openFolder: "폴더 열기",
       revealInFiles: "파일에서 보기",
       openInDefaultApp: "기본 앱으로 열기",
       pathCopiedLabel: "경로",

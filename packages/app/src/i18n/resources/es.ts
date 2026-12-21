@@ -575,6 +575,7 @@ export const es: TranslationResources = {
       openFailed: "No se pudo abrir el enlace",
     },
     fileActions: {
+      openFolder: "Abrir carpeta",
       revealInFiles: "Mostrar en Archivos",
       openInDefaultApp: "Abrir con la app predeterminada",
       pathCopiedLabel: "Ruta",

@@ -46,14 +46,10 @@ test("compact offers file actions from a link and from the file sheet", async ({
     // Native opens the same sheet from a long press.
     await fileLink.click({ button: "right" });
     const linkMenu = page.getByTestId("markdown-link-menu-content");
-    await expect(linkMenu.getByRole("menuitem")).toHaveText([
-      "Open file",
-      "Reveal in Files",
-      "Download",
-      "Copy path",
-      "Copy relative path",
-    ]);
-    await linkMenu.getByRole("menuitem", { name: "Open file" }).click();
+    await expect(linkMenu.getByRole("menuitem")).toHaveText(["Download", "Copy path"]);
+    await tapSheetBackdrop(page);
+    await expect(linkMenu).toHaveCount(0);
+    await fileLink.click();
 
     await expect(sheet(page, "linked.ts")).toBeVisible();
     await page.getByTestId("sheet-file-menu-trigger").click();
@@ -96,7 +92,13 @@ test("a narrow desktop window keeps the desktop actions in the file sheet menu",
     await writeFile(path.join(workspace.cwd, "linked.ts"), "one\ntwo\nthree\n", "utf8");
     await installLocalDesktopHost(page, workspace.cwd, { fileManager: "Dolphin" });
     await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: workspace.agentId });
-    await page.getByText(FILE_LINK, { exact: true }).click();
+    const fileLink = page.getByText(FILE_LINK, { exact: true });
+    await fileLink.click({ button: "right" });
+    const linkMenu = page.getByTestId("markdown-link-menu-content");
+    await expect(linkMenu.getByRole("menuitem")).toHaveText(["Open folder", "Copy path"]);
+    await linkMenu.getByRole("menuitem", { name: "Open folder" }).click();
+    await expect(linkMenu).toHaveCount(0);
+    await fileLink.click();
 
     await expect(sheet(page, "linked.ts")).toBeVisible({ timeout: 15_000 });
     await page.getByTestId("sheet-file-menu-trigger").click();

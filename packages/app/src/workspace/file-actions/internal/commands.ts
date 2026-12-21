@@ -5,6 +5,7 @@ import { resolveWorkspaceFilePaths } from "@/workspace/file-open";
 export type WorkspaceFileKind = "file" | "directory";
 
 export type WorkspaceFileActionId =
+  | "open-folder"
   | "reveal-in-files"
   | "reveal-in-file-manager"
   | "open-in-default-app"
@@ -42,7 +43,7 @@ export interface WorkspaceFileCommandsHost {
 export interface WorkspaceFileCommands {
   revealTargetName: string | null;
   /** The actions that apply to one path, in menu order. */
-  actionsFor: (path: string, kind: WorkspaceFileKind) => WorkspaceFileAction[];
+  actionsFor: (path: string, kind: WorkspaceFileKind, surface?: "chat") => WorkspaceFileAction[];
   copyPath: (path: string) => Promise<void>;
   copyRelativePath: (path: string) => Promise<void>;
   revealInFileManager: (path: string) => Promise<void>;
@@ -118,7 +119,16 @@ export function createWorkspaceFileCommands(
       }
     },
 
-    actionsFor(path, kind) {
+    actionsFor(path, kind, surface) {
+      if (surface === "chat" && kind === "file") {
+        return [
+          host.fileManager
+            ? { id: "open-folder", run: () => void commands.revealInFileManager(path) }
+            : { id: "download", run: () => commands.download(path) },
+          { id: "copy-path", run: () => void commands.copyPath(path) },
+        ];
+      }
+
       const inWorkspace = relativePathOf(path) !== null;
       const isFile = kind === "file";
       const candidates: [WorkspaceFileActionId, boolean, () => unknown][] = [

@@ -575,6 +575,7 @@ export const ja: TranslationResources = {
       openFailed: "リンクを開けませんでした",
     },
     fileActions: {
+      openFolder: "フォルダーを開く",
       revealInFiles: "ファイル一覧で表示",
       openInDefaultApp: "既定のアプリで開く",
       pathCopiedLabel: "パス",

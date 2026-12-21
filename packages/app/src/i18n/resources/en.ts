@@ -569,6 +569,7 @@ export const en = {
       openFailed: "Couldn't open link",
     },
     fileActions: {
+      openFolder: "Open folder",
       revealInFiles: "Reveal in Files",
       openInDefaultApp: "Open in default app",
       pathCopiedLabel: "Path",

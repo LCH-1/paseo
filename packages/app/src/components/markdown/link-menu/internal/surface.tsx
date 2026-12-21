@@ -3,21 +3,10 @@ import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import type { LucideIcon } from "lucide-react-native";
-import ArrowRightToLine from "lucide-react-native/icons/arrow-right-to-line";
 import Copy from "lucide-react-native/icons/copy";
 import ExternalLink from "lucide-react-native/icons/external-link";
-import FileText from "lucide-react-native/icons/file-text";
 import Globe from "lucide-react-native/icons/globe";
-import {
-  useAssistantFileLinkActions,
-  useAssistantFileLinkEnvironment,
-} from "@/assistant-file-links";
-import {
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-} from "@/components/ui/context-menu";
-import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
+import { ContextMenuContent, ContextMenuItem } from "@/components/ui/context-menu";
 import { getIsElectron } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-context";
 import { openUrlInWorkspaceBrowser } from "@/desktop/browser/open-url-in-workspace";
@@ -29,8 +18,6 @@ import type { OpenedLink } from "./types";
 const TEST_ID = "markdown-link-menu";
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-const ThemedFileText = withUnistyles(FileText);
-const ThemedArrowRightToLine = withUnistyles(ArrowRightToLine);
 const ThemedGlobe = withUnistyles(Globe);
 const ThemedExternalLink = withUnistyles(ExternalLink);
 const ThemedCopy = withUnistyles(Copy);
@@ -91,50 +78,25 @@ function UrlLinkMenu({ link }: { link: Extract<OpenedLink, { kind: "link" }> }):
 }
 
 function PathLinkMenu({ link }: { link: Extract<OpenedLink, { kind: "path" }> }): ReactElement {
-  const { t } = useTranslation();
-  const isCompact = useIsCompactFormFactor();
-  const links = useAssistantFileLinkActions();
-  const { onOpenWorkspaceFile } = useAssistantFileLinkEnvironment();
   const fileActions = useWorkspaceFileActions(link.workspace);
-  const { source, lookup, inspection } = link;
+  const { lookup, inspection } = link;
   const shown = link.found ?? inspection.written;
 
-  const actions = fileActions.actionsFor(shown.path, shown.kind).map(({ id }) => ({
+  const actions = fileActions.actionsFor(shown.path, shown.kind, "chat").map(({ id }) => ({
     id,
     // Chosen before the host has answered, an action waits for the real path.
     run: () =>
       void lookup.then((found) => {
         if (!found) return inspection.reportNotFound();
         return fileActions
-          .actionsFor(found.path, found.kind)
+          .actionsFor(found.path, found.kind, "chat")
           .find((action) => action.id === id)
           ?.run();
       }),
   }));
 
-  const open = useCallback(() => links.open(source, "preferred"), [links, source]);
-  const openToSide = useCallback(() => links.open(source, "side"), [links, source]);
-  const canOpen = shown.kind === "file" && Boolean(onOpenWorkspaceFile);
-
   return (
     <ContextMenuContent testID={TEST_ID} sheetTitle={shown.path}>
-      {canOpen ? (
-        <>
-          <LinkItem icon={ThemedFileText} onSelect={open} testID={`${TEST_ID}-open`}>
-            {t("workspace.fileActions.openFile")}
-          </LinkItem>
-          {supportsDesktopPaneSplits() && !isCompact ? (
-            <LinkItem
-              icon={ThemedArrowRightToLine}
-              onSelect={openToSide}
-              testID={`${TEST_ID}-open-to-side`}
-            >
-              {t("workspace.fileActions.openToSide")}
-            </LinkItem>
-          ) : null}
-          <ContextMenuSeparator />
-        </>
-      ) : null}
       <WorkspaceFileActionItems
         actions={actions}
         revealTargetName={fileActions.revealTargetName}

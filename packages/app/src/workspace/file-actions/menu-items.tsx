@@ -13,6 +13,7 @@ import type { WorkspaceFileAction, WorkspaceFileActionId } from "./internal/comm
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 const ICONS = {
+  "open-folder": withUnistyles(FolderOpen),
   "reveal-in-files": withUnistyles(FolderTree),
   "reveal-in-file-manager": withUnistyles(FolderOpen),
   "open-in-default-app": withUnistyles(AppWindow),
@@ -33,6 +34,7 @@ export function WorkspaceFileActionItems({
 }): ReactElement {
   const { t } = useTranslation();
   const labels: Record<WorkspaceFileActionId, string> = {
+    "open-folder": t("workspace.fileActions.openFolder"),
     "reveal-in-files": t("workspace.fileActions.revealInFiles"),
     "reveal-in-file-manager": t("workspace.fileActions.revealIn", { target: revealTargetName }),
     "open-in-default-app": t("workspace.fileActions.openInDefaultApp"),

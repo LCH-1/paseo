@@ -47,6 +47,41 @@ function actionIds(host: FakeHost, path: string, kind: "file" | "directory" = "f
     .map((action) => action.id);
 }
 
+describe("chat file link actions", () => {
+  it("reveals a local file in its folder without downloading another copy", () => {
+    const host = new FakeHost();
+    host.workspaceRoot = "C:\\repo";
+    const actions = createWorkspaceFileCommands(host).actionsFor(
+      "자료/report 1.csv",
+      "file",
+      "chat",
+    );
+    expect(actions.map((a) => a.id)).toEqual(["open-folder", "copy-path"]);
+    actions[0].run();
+    expect(host.revealedInFileManager).toEqual(["C:\\repo\\자료\\report 1.csv"]);
+    expect(host.downloads).toEqual([]);
+    expect(host.openedInDefaultApp).toEqual([]);
+  });
+
+  it("downloads an absolute remote path outside the workspace", () => {
+    const host = new FakeHost();
+    host.fileManager = null;
+    host.defaultApp = null;
+    const actions = createWorkspaceFileCommands(host).actionsFor("/tmp/배포 1.zip", "file", "chat");
+    expect(actions.map((a) => a.id)).toEqual(["download", "copy-path"]);
+    actions[0].run();
+    expect(host.downloads).toEqual([{ cwd: "/", path: "/tmp/배포 1.zip", fileName: "배포 1.zip" }]);
+    expect(host.revealedInFileManager).toEqual([]);
+  });
+
+  it("keeps directory links separate and never downloads a directory", () => {
+    const commands = createWorkspaceFileCommands(new FakeHost());
+    expect(commands.actionsFor("data", "directory", "chat").map((a) => a.id)).toEqual(
+      commands.actionsFor("data", "directory").map((a) => a.id),
+    );
+  });
+});
+
 describe("workspace file actions", () => {
   it("offers every action for a workspace file on a local desktop host", () => {
     expect(actionIds(new FakeHost(), "src/data/report.csv")).toEqual([

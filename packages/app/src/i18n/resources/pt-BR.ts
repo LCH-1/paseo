@@ -574,6 +574,7 @@ export const ptBR: TranslationResources = {
       openFailed: "Não foi possível abrir o link",
     },
     fileActions: {
+      openFolder: "Abrir pasta",
       revealInFiles: "Mostrar em Arquivos",
       openInDefaultApp: "Abrir no app padrão",
       pathCopiedLabel: "Caminho",

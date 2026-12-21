@@ -574,6 +574,7 @@ export const ru: TranslationResources = {
       openFailed: "Не удалось открыть ссылку",
     },
     fileActions: {
+      openFolder: "Открыть папку",
       revealInFiles: "Показать в «Файлах»",
       openInDefaultApp: "Открыть в приложении по умолчанию",
       pathCopiedLabel: "Путь",
