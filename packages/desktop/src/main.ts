@@ -1,3 +1,4 @@
+import { menuText } from "./features/menu-labels.js";
 import { protectConsoleStreams } from "./diagnostics/console-streams.js";
 protectConsoleStreams();
 
@@ -292,7 +293,7 @@ function showBrowserWebviewContextMenu(
   if (!app.isPackaged) {
     if (items.length) items.push({ type: "separator" });
     items.push({
-      label: "Inspect Element",
+      label: menuText("Inspect Element", "요소 검사"),
       click: () => {
         log.info("[browser-devtools] inspect-element.request", {
           webContentsId: contents.id,

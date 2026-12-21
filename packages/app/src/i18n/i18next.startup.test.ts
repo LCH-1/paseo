@@ -49,6 +49,8 @@ function runStartupProbe(actions = "") {
              registered: Object.keys(i18n.store.data),
              language: i18n.language,
              cancel: i18n.t("common.actions.cancel"),
+             link:i18n.t("workspace.linkActions.copyLink"),
+             access:i18n.t("sessionSettings:access"),
              fallback: i18n.t("startupProbeOnlyInEnglish"),
            }));
          })();`,
@@ -66,6 +68,16 @@ describe("bundled translation startup", () => {
     });
   });
 
+  it("loads Korean link and session menu labels together on selection", () => {
+    expect(
+      runStartupProbe('await loadLocale("ko"); await i18n.changeLanguage("ko");'),
+    ).toMatchObject({
+      registered: ["en", "ko"],
+      language: "ko",
+      link: "링크 주소 복사",
+      access: "접근 권한",
+    });
+  });
   it("keeps the current language until the selected locale has loaded", () => {
     const result = runStartupProbe(`
       const pending = i18n.changeLanguage("ja");
@@ -110,6 +122,8 @@ describe("bundled translation startup", () => {
       registered: ["en", locale],
       language: locale,
       cancel,
+      link: expect.any(String),
+      access: expect.any(String),
       fallback: "English fallback",
     });
   });

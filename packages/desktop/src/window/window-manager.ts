@@ -1,3 +1,4 @@
+import { menuText, menuRole } from "../features/menu-labels.js";
 import {
   app,
   BrowserWindow,
@@ -360,12 +361,12 @@ export interface StandardContextMenuOptions {
 
 function getContextMenuOpenLinkLabel(kind: "web" | "external-protocol" | "internal"): string {
   if (kind === "internal") {
-    return "Open Link in Paseo";
+    return menuText("Open Link in Paseo", "Paseo에서 열기");
   }
   if (kind === "external-protocol") {
-    return "Open Link in External App";
+    return menuText("Open Link in External App", "외부 앱에서 열기");
   }
-  return "Open Link in Browser";
+  return menuText("Open Link in Browser", "기본 브라우저에서 열기");
 }
 
 export function buildStandardContextMenuItems(
@@ -379,11 +380,11 @@ export function buildStandardContextMenuItems(
   if (image) {
     items.push(
       {
-        label: "Copy Image",
+        label: menuText("Copy Image", "이미지 복사"),
         click: () => contents.copyImageAt(params.x, params.y),
       },
       {
-        label: "Save Image As…",
+        label: menuText("Save Image As…", "이미지 다른 이름으로 저장…"),
         click: () => contents.downloadURL(params.srcURL),
       },
     );
@@ -404,13 +405,16 @@ export function buildStandardContextMenuItems(
           click: () => onOpenLink(classified.url),
         });
       }
-      items.push({ label: "Copy Link Address", click: () => clipboard.writeText(classified.url) });
+      items.push({
+        label: menuText("Copy Link Address", "링크 주소 복사"),
+        click: () => clipboard.writeText(classified.url),
+      });
     }
   }
   if (items.length) return items;
 
   if (!params.isEditable) {
-    if (params.selectionText && params.editFlags.canCopy) items.push({ role: "copy" });
+    if (params.selectionText && params.editFlags.canCopy) items.push(menuRole("copy"));
     return items;
   }
 
@@ -427,16 +431,16 @@ function editableContextMenuItems(
       items.push({ label: suggestion, click: () => contents.replaceMisspelling(suggestion) });
     }
     items.push({
-      label: "Add to Dictionary",
+      label: menuText("Add to Dictionary", "사전에 추가"),
       click: () => contents.session.addWordToSpellCheckerDictionary(params.misspelledWord),
     });
   }
 
   const edits: MenuItemConstructorOptions[] = [];
-  if (params.editFlags.canCut) edits.push({ role: "cut" });
-  if (params.editFlags.canCopy) edits.push({ role: "copy" });
-  if (params.editFlags.canPaste) edits.push({ role: "paste" });
-  if (params.editFlags.canSelectAll) edits.push({ role: "selectAll" });
+  if (params.editFlags.canCut) edits.push(menuRole("cut"));
+  if (params.editFlags.canCopy) edits.push(menuRole("copy"));
+  if (params.editFlags.canPaste) edits.push(menuRole("paste"));
+  if (params.editFlags.canSelectAll) edits.push(menuRole("selectAll"));
   if (items.length && edits.length) items.push({ type: "separator" });
   return [...items, ...edits];
 }

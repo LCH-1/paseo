@@ -1,3 +1,4 @@
+import { menuText } from "../../menu-labels.js";
 import type { EditorTarget } from "../target.js";
 
 const launchFileManager: EditorTarget["launch"] = async (input, runtime) => {
@@ -29,7 +30,7 @@ export const explorerTarget: EditorTarget = {
   async describe() {
     return {
       id: this.id,
-      label: "Explorer",
+      label: menuText("Explorer", "파일 탐색기"),
       kind: "file-manager",
       icon: { kind: "symbol", name: "folder" },
     };
@@ -45,7 +46,7 @@ export const fileManagerTarget: EditorTarget = {
   async describe() {
     return {
       id: this.id,
-      label: "Files",
+      label: menuText("Files", "파일 관리자"),
       kind: "file-manager",
       icon: { kind: "symbol", name: "folder" },
     };

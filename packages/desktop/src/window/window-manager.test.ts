@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setMenuLanguage } from "../features/menu-labels.js";
 import { app, BrowserWindow } from "electron";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWindowStateStore } from "../settings/window-state";
@@ -534,6 +535,45 @@ describe("window-manager", () => {
         { onOpenLink: vi.fn() },
       ).map((item) => item.label ?? item.role ?? item.type);
     }
+    it("uses Korean for image, link, edit and spelling commands but preserves suggestions", () => {
+      setMenuLanguage("ko-KR");
+      try {
+        expect(rows({ hasImageContents: true, srcURL: "https://example.test/a.png" })).toEqual([
+          "이미지 복사",
+          "이미지 다른 이름으로 저장…",
+        ]);
+        expect(rows({ linkURL: "https://example.test/" })).toEqual([
+          "기본 브라우저에서 열기",
+          "링크 주소 복사",
+        ]);
+        expect(
+          rows({ selectionText: "hello", editFlags: { canCopy: true } as Electron.EditFlags }),
+        ).toEqual(["복사"]);
+        expect(
+          rows({
+            isEditable: true,
+            misspelledWord: "copyy",
+            dictionarySuggestions: ["Copy"],
+            editFlags: {
+              canCut: true,
+              canCopy: true,
+              canPaste: true,
+              canSelectAll: true,
+            } as Electron.EditFlags,
+          }),
+        ).toEqual([
+          "Copy",
+          "사전에 추가",
+          "separator",
+          "잘라내기",
+          "복사",
+          "붙여넣기",
+          "모두 선택",
+        ]);
+      } finally {
+        setMenuLanguage("en");
+      }
+    });
     it("shows image actions only, even with a stale selection", () => {
       expect(
         rows({

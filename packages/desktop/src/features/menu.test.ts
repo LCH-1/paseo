@@ -3,7 +3,7 @@ import { reloadActiveBrowserOrWindow, setupApplicationMenu } from "./menu.js";
 
 const electron = vi.hoisted(() => ({
   clipboard: { has: vi.fn() },
-  app: { name: "Paseo", on: vi.fn() },
+  app: { getLocale: () => "en", name: "Paseo", on: vi.fn() },
   Menu: {
     buildFromTemplate: vi.fn((template: Electron.MenuItemConstructorOptions[]) => ({
       template,
@@ -134,4 +134,33 @@ it("only offers available terminal clipboard actions", async () => {
   electron.clipboard.has.mockResolvedValue(true);
   await show({ sender: {} }, { kind: "terminal", hasSelection: true });
   expect(roles()).toEqual(["copy", "paste", "selectAll"]);
+});
+
+it("updates the application and terminal menus without replacing native roles or shortcuts", async () => {
+  setupApplicationMenu({ onNewWindow: vi.fn() });
+  const handler = (name: string) =>
+    electron.ipcMain.handle.mock.calls.find(([key]) => key === name)?.[1];
+  const setLanguage = handler("paseo:menu:set-language");
+  const template = () => electron.Menu.buildFromTemplate.mock.calls.at(-1)?.[0] ?? [];
+  const sender = { getURL: () => "paseo://app/" };
+  try {
+    await setLanguage({ sender }, "ko");
+    const file = template().find((item) => item.label === "파일");
+    expect(file?.submenu).toContainEqual(
+      expect.objectContaining({ label: "새 창", accelerator: "CmdOrCtrl+Shift+N" }),
+    );
+    electron.clipboard.has.mockResolvedValue(true);
+    await handler("paseo:menu:showContextMenu")(
+      { sender },
+      { kind: "terminal", hasSelection: true },
+    );
+    expect(template()).toEqual([
+      { role: "copy", label: "복사" },
+      { role: "paste", label: "붙여넣기" },
+      { role: "selectAll", label: "모두 선택" },
+    ]);
+  } finally {
+    await setLanguage({ sender }, "en");
+  }
+  expect(template().some((item) => item.label === "File")).toBe(true);
 });

@@ -41,7 +41,13 @@ export function I18nProvider({ children }: I18nProviderProps) {
     if (isSettingsLoading) {
       return;
     }
-    void switchLanguage(locale).then(() => setIsInitialLocaleReady(true));
+    void switchLanguage(locale)
+      .then(() => {
+        setIsInitialLocaleReady(true);
+        if (!isWeb || typeof window === "undefined") return undefined;
+        return window.paseoDesktop?.menu?.setLanguage?.(i18n.resolvedLanguage ?? i18n.language);
+      })
+      .catch((error) => console.warn("[i18n] Failed to update desktop menus", error));
   }, [isSettingsLoading, locale]);
 
   // Hold the first render until the saved locale is loaded so a non-English user never

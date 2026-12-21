@@ -1,3 +1,4 @@
+import { menuText, menuRole, setMenuLanguage } from "./menu-labels.js";
 import { app, clipboard, Menu, BrowserWindow, ipcMain } from "electron";
 import { getActivePaseoBrowserWebContentsForHostWindow } from "./browser-webviews/index.js";
 
@@ -77,24 +78,24 @@ function buildApplicationMenuTemplate(
           {
             label: app.name,
             submenu: [
-              { role: "about" as const },
+              menuRole("about"),
               { type: "separator" as const },
-              { role: "services" as const },
+              menuRole("services"),
               { type: "separator" as const },
-              { role: "hide" as const },
-              { role: "hideOthers" as const },
-              { role: "unhide" as const },
+              menuRole("hide"),
+              menuRole("hideOthers"),
+              menuRole("unhide"),
               { type: "separator" as const },
-              { role: "quit" as const },
+              menuRole("quit"),
             ],
           },
         ]
       : []),
     {
-      label: "File",
+      label: menuText("File", "파일"),
       submenu: [
         {
-          label: "New Window",
+          label: menuText("New Window", "새 창"),
           accelerator: "CmdOrCtrl+Shift+N",
           click: () => {
             options.onNewWindow();
@@ -103,22 +104,22 @@ function buildApplicationMenuTemplate(
       ],
     },
     {
-      label: "Edit",
+      label: menuText("Edit", "편집"),
       submenu: [
-        { role: "undo" },
-        { role: "redo" },
+        menuRole("undo"),
+        menuRole("redo"),
         { type: "separator" },
-        { role: "cut" },
-        { role: "copy" },
-        { role: "paste" },
-        { role: "selectAll" },
+        menuRole("cut"),
+        menuRole("copy"),
+        menuRole("paste"),
+        menuRole("selectAll"),
       ],
     },
     {
-      label: "View",
+      label: menuText("View", "보기"),
       submenu: [
         {
-          label: "Zoom In",
+          label: menuText("Zoom In", "확대"),
           accelerator: "CmdOrCtrl+=",
           enabled: zoomEnabled,
           click: withBrowserWindow((win) => {
@@ -126,7 +127,7 @@ function buildApplicationMenuTemplate(
           }),
         },
         {
-          label: "Zoom Out",
+          label: menuText("Zoom Out", "축소"),
           accelerator: "CmdOrCtrl+-",
           enabled: zoomEnabled,
           click: withBrowserWindow((win) => {
@@ -134,7 +135,7 @@ function buildApplicationMenuTemplate(
           }),
         },
         {
-          label: "Actual Size",
+          label: menuText("Actual Size", "실제 크기"),
           accelerator: "CmdOrCtrl+0",
           enabled: zoomEnabled,
           click: withBrowserWindow((win) => {
@@ -143,7 +144,7 @@ function buildApplicationMenuTemplate(
         },
         { type: "separator" },
         {
-          label: "Reload",
+          label: menuText("Reload", "새로고침"),
           accelerator: "CmdOrCtrl+R",
           click: withBrowserWindow((win) => {
             reloadActiveBrowserOrWindow({
@@ -153,7 +154,7 @@ function buildApplicationMenuTemplate(
           }),
         },
         {
-          label: "Force Reload",
+          label: menuText("Force Reload", "강력 새로고침"),
           accelerator: "CmdOrCtrl+Shift+R",
           click: withBrowserWindow((win) => {
             reloadActiveBrowserOrWindow({
@@ -163,19 +164,19 @@ function buildApplicationMenuTemplate(
             });
           }),
         },
-        { role: "toggleDevTools" },
+        menuRole("toggleDevTools"),
         { type: "separator" },
-        { role: "togglefullscreen" },
+        menuRole("togglefullscreen"),
       ],
     },
     {
-      label: "Window",
+      label: menuText("Window", "창"),
       submenu: [
-        { role: "minimize" },
-        { role: "zoom" },
+        menuRole("minimize"),
+        menuRole("zoom"),
         ...(isMac
-          ? [{ type: "separator" as const }, { role: "front" as const }]
-          : [{ role: "close" as const, accelerator: "Alt+F4" }]),
+          ? [{ type: "separator" as const }, menuRole("front")]
+          : [{ ...menuRole("close"), accelerator: "Alt+F4" }]),
       ],
     },
   ];
@@ -196,6 +197,11 @@ export function setupApplicationMenu(options: ApplicationMenuOptions): void {
   applicationMenuOptions = options;
   rebuildApplicationMenu();
 
+  ipcMain.handle("paseo:menu:set-language", (event, language: unknown) => {
+    if (typeof language !== "string" || !BrowserWindow.fromWebContents(event.sender)) return;
+    if (setMenuLanguage(language)) rebuildApplicationMenu();
+  });
+
   ipcMain.handle("paseo:menu:showContextMenu", async (event, input?: ShowContextMenuInput) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) {
@@ -207,9 +213,9 @@ export function setupApplicationMenu(options: ApplicationMenuOptions): void {
     }
 
     const items: Electron.MenuItemConstructorOptions[] = [];
-    if (input.hasSelection) items.push({ role: "copy" });
-    if (await clipboard.has("text/plain").catch(() => true)) items.push({ role: "paste" });
-    items.push({ role: "selectAll" });
+    if (input.hasSelection) items.push(menuRole("copy"));
+    if (await clipboard.has("text/plain").catch(() => true)) items.push(menuRole("paste"));
+    items.push(menuRole("selectAll"));
     if (win.isDestroyed()) return;
     Menu.buildFromTemplate(items).popup({ window: win });
   });

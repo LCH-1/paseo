@@ -96,6 +96,7 @@ export interface DesktopWebUtilsBridge {
 }
 
 export interface DesktopMenuBridge {
+  setLanguage?: (language: string) => Promise<void>;
   showContextMenu?: (input?: { kind?: "terminal"; hasSelection?: boolean }) => Promise<void>;
   setCapturingShortcut?: (capturing: boolean) => Promise<void>;
 }

@@ -566,7 +566,7 @@ export const ko: TranslationResources = {
       openInPaseo: "Paseo에서 열기",
       openInDefaultBrowser: "기본 브라우저에서 열기",
       openInExternalApp: "외부 앱에서 열기",
-      copyLink: "링크 복사",
+      copyLink: "링크 주소 복사",
       linkCopiedLabel: "링크",
       openFailed: "링크를 열 수 없습니다",
     },

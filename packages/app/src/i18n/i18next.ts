@@ -45,9 +45,11 @@ observeI18nInit(
       fallbackLng: "en",
       lng: "en",
       partialBundledLanguages: true,
+      // Regional locales are complete bundles. Do not create partial pt/zh stores for the settings namespace.
+      load: "currentOnly",
+      ns: ["translation", "sessionSettings"],
       resources: {
         en: { translation: en, sessionSettings: sessionSettingsEn },
-        ko: { sessionSettings: sessionSettingsKo },
       },
       interpolation: {
         escapeValue: false,
