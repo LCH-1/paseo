@@ -33,7 +33,6 @@ function pickerRelease(model: AgentModelDefinition) {
       family: model.provider + ":" + match[3].toLowerCase(),
       major: Number(match[1]),
       minor: Number(match[2] ?? 0),
-      retired: /^(terra|luna)$/i.test(match[3]),
     };
   }
   if (provider !== "claude") return null;
@@ -73,7 +72,6 @@ export function pickerModelOptions(
     });
   return entries.flatMap(({ model, release }) => {
     if (!release) return [model];
-    if (release.retired) return [];
     const best = latest.get(release.family);
     return best?.major === release.major && best.minor === release.minor ? [model] : [];
   });

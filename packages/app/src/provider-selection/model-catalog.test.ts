@@ -51,12 +51,21 @@ describe("pickerModelOptions", () => {
     },
   );
   it("keeps unrelated providers and never invents models or exposes unavailable rows", () => {
-    const other = { provider: "copilot", id: "claude-opus-5-6", label: "Other" };
+    const other = {
+      provider: "copilot",
+      id: "claude-opus-5-6",
+      label: "Other",
+    };
     expect(
       pickerModelOptions([
         other,
         { ...other, provider: "claude" },
-        { ...other, provider: "claude", id: "claude-opus-5-5", isSelectable: false },
+        {
+          ...other,
+          provider: "claude",
+          id: "claude-opus-5-5",
+          isSelectable: false,
+        },
       ]),
     ).toEqual([other, { ...other, provider: "claude" }]);
     expect(pickerModelOptions(null)).toEqual([]);
@@ -86,7 +95,7 @@ describe("pickerModelOptions", () => {
 
 describe("Codex picker releases", () => {
   it.each(["codex", "codex-123456abcdef"])(
-    "keeps the newest selectable Astra and Sol for %s",
+    "keeps the newest selectable release per Codex family for %s",
     (provider) => {
       const models = [
         "gpt-6.3-astra",
@@ -99,18 +108,23 @@ describe("Codex picker releases", () => {
         "gpt-6-luna",
         "gpt-5.6-luna",
       ].map((id) => ({ provider, id, label: id }));
-      expect(pickerModelOptions(models)).toEqual([models[0], models[2]]);
+      expect(pickerModelOptions(models)).toEqual([models[0], models[2], models[3], models[7]]);
+      const terra = { provider, id: "gpt-6.2-terra", label: "Terra" };
+      const luna = { provider, id: "gpt-7-luna", label: "Luna" };
       const next = { provider, id: "gpt-6.10-sol", label: "Sol" };
       const other = { ...models[1], provider: "other" };
       expect(
         pickerModelOptions([
           ...models,
           next,
+          terra,
+          luna,
+          { ...luna, id: "gpt-8-luna", isSelectable: false },
           { ...next, id: "gpt-7-astra", isSelectable: false },
           other,
         ]),
-      ).toEqual([models[0], next, other]);
-      expect(findModelByReference(models, "gpt-6.1-terra")).toBe(models[3]);
+      ).toEqual([models[0], next, terra, luna, other]);
+      expect(findModelByReference(models, "gpt-5.6-luna")).toBe(models[8]);
     },
   );
 });
