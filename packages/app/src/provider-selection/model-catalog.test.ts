@@ -83,3 +83,34 @@ describe("pickerModelOptions", () => {
     expect(findModelByReference(models, models[0].id)).toBe(models[0]);
   });
 });
+
+describe("Codex picker releases", () => {
+  it.each(["codex", "codex-123456abcdef"])(
+    "keeps the newest selectable Astra and Sol for %s",
+    (provider) => {
+      const models = [
+        "gpt-6.3-astra",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+        "gpt-6.1-terra",
+        "gpt-6.1-sol",
+        "gpt-6-astra",
+        "gpt-6-sol",
+        "gpt-6-luna",
+        "gpt-5.6-luna",
+      ].map((id) => ({ provider, id, label: id }));
+      expect(pickerModelOptions(models)).toEqual([models[0], models[2]]);
+      const next = { provider, id: "gpt-6.10-sol", label: "Sol" };
+      const other = { ...models[1], provider: "other" };
+      expect(
+        pickerModelOptions([
+          ...models,
+          next,
+          { ...next, id: "gpt-7-astra", isSelectable: false },
+          other,
+        ]),
+      ).toEqual([models[0], next, other]);
+      expect(findModelByReference(models, "gpt-6.1-terra")).toBe(models[3]);
+    },
+  );
+});

@@ -22,8 +22,21 @@ export function filterSelectableModels(
   return models?.filter((model) => model.isSelectable !== false) ?? null;
 }
 
-function claudeRelease(model: AgentModelDefinition) {
-  if (model.provider !== "claude" && managedAccountFamily(model.provider) !== "claude") return null;
+function pickerRelease(model: AgentModelDefinition) {
+  const provider = managedAccountFamily(model.provider) ?? model.provider;
+  if (provider === "codex") {
+    const match = /^gpt-(\d+)(?:\.(\d+))?-(astra|sol|terra|luna)(?:-\d{4}-\d\d-\d\d)?$/i.exec(
+      model.id.trim(),
+    );
+    if (!match) return null;
+    return {
+      family: model.provider + ":" + match[3].toLowerCase(),
+      major: Number(match[1]),
+      minor: Number(match[2] ?? 0),
+      retired: /^(terra|luna)$/i.test(match[3]),
+    };
+  }
+  if (provider !== "claude") return null;
   const match =
     /^(?:claude[-_ ])?(opus|sonnet)(?:[-_ ](\d+)(?:[-.](\d{1,4}))?(?:-\d{8})?)?(?:\[1m\])?$/i.exec(
       model.id.trim(),
@@ -41,11 +54,11 @@ function claudeRelease(model: AgentModelDefinition) {
 export function pickerModelOptions(
   models: readonly AgentModelDefinition[] | null,
 ): AgentModelDefinition[] {
-  const latest = new Map<string, NonNullable<ReturnType<typeof claudeRelease>>>();
+  const latest = new Map<string, NonNullable<ReturnType<typeof pickerRelease>>>();
   const entries = (models ?? [])
     .filter((m) => m.isSelectable !== false)
     .map((model) => {
-      const release = claudeRelease(model);
+      const release = pickerRelease(model);
       if (release) {
         const best = latest.get(release.family);
         if (
@@ -60,6 +73,7 @@ export function pickerModelOptions(
     });
   return entries.flatMap(({ model, release }) => {
     if (!release) return [model];
+    if (release.retired) return [];
     const best = latest.get(release.family);
     return best?.major === release.major && best.minor === release.minor ? [model] : [];
   });
