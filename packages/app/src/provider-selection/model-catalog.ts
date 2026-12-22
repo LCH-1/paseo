@@ -22,19 +22,46 @@ export function filterSelectableModels(
   return models?.filter((model) => model.isSelectable !== false) ?? null;
 }
 
-// This is a picker preference. Existing sessions and saved defaults still resolve
-// against the full provider snapshot, including their original model ids.
+function claudeRelease(model: AgentModelDefinition) {
+  if (model.provider !== "claude" && managedAccountFamily(model.provider) !== "claude") return null;
+  const match =
+    /^(?:claude[-_ ])?(opus|sonnet)(?:[-_ ](\d+)(?:[-.](\d{1,4}))?(?:-\d{8})?)?(?:\[1m\])?$/i.exec(
+      model.id.trim(),
+    );
+  if (!match) return null;
+  return {
+    family: model.provider + ":" + match[1].toLowerCase(),
+    major: Number(match[2] ?? -1),
+    minor: Number(match[3] ?? 0),
+  };
+}
+
+// Keep the full catalog for existing sessions and stored preferences. A bare CLI
+// alias is useful only if there is no concrete release for this account.
 export function pickerModelOptions(
   models: readonly AgentModelDefinition[] | null,
 ): AgentModelDefinition[] {
-  return (models ?? []).filter((model) => {
-    if (model.isSelectable === false) return false;
-    if (model.provider !== "claude" && managedAccountFamily(model.provider) !== "claude")
-      return true;
-    const id = model.id.trim();
-    if (!/^(?:claude[-_ ])?(?:opus|sonnet)(?:$|[-_ .[])/i.test(id)) return true;
-    // Bare aliases follow the CLI's latest release, even when the UI still says 5.5.
-    return /^(?:claude[-_ ])?(?:opus|sonnet)[-_ ]5[-.]5(?:-\d{8})?(?:\[1m\])?$/i.test(id);
+  const latest = new Map<string, NonNullable<ReturnType<typeof claudeRelease>>>();
+  const entries = (models ?? [])
+    .filter((m) => m.isSelectable !== false)
+    .map((model) => {
+      const release = claudeRelease(model);
+      if (release) {
+        const best = latest.get(release.family);
+        if (
+          !best ||
+          release.major > best.major ||
+          (release.major === best.major && release.minor > best.minor)
+        ) {
+          latest.set(release.family, release);
+        }
+      }
+      return { model, release };
+    });
+  return entries.flatMap(({ model, release }) => {
+    if (!release) return [model];
+    const best = latest.get(release.family);
+    return best?.major === release.major && best.minor === release.minor ? [model] : [];
   });
 }
 

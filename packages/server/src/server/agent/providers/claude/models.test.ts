@@ -1310,3 +1310,42 @@ describe("Claude model discovery process", () => {
     });
   });
 });
+
+describe("Claude release discovery", () => {
+  it("keeps new CLI releases per account without changing defaults or inventing aliases", async () => {
+    const configDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-release-"));
+    try {
+      const catalog = async (ids: string[]) => {
+        const client = new ClaudeAgentClient({
+          logger: createTestLogger(),
+          runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+          resolveVersion: async () => "2.1.354",
+          discoverModels: async () =>
+            ids.map((id) => ({
+              value: "opus",
+              resolvedModel: id,
+              displayName: id,
+              description: "",
+              supportedEffortLevels: ["medium", "high", "xhigh"],
+            })),
+        });
+        return (await client.fetchCatalog({ scope: "workspace", cwd: configDir, force: true }))
+          .models;
+      };
+      const ids = ["claude-opus-5-6", "claude-sonnet-5-10", "claude-opus-6"];
+      const rows = await catalog([...ids, ids[0], "vendor-claude-opus-9", "claude-sonnet-invalid"]);
+      expect(rows.slice(0, 3).map((m) => m.id)).toEqual(ids);
+      expect(rows.filter((m) => m.id === ids[0])).toHaveLength(1);
+      expect(rows[0].label).toBe("Opus 5.6");
+      expect(rows[1].label).toBe("Sonnet 5.10");
+      expect(rows[0].thinkingOptions?.map((x) => x.id)).toEqual(["medium", "high", "xhigh"]);
+      expect(rows.find((m) => m.isDefault)?.id).toBe("claude-opus-5-5");
+      expect(rows.some((m) => m.id.includes("invalid") || m.id.startsWith("vendor-"))).toBe(false);
+      expect((await catalog([])).some((m) => ids.includes(m.id))).toBe(false);
+      expect(normalizeClaudeRuntimeModelId("claude-opus-5-6")).toBeNull();
+      expect(normalizeClaudeRuntimeModelId("claude-opus-5-20261001")).toBe("claude-opus-5");
+    } finally {
+      await fs.rm(configDir, { recursive: true, force: true });
+    }
+  });
+});

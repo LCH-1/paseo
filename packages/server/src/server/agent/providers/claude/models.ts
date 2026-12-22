@@ -1,3 +1,4 @@
+import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { Logger } from "pino";
@@ -62,8 +63,13 @@ export async function getClaudeModelsWithSettings(
   configDir: string,
   claudeCodeVersion?: string,
   discoveredModelIds: ReadonlySet<string> = new Set(),
+  advertisedModels: readonly ModelInfo[] = [],
 ): Promise<AgentModelDefinition[]> {
-  const hardcodedModels = getClaudeManifestModels(claudeCodeVersion, discoveredModelIds);
+  const hardcodedModels = getClaudeManifestModels(
+    claudeCodeVersion,
+    discoveredModelIds,
+    advertisedModels,
+  );
   const settingsModels = await readClaudeSettingsModels(logger, configDir);
   if (settingsModels.length === 0) {
     return hardcodedModels;

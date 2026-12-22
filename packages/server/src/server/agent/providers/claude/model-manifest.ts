@@ -1,3 +1,4 @@
+import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentModelDefinition, AgentSelectOption } from "../../agent-sdk-types.js";
 
 type ClaudeEffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
@@ -269,6 +270,7 @@ function buildThinkingOptions(
 export function getClaudeManifestModels(
   claudeCodeVersion?: string,
   discoveredModelIds?: ReadonlySet<string>,
+  advertisedModels: readonly ModelInfo[] = [],
 ): AgentModelDefinition[] {
   const availableModels: readonly ClaudeModelManifestEntry[] = CLAUDE_MODEL_MANIFEST.filter(
     (model) =>
@@ -328,7 +330,46 @@ export function getClaudeManifestModels(
       });
     }
   }
-  return definitions;
+  return [...discoveredReleases(advertisedModels, definitions, claudeCodeVersion), ...definitions];
+}
+
+function discoveredReleases(
+  advertisedModels: readonly ModelInfo[],
+  definitions: AgentModelDefinition[],
+  claudeCodeVersion?: string,
+): AgentModelDefinition[] {
+  // Only accept concrete first-party ids from this account's discovery response.
+  // Never assign a newer release to the old major, or mutate the shared manifest.
+  const current: AgentModelDefinition[] = [];
+  const seen = new Set(definitions.map((model) => model.id));
+  for (const advertised of advertisedModels) {
+    const id = (advertised.resolvedModel ?? advertised.value).trim();
+    const match = /^claude-(opus|sonnet)-(\d+)(?:-(\d{1,4}))?(?:-\d{8})?(?:\[1m\])?$/.exec(id);
+    if (!match || seen.has(id) || normalizeClaudeManifestModelId(id)) continue;
+    seen.add(id);
+    const family = match[1] === "opus" ? "Opus" : "Sonnet";
+    const version = match[2] + (match[3] ? "." + match[3] : "");
+    const levels = CLAUDE_EFFORT_LEVELS.xhigh.filter((level) =>
+      advertised.supportedEffortLevels?.includes(level),
+    );
+    const preferred = levels.includes("medium") ? "medium" : levels[0];
+    const options =
+      preferred &&
+      buildThinkingOptions(
+        levels,
+        false,
+        preferred,
+        supportsIndependentClaudeUltracode(claudeCodeVersion),
+      );
+    current.push({
+      provider: "claude",
+      id,
+      label: family + " " + version + (id.endsWith("[1m]") ? " 1M" : ""),
+      description: advertised.description,
+      ...(options && { thinkingOptions: options, defaultThinkingOptionId: preferred }),
+    });
+  }
+  return current;
 }
 
 function isModelAvailableInClaudeCode(
@@ -503,9 +544,9 @@ export function normalizeClaudeRuntimeModelId(value: string | null | undefined):
       runtimeMatch[3],
       trimmed.toLowerCase().includes("[1m]"),
     );
-    if (normalizedModelId) {
-      return normalizedModelId;
-    }
+    // A date suffix can belong to a major-only release. Other unknown minors
+    // must remain unknown so observed model ids retain their full version.
+    if (normalizedModelId || runtimeMatch[3].length !== 8) return normalizedModelId;
   }
 
   const singleSegmentMatch = trimmed.match(

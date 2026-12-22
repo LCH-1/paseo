@@ -2032,10 +2032,11 @@ export class ClaudeAgentClient implements AgentClient {
     }
     this.version = Promise.resolve(claudeCodeVersion);
     const env = this.buildProviderEnv();
+    let advertisedModels: Awaited<ReturnType<typeof discoverClaudeModels>> = [];
     let discoveredModelIds = new Set<string>();
     let incomplete = false;
     try {
-      const advertisedModels = await runProviderRefreshActivity(context, "models", () =>
+      advertisedModels = await runProviderRefreshActivity(context, "models", () =>
         this.discoverModels({
           resolveBinary: this.resolveBinary,
           runtimeSettings: this.runtimeSettings,
@@ -2062,6 +2063,7 @@ export class ClaudeAgentClient implements AgentClient {
         claudeConfigDir(env),
         claudeCodeVersion,
         discoveredModelIds,
+        advertisedModels,
       ),
     );
     return {

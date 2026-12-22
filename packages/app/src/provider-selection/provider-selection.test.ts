@@ -103,9 +103,9 @@ describe("account aliases in the model picker", () => {
       expect(search.pane.kind === "search" && search.pane.models).toHaveLength(1);
       expect(getProviderModelRows(providers[0]).map((row) => [row.provider, row.modelId])).toEqual(
         id === aliasId
-          ? [[aliasId, "claude-opus-5-5"]]
+          ? [[aliasId, "claude-opus-5-6"]]
           : [
-              ["claude", "claude-opus-5-5"],
+              ["claude", "claude-opus-5-6"],
               ["claude", "fable"],
             ],
       );
