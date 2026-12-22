@@ -1,5 +1,5 @@
 import type { ProviderInstallationRead } from "@/components/provider-installation";
-import { filterSelectableModels } from "@/provider-selection/model-catalog";
+import { pickerModelOptions } from "@/provider-selection/model-catalog";
 import type { ProviderEntry } from "./provider-config";
 
 /** What a provider's list row says under its name. */
@@ -51,7 +51,7 @@ function readBlocker(
 }
 
 function readSettled(entry: ProviderEntry, { state, updates }: InstallationFacts): RowSummary {
-  const models = filterSelectableModels(entry.models ?? null)?.length ?? 0;
+  const models = pickerModelOptions(entry.models ?? null).length;
   // The last count stays while the provider is probed again; only a first probe holds the line.
   if (state.status === "loading" || (entry.status === "loading" && models === 0)) {
     return { kind: "pending" };

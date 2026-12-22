@@ -14,8 +14,9 @@ function entry(overrides: Partial<ProviderSnapshotEntry> = {}): ProviderSnapshot
     enabled: true,
     modes: [],
     models: [
-      { provider: "claude", id: "opus", label: "Opus" },
-      { provider: "claude", id: "sonnet", label: "Sonnet" },
+      { provider: "claude", id: "claude-opus-5-5", label: "Opus 5.5" },
+      { provider: "claude", id: "claude-opus-5-6", label: "Opus 5.6" },
+      { provider: "claude", id: "claude-sonnet-5-5", label: "Sonnet 5.5" },
     ],
     ...overrides,
   };

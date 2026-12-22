@@ -18,6 +18,7 @@ const CLAUDE: ProviderSnapshotEntry = {
     { id: "accept-edits", label: "Accept edits" },
   ],
   models: [
+    { provider: "claude", id: "claude-opus-5-5", label: "Opus 5.5" },
     {
       provider: "claude",
       id: "claude-opus-5",
@@ -313,7 +314,7 @@ describe("openAgentProfileForm", () => {
       selectClaude(model);
 
       expect(optionValues(model.getState().modelOptions)).toEqual([
-        "claude-opus-5",
+        "claude-opus-5-5",
         "claude-haiku-4-5",
       ]);
       expect(optionValues(model.getState().thinkingOptions)).toEqual(["think", "think-hard"]);
@@ -588,7 +589,7 @@ describe("openAgentProfileForm", () => {
       expect(state.providerDisplay).toEqual({ label: "Claude Code" });
       expect(state.modelDisplay).toEqual({ label: "Opus 5" });
       expect(optionIds(state.unifiedModelOptions)).toEqual([
-        "claude:claude-opus-5",
+        "claude:claude-opus-5-5",
         "claude:claude-haiku-4-5",
         "codex:gpt-5.2-codex",
       ]);

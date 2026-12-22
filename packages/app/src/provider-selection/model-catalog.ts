@@ -22,6 +22,22 @@ export function filterSelectableModels(
   return models?.filter((model) => model.isSelectable !== false) ?? null;
 }
 
+// This is a picker preference. Existing sessions and saved defaults still resolve
+// against the full provider snapshot, including their original model ids.
+export function pickerModelOptions(
+  models: readonly AgentModelDefinition[] | null,
+): AgentModelDefinition[] {
+  return (models ?? []).filter((model) => {
+    if (model.isSelectable === false) return false;
+    if (model.provider !== "claude" && managedAccountFamily(model.provider) !== "claude")
+      return true;
+    const id = model.id.trim();
+    if (!/^(?:claude[-_ ])?(?:opus|sonnet)(?:$|[-_ .[])/i.test(id)) return true;
+    // Bare aliases follow the CLI's latest release, even when the UI still says 5.5.
+    return /^(?:claude[-_ ])?(?:opus|sonnet)[-_ ]5[-.]5(?:-\d{8})?(?:\[1m\])?$/i.test(id);
+  });
+}
+
 type PickerEntry = ProviderSnapshotEntry & { pickerAliasOf?: string };
 
 function aliasFamily(

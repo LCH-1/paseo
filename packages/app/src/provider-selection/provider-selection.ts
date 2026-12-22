@@ -9,7 +9,7 @@ import type { DraftCommandTarget } from "@/agent-commands";
 import { formatModelLabel } from "@/agent-controls/labels";
 import { i18n } from "@/i18n/i18next";
 import { compareMatchScores, scoreTextFields } from "@getpaseo/protocol/search/text-match";
-import { filterSelectableModels, groupPickerEntries } from "./model-catalog";
+import { pickerModelOptions, groupPickerEntries } from "./model-catalog";
 
 export interface ProviderSelectionModelRow {
   /**
@@ -33,7 +33,11 @@ function buildModelRowKey(provider: string, modelId: string): string {
 }
 
 export type ProviderModelSelection =
-  | { kind: "models"; rows: ProviderSelectionModelRow[] }
+  | {
+      kind: "models";
+      rows: ProviderSelectionModelRow[];
+      hiddenLabels?: ReadonlyMap<string, string>;
+    }
   | { kind: "loading" }
   | { kind: "error"; message: string };
 
@@ -101,11 +105,19 @@ function buildModelSelection(
   if (models === null) {
     return { kind: "loading" };
   }
-  const selectableModels = filterSelectableModels(models) ?? [];
-  if (selectableModels.length === 0) {
+  const selectableModels = pickerModelOptions(models);
+  const visible = new Set(selectableModels);
+  const hidden = models.filter((model) => model.isSelectable !== false && !visible.has(model));
+  if (selectableModels.length === 0 && hidden.length === 0) {
     return { kind: "models", rows: [buildSyntheticDefaultRow(provider, providerLabel)] };
   }
-  return { kind: "models", rows: buildModelRows(provider, providerLabel, selectableModels) };
+  return {
+    kind: "models",
+    rows: buildModelRows(provider, providerLabel, selectableModels),
+    ...(hidden.length
+      ? { hiddenLabels: new Map(hidden.map((model) => [model.id, formatModelLabel(model.label)])) }
+      : {}),
+  };
 }
 
 function buildEntryModelSelection(
@@ -234,7 +246,9 @@ export function resolveSelectedModelLabel(input: {
   const model = provider.modelSelection.rows.find((entry) => entry.modelId === input.selectedModel);
   const selectedModel = input.selectedModel.trim();
   if (!model && selectedModel) {
-    return formatModelLabel(selectedModel);
+    return (
+      provider.modelSelection.hiddenLabels?.get(selectedModel) ?? formatModelLabel(selectedModel)
+    );
   }
   const defaultModel = provider.modelSelection.rows.find((row) => row.isDefault);
   return (

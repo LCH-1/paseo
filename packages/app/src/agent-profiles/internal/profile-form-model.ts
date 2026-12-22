@@ -9,7 +9,7 @@ import type {
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { withoutLostControls } from "@/agent-controls/lost-controls";
 import { formatAgentModeLabel, formatThinkingOptionLabel } from "@/agent-controls/labels";
-import { filterSelectableModels } from "@/provider-selection/model-catalog";
+import { filterSelectableModels, pickerModelOptions } from "@/provider-selection/model-catalog";
 
 /**
  * The persisted profile minus the id; the list owns identity.
@@ -267,7 +267,7 @@ function buildUnifiedModelOptions(
       continue;
     }
     const providerLabel = entry.label ?? entry.provider;
-    const models = filterSelectableModels(entry.models ?? null) ?? [];
+    const models = pickerModelOptions(entry.models ?? null);
     if (models.length === 0) {
       options.push({
         id: `${entry.provider}:`,
@@ -722,7 +722,7 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
       ...next,
       providerOptions: buildProviderOptions(entries),
       unifiedModelOptions: buildUnifiedModelOptions(entries),
-      modelOptions: buildModelOptions(models),
+      modelOptions: buildModelOptions(pickerModelOptions(models)),
       modeOptions: buildModeOptions(modes),
       thinkingOptions: buildThinkingOptions(thinking),
       controls,

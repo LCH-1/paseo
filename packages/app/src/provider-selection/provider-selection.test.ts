@@ -53,7 +53,8 @@ describe("account aliases in the model picker", () => {
       source: "builtin",
       label: "Claude",
       models: [
-        { provider: "claude", id: "opus", label: "Opus" },
+        { provider: "claude", id: "claude-opus-5-5", label: "Opus 5.5" },
+        { provider: "claude", id: "claude-opus-5-6", label: "Opus 5.6" },
         { provider: "claude", id: "fable", label: "Fable" },
       ],
     }),
@@ -62,7 +63,10 @@ describe("account aliases in the model picker", () => {
       provider: aliasId,
       source: "custom",
       label: "Claude",
-      models: [{ provider: aliasId, id: "opus", label: "Opus" }],
+      models: [
+        { provider: aliasId, id: "claude-opus-5-5", label: "Opus 5.5" },
+        { provider: aliasId, id: "claude-opus-5-6", label: "Opus 5.6" },
+      ],
     }),
   ];
   const hidden = { [aliasId]: { extends: "claude", selectable: false } };
@@ -99,9 +103,9 @@ describe("account aliases in the model picker", () => {
       expect(search.pane.kind === "search" && search.pane.models).toHaveLength(1);
       expect(getProviderModelRows(providers[0]).map((row) => [row.provider, row.modelId])).toEqual(
         id === aliasId
-          ? [[aliasId, "opus"]]
+          ? [[aliasId, "claude-opus-5-5"]]
           : [
-              ["claude", "opus"],
+              ["claude", "claude-opus-5-5"],
               ["claude", "fable"],
             ],
       );

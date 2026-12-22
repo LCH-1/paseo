@@ -13,6 +13,7 @@ import {
 } from "@/runtime/host-runtime";
 import {
   filterSelectableModels,
+  pickerModelOptions,
   findModelByReference,
   groupPickerEntries,
 } from "@/provider-selection/model-catalog";
@@ -61,7 +62,7 @@ function resolveSessionModel(catalog: SessionCatalog, selection: SessionSettings
   const model = modelId
     ? findModelByReference(models, modelId)
     : (models.find((item) => item.isDefault) ?? models[0] ?? null);
-  return { models, model };
+  return { models: pickerModelOptions(models), model };
 }
 
 function useSessionFeatures(
