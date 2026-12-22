@@ -158,4 +158,28 @@ if (process.env.PASEO_SERVE_SIM_PREVIEW === "1") {
   };
 }
 
+// Suite 0.21.6 desktop and PWA plugins reference numeric Metro ids. Reserve the
+// added sidebar modules separately so the existing tab bridges keep their ids.
+if (process.env.PASEO_SUITE_STABLE_IDS === "1") {
+  const createIds = config.serializer.createModuleIdFactory;
+  const reserved = new Map(
+    [
+      "stores/sidebar-reveal-store.ts",
+      "components/sidebar/use-sidebar-workspace-reveal.ts",
+      "components/sidebar/sidebar-workspace-groups.ts",
+      "components/sidebar/sidebar-workspace-scroll.ts",
+      "components/sidebar/sidebar-workspace-selection.ts",
+    ].map((name, index) => [path.resolve(appSrcRoot, name), 6000 + index]),
+  );
+  config.serializer.createModuleIdFactory = () => {
+    const next = createIds();
+    return (file) => {
+      const id = reserved.get(file);
+      if (id !== undefined) return id;
+      const original = next(file);
+      return original >= 6000 ? original + reserved.size : original;
+    };
+  };
+}
+
 module.exports = config;

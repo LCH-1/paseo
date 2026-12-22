@@ -138,6 +138,7 @@ import {
   useSidebarSelectionStore,
   useWorkspaceSelectionPress,
 } from "@/sidebar-selection";
+import { useSidebarWorkspaceReveal } from "@/components/sidebar/use-sidebar-workspace-reveal";
 import { useLimitedSidebarGroup } from "@/components/sidebar/use-limited-sidebar-group";
 import {
   SidebarWorkspaceRowFrame,
@@ -1754,6 +1755,7 @@ function ProjectBlock({
     items: project.workspaces,
     selection: selectionEnabled ? activeWorkspaceSelection : null,
     expanded: workspacesExpanded,
+    onReveal: () => onToggleWorkspacesExpanded(project.viewKey),
     collapsed,
     policy: visibilityPolicy,
   });
@@ -2058,6 +2060,7 @@ export function SidebarWorkspaceList({
   dragGestureHostActive,
   leading,
 }: SidebarWorkspaceListProps) {
+  useSidebarWorkspaceReveal({ projects, pinnedGroups, workspaceGroups });
   const pathname = usePathname();
   const hosts = useHosts();
   const rowItems = useSidebarRowItems();
@@ -2352,6 +2355,7 @@ function ProjectModeList({
     items: pinnedChats,
     selection: selectionEnabled ? activeWorkspaceSelection : null,
     expanded: pinnedChatsExpanded,
+    onReveal: () => setPinnedChatsExpanded(true),
     collapsed: pinnedCollapsed,
   });
   const workspacesPeek = useMemo(

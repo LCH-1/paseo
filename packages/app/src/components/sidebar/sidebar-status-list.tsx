@@ -199,6 +199,7 @@ export function SidebarStatusWorkspaceList({
     items: pinnedWorkspaces,
     selection: activeWorkspaceSelection,
     expanded: pinnedWorkspacesExpanded,
+    onReveal: () => setPinnedWorkspacesExpanded(true),
     collapsed: pinnedCollapsed,
   });
   const workspacesPeek = useMemo(
@@ -500,6 +501,7 @@ function StatusGroupRows({
     items: group.rows,
     selection: activeWorkspaceSelection,
     expanded: workspacesExpanded,
+    onReveal: toggleWorkspacesExpanded,
     collapsed,
     policy: STATUS_GROUP_VISIBILITY,
   });

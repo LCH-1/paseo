@@ -1872,3 +1872,25 @@ describe("tab recovery and terminal shortcuts", () => {
     expect(reopenRow?.chord).toEqual([["mod", "shift", "T"]]);
   });
 });
+
+describe("Suite search shortcuts", () => {
+  const overrides = { "command-center-toggle-ctrl-k-non-mac": "F1" };
+  const event = { key: "F", code: "KeyF", ctrlKey: true, shiftKey: true };
+  it.each(["other", "editable", "message-input", "terminal", "browser"] as const)(
+    "opens search from %s",
+    (focusScope) => {
+      expect(
+        resolveShortcut({ event, overrides, context: { usesDesktopBindings: true, focusScope } })
+          .match?.action,
+      ).toBe("paseo/command-center.toggle");
+    },
+  );
+  it("retains overrides and leaves an independent focus shortcut", () => {
+    expect(resolveShortcut({ event: { key: "F1", code: "F1" }, overrides }).match?.action).toBe(
+      "paseo/command-center.toggle",
+    );
+    expect(resolveShortcut({ event: { ...event, altKey: true }, overrides }).match?.action).toBe(
+      "paseo/workspace.focus.toggle",
+    );
+  });
+});

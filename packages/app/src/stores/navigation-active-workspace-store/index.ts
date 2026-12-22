@@ -18,6 +18,7 @@ import {
   type NavigateToWorkspaceDeps,
   type NavigateToWorkspaceInput,
 } from "./navigation";
+import { useSidebarRevealStore } from "@/stores/sidebar-reveal-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
@@ -101,6 +102,9 @@ export function navigateToWorkspace(input: NavigateToWorkspaceInput): string {
     throw new Error("This workspace belongs to another project window");
   }
   const route = navigateToWorkspacePure(input, navigateDeps());
+  useSidebarRevealStore
+    .getState()
+    .reveal({ serverId: input.serverId, workspaceId: input.workspaceId });
 
   return route;
 }

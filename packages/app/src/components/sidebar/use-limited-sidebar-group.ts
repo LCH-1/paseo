@@ -1,4 +1,5 @@
-import { useMemo } from "react";
+import { useSidebarRevealStore } from "@/stores/sidebar-reveal-store";
+import { useEffect, useMemo, useRef } from "react";
 import {
   selectSidebarGroupVisibility,
   type SidebarGroupItem,
@@ -17,6 +18,7 @@ interface LimitedSidebarGroupInput<T> {
    * rows it moved, and a reveal held inside a row would reset with them.
    */
   expanded: boolean;
+  onReveal?: () => void;
   /** The container is folded to its header; only the open workspace's row stays. */
   collapsed: boolean;
   policy?: SidebarGroupVisibilityPolicy<T>;
@@ -26,11 +28,28 @@ export function useLimitedSidebarGroup<T extends SidebarGroupItem>({
   items,
   selection,
   expanded,
+  onReveal,
   collapsed,
   policy = PINNED_POLICY,
 }: LimitedSidebarGroupInput<T>): SidebarGroupVisibility<T> {
-  return useMemo(
+  const request = useSidebarRevealStore((state) => state.request);
+  const processed = useRef(0);
+  const result = useMemo(
     () => selectSidebarGroupVisibility({ items, expanded, collapsed, policy, selection }),
     [collapsed, expanded, items, policy, selection],
   );
+  useEffect(() => {
+    if (!request || processed.current === request.sequence || collapsed || !onReveal) return;
+    if (selection?.serverId !== request.serverId || selection.workspaceId !== request.workspaceId)
+      return;
+    if (
+      !items.some(
+        (item) => item.serverId === request.serverId && item.workspaceId === request.workspaceId,
+      )
+    )
+      return;
+    processed.current = request.sequence;
+    if (result.leadingItem && !expanded) onReveal();
+  }, [request, selection, items, collapsed, expanded, onReveal, result.leadingItem]);
+  return result;
 }

@@ -444,6 +444,13 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     combo: "Ctrl+K",
     when: { mac: false, terminal: false },
   },
+  {
+    id: "command-center-toggle-ctrl-shift-f",
+    actionId: "paseo/command-center.toggle",
+    combo: "Ctrl+Shift+F",
+    repeat: false,
+    when: { mac: false },
+  },
   // --- Show archived: opens Command Center on Archived, or switches the open one to it ---
   {
     id: "command-center-archived-cmd-y-mac",
@@ -532,7 +539,7 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
   {
     id: "view-toggle-focus-ctrl-shift-f-non-mac",
     actionId: "paseo/workspace.focus.toggle",
-    combo: "Ctrl+Shift+F",
+    combo: "Ctrl+Alt+Shift+F",
     when: { mac: false, commandCenter: false, terminal: false },
   },
   // --- Theme cycling ---
