@@ -42,6 +42,30 @@ export function toggleWorkspacesCollapsed(state: CollapsedProjectsState): Collap
   return { ...state, collapsedWorkspaces: !state.collapsedWorkspaces };
 }
 
+export function areHostGroupsCollapsed(
+  state: CollapsedProjectsState,
+  hostKeys: readonly string[],
+): boolean {
+  return (
+    state.collapsedWorkspaces ||
+    (hostKeys.length > 0 && hostKeys.every((key) => state.collapsedProjectKeys.has(key)))
+  );
+}
+
+export function toggleHostGroupsCollapsed(
+  state: CollapsedProjectsState,
+  hostKeys: readonly string[],
+): CollapsedProjectsState {
+  if (!hostKeys.length) return toggleWorkspacesCollapsed(state);
+  const expand = areHostGroupsCollapsed(state, hostKeys);
+  const keys = new Set(state.collapsedProjectKeys);
+  for (const key of hostKeys) {
+    if (expand) keys.delete(key);
+    else keys.add(key);
+  }
+  return { ...state, collapsedProjectKeys: keys, collapsedWorkspaces: false };
+}
+
 export function togglePluginsCollapsed(state: CollapsedProjectsState): CollapsedProjectsState {
   return { ...state, collapsedPlugins: !state.collapsedPlugins };
 }

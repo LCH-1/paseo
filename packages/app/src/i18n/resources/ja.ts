@@ -1379,6 +1379,9 @@ export const ja: TranslationResources = {
       done: "完了",
     },
     display: {
+      collapseHosts: "すべてのホストを折りたたむ",
+      expandHosts: "すべてのホストを展開",
+      filters: "フィルターと表示設定",
       showBackground: "バックグラウンドを表示",
       trigger: "表示設定",
       heading: "表示",

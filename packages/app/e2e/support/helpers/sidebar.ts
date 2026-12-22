@@ -1,3 +1,4 @@
+import { openSidebarDisplayPreferences } from "./hosts";
 import { expect, type Page } from "@playwright/test";
 import { getServerId } from "./server-id";
 import { projectEquivalenceViewKey } from "./project-view-key";
@@ -260,7 +261,7 @@ export async function expectWorkspaceAbsentFromSidebar(
 // row. Every caller has to walk the same path, so it lives here: when the menu's shape moves
 // again, this is the only place that has to follow.
 export async function openSidebarDisplayPage(page: Page, branchTestID: string): Promise<void> {
-  await page.getByTestId("sidebar-display-preferences-menu").click();
+  await openSidebarDisplayPreferences(page);
   await page.getByTestId(branchTestID).click();
 }
 
@@ -282,7 +283,7 @@ export async function selectAllProjectsFilter(page: Page): Promise<void> {
 
 export async function closeSidebarDisplayPreferences(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
-  await expect(page.getByTestId("sidebar-display-preferences-content")).toHaveCount(0);
+  await expect(page.getByTestId("sidebar-footer-overflow-menu")).toHaveCount(0);
 }
 
 export async function selectSidebarStatusGrouping(page: Page): Promise<void> {
@@ -315,7 +316,7 @@ export async function listOfferedSidebarSorts(page: Page): Promise<string[]> {
 
 /** What the Sort row on the menu's first page currently reads, or null when there is no row. */
 export async function readSidebarSortValue(page: Page): Promise<string | null> {
-  await page.getByTestId("sidebar-display-preferences-menu").click();
+  await openSidebarDisplayPreferences(page);
   const row = page.getByTestId("sidebar-display-sort");
   const text = (await row.count()) === 0 ? null : await row.innerText();
   await closeSidebarDisplayPreferences(page);

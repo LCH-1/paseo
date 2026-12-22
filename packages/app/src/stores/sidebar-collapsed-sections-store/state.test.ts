@@ -3,6 +3,8 @@ import type { StateStorage } from "zustand/middleware";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import {
   type CollapsedProjectsState,
+  toggleHostGroupsCollapsed,
+  areHostGroupsCollapsed,
   mergePersistedCollapsedProjects,
   PersistedCollapsedProjectsSchema,
   serializeCollapsedProjects,
@@ -26,6 +28,25 @@ function emptyState(): CollapsedProjectsState {
 }
 
 describe("sidebar collapsed projects transitions", () => {
+  it("folds mixed hosts together and preserves hidden hosts and project choices", () => {
+    const state = emptyState();
+    const hosts = ["host:a", "host:b"];
+    state.collapsedProjectKeys = new Set(["host:a", "host:filtered", "host-project:child"]);
+    const folded = toggleHostGroupsCollapsed(state, hosts);
+    expect(areHostGroupsCollapsed(folded, hosts)).toBe(true);
+    expect(areHostGroupsCollapsed(state, hosts)).toBe(false);
+    const opened = toggleHostGroupsCollapsed({ ...folded, collapsedWorkspaces: true }, hosts);
+    expect(opened.collapsedWorkspaces).toBe(false);
+    expect(opened.collapsedProjectKeys).toEqual(new Set(["host:filtered", "host-project:child"]));
+    expect(toggleHostGroupsCollapsed(folded, hosts)).toEqual(opened);
+  });
+
+  it("toggles the whole section when no host groups are rendered", () => {
+    const folded = toggleHostGroupsCollapsed(emptyState(), []);
+    expect(areHostGroupsCollapsed(folded, [])).toBe(true);
+    expect(toggleHostGroupsCollapsed(folded, [])).toEqual(emptyState());
+  });
+
   it("tracks collapsed project keys as a Set", () => {
     let state = emptyState();
 

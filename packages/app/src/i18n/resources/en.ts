@@ -1397,6 +1397,9 @@ export const en = {
       done: "Done",
     },
     display: {
+      collapseHosts: "Collapse all hosts",
+      expandHosts: "Expand all hosts",
+      filters: "Filters and display preferences",
       showBackground: "Show background",
       trigger: "Display preferences",
       heading: "Display",

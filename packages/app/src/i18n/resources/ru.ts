@@ -1386,6 +1386,9 @@ export const ru: TranslationResources = {
       done: "Готово",
     },
     display: {
+      collapseHosts: "Свернуть все хосты",
+      expandHosts: "Развернуть все хосты",
+      filters: "Фильтры и настройки отображения",
       showBackground: "Показать фоновые пространства",
       trigger: "Настройки отображения",
       heading: "Отображение",

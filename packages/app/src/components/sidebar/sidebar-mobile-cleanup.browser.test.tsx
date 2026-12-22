@@ -340,12 +340,11 @@ describe("mobile sidebar project row cleanup", () => {
     expect(firstKebabHitBottom).toBeLessThanOrEqual(secondKebabHitTop + 0.5);
   });
 
-  it("keeps trailing chevron and display preferences menu on desktop/pointer headers", async () => {
+  it("keeps trailing chevron and the bulk toggle on desktop/pointer headers", async () => {
     const container = await mountSidebarList(false);
 
-    expect(
-      container.querySelector('[data-testid="sidebar-display-preferences-menu"]'),
-    ).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-display-preferences-menu"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-collapse-all-hosts"]')).not.toBeNull();
     const projectRow = container.querySelector<HTMLElement>(
       `[data-testid="sidebar-project-row-${PROJECT_ID}"]`,
     )!;

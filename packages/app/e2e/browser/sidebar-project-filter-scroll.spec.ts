@@ -56,7 +56,7 @@ async function seedManyProjects(): Promise<SeededProjects> {
 }
 
 function projectFilterFlyout(page: Page): Locator {
-  return page.getByTestId("sidebar-display-preferences-content-projectFilter");
+  return page.getByTestId("sidebar-footer-overflow-menu-projectFilter");
 }
 
 function viewportHeight(page: Page): number {
@@ -67,7 +67,7 @@ function viewportHeight(page: Page): number {
 
 async function openProjectFilter(page: Page): Promise<Locator> {
   await gotoAppShell(page);
-  await expect(page.getByTestId("sidebar-display-preferences-menu")).toBeVisible({
+  await expect(page.getByTestId("sidebar-footer-overflow")).toBeVisible({
     timeout: 30_000,
   });
   await openSidebarProjectFilter(page);

@@ -2699,6 +2699,10 @@ function ProjectModeList({
         : [],
     [groupedByHost, unpinnedProjects, listedHosts],
   );
+  const hostKeys = useMemo(
+    () => hostGroups.map((group) => sidebarHostGroupKey(group.serverId)),
+    [hostGroups],
+  );
   const renderProjects = (items: SidebarProjectEntry[], testID: string) => (
     <DraggableList
       testID={testID}
@@ -2742,12 +2746,7 @@ function ProjectModeList({
     projectBody = renderProjects(unpinnedProjects, "sidebar-project-list");
   }
 
-  // The header carries the display menu, which is the only way back out of a filter, and it
-  // grounds the zero-project action rows right where projects will appear. It is absent only when
-  // projects exist and every project has been hoisted into Pinned with no active filters. Every
-  // filter that can empty this branch needs a term here: a project filter pinned to a project
-  // whose chats are all pinned leaves `unpinnedProjects` empty, and without its term the header
-  // would go with it, taking the only route back to the filter page.
+  // Keep the section visible when filtering hides the last unpinned project.
   const { showHeader: showWorkspacesHeader, firstItem: workspacesFirstItem } =
     resolveWorkspacesSectionLayout({
       projectCount: projects.length,
@@ -2811,7 +2810,11 @@ function ProjectModeList({
         </View>
       ) : null}
       {showWorkspacesHeader ? (
-        <WorkspacesSectionHeader ruled={pinnedChats.length > 0} peek={workspacesPeek !== null} />
+        <WorkspacesSectionHeader
+          hostKeys={hostKeys}
+          ruled={pinnedChats.length > 0}
+          peek={workspacesPeek !== null}
+        />
       ) : null}
       {showWorkspacesHeader ? workspacesSectionBody : workspacesBody}
     </>

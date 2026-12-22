@@ -1393,6 +1393,9 @@ export const ptBR: TranslationResources = {
       done: "Concluído",
     },
     display: {
+      collapseHosts: "Recolher todos os hosts",
+      expandHosts: "Expandir todos os hosts",
+      filters: "Filtros e preferências de exibição",
       showBackground: "Mostrar espaços em segundo plano",
       trigger: "Preferências de exibição",
       heading: "Exibição",

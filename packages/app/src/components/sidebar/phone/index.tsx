@@ -182,7 +182,7 @@ export const PhoneListTopView = memo(function PhoneListTopView({
             style={styles.topCapsule}
             testID="sidebar-phone-top-capsule"
           >
-            {showDisplayMenu ? <SidebarDisplayPreferencesMenu variant="capsule" /> : null}
+            {showDisplayMenu ? <SidebarDisplayPreferencesMenu /> : null}
             <PhoneHostsButton
               onAddHost={actions.onAddHost}
               onManageHosts={actions.onManageHosts}

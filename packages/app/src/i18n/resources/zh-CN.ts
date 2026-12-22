@@ -1356,6 +1356,9 @@ export const zhCN: TranslationResources = {
       done: "已完成",
     },
     display: {
+      collapseHosts: "折叠所有主机",
+      expandHosts: "展开所有主机",
+      filters: "筛选和显示设置",
       showBackground: "显示后台工作区",
       trigger: "显示偏好",
       heading: "显示",

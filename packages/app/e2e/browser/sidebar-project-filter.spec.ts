@@ -1,3 +1,4 @@
+import { openSidebarDisplayPreferences } from "../support/helpers/hosts";
 import { expect } from "@playwright/test";
 import { test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
@@ -29,7 +30,7 @@ test.describe("Sidebar project filter", () => {
       await expect(alphaRow).toBeVisible({ timeout: 30_000 });
       await expect(betaRow).toBeVisible({ timeout: 30_000 });
 
-      await page.getByTestId("sidebar-display-preferences-menu").click();
+      await openSidebarDisplayPreferences(page);
       await expect(page.getByRole("menuitem")).toHaveText([
         /^Grouping/,
         /^Sort/,
@@ -49,7 +50,7 @@ test.describe("Sidebar project filter", () => {
       await expect(betaRow).toHaveCount(0, { timeout: 10_000 });
 
       // The indicator reads the filter as it is applied, so it must be on here.
-      await page.getByTestId("sidebar-display-preferences-menu").click();
+      await openSidebarDisplayPreferences(page);
       await expect(filterTrigger).toBeVisible();
       await expect(filterTrigger.getByTestId("menu-sub-indicator")).toBeVisible();
       await closeSidebarDisplayPreferences(page);
@@ -83,8 +84,7 @@ test.describe("Sidebar project filter", () => {
   }) => {
     // Pinning hoists a chat out of its project, and a project whose chats are ALL hoisted is
     // dropped from the project list entirely. Filter to that project and the list body has no
-    // project rows left — so the header, which carries the only route back to the filter page,
-    // has to survive on the strength of the filter alone.
+    // project rows left. The overflow menu must still allow clearing the filter.
     const alpha = await seedWorkspace({
       repoPrefix: "project-filter-pinned-",
       title: "Pinned work",
@@ -105,7 +105,7 @@ test.describe("Sidebar project filter", () => {
       await expect(alphaRow).toBeVisible();
 
       // The way out of the filter is still on screen.
-      await expect(page.getByTestId("sidebar-display-preferences-menu")).toBeVisible();
+      await expect(page.getByTestId("sidebar-footer-overflow")).toBeVisible();
       await openSidebarProjectFilter(page);
       await selectAllProjectsFilter(page);
       await closeSidebarDisplayPreferences(page);
@@ -128,8 +128,8 @@ test.describe("Sidebar project filter", () => {
         page.getByTestId(`sidebar-workspace-row-${serverId}:${only.workspaceId}`),
       ).toBeVisible({ timeout: 30_000 });
 
-      await page.getByTestId("sidebar-display-preferences-menu").click();
-      await expect(page.getByTestId("sidebar-display-preferences-content")).toBeVisible();
+      await openSidebarDisplayPreferences(page);
+      await expect(page.getByTestId("sidebar-footer-overflow-menu")).toBeVisible();
       await expect(page.getByTestId("sidebar-display-project-filter")).toHaveCount(0);
     } finally {
       await only.cleanup();

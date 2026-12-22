@@ -1371,6 +1371,9 @@ export const ar: TranslationResources = {
       done: "تم",
     },
     display: {
+      collapseHosts: "طي كل المضيفين",
+      expandHosts: "توسيع كل المضيفين",
+      filters: "عوامل التصفية وإعدادات العرض",
       showBackground: "إظهار مساحات العمل في الخلفية",
       trigger: "تفضيلات العرض",
       heading: "العرض",

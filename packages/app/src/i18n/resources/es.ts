@@ -1403,6 +1403,9 @@ export const es: TranslationResources = {
       done: "Terminado",
     },
     display: {
+      collapseHosts: "Contraer todos los hosts",
+      expandHosts: "Expandir todos los hosts",
+      filters: "Filtros y preferencias de visualización",
       showBackground: "Mostrar espacios en segundo plano",
       trigger: "Preferencias de visualización",
       heading: "Visualización",

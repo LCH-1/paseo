@@ -1393,6 +1393,9 @@ export const ko: TranslationResources = {
       done: "완료",
     },
     display: {
+      collapseHosts: "전체 호스트 접기",
+      expandHosts: "전체 호스트 펼치기",
+      filters: "필터 및 표시 설정",
       showBackground: "백그라운드 표시",
       trigger: "표시 설정",
       heading: "표시",

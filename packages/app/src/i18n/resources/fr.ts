@@ -1396,6 +1396,9 @@ export const fr: TranslationResources = {
       done: "Terminé",
     },
     display: {
+      collapseHosts: "Réduire tous les hôtes",
+      expandHosts: "Développer tous les hôtes",
+      filters: "Filtres et préférences d’affichage",
       showBackground: "Afficher les espaces en arrière-plan",
       trigger: "Préférences d’affichage",
       heading: "Affichage",

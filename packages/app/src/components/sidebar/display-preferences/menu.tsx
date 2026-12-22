@@ -8,9 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { bySizing, TOUCH_TARGET, type SizingValue } from "@/components/ui/control-geometry";
 import Captions from "lucide-react-native/icons/captions";
 import Circle from "lucide-react-native/icons/circle";
 import CircleCheck from "lucide-react-native/icons/circle-check";
@@ -20,14 +18,13 @@ import Diff from "lucide-react-native/icons/diff";
 import EyeOff from "lucide-react-native/icons/eye-off";
 import Folder from "lucide-react-native/icons/folder";
 import List from "lucide-react-native/icons/list";
-import ListFilter from "lucide-react-native/icons/list-filter";
+import Ellipsis from "lucide-react-native/icons/ellipsis";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import Globe from "lucide-react-native/icons/globe";
 import HeartPulse from "lucide-react-native/icons/heart-pulse";
 import Hourglass from "lucide-react-native/icons/hourglass";
 import Server from "lucide-react-native/icons/server";
-import Settings2 from "lucide-react-native/icons/settings-2";
 import Tag from "lucide-react-native/icons/tag";
 import Type from "lucide-react-native/icons/type";
 import {
@@ -79,8 +76,7 @@ import type { PluginWorkspaceRowBadgeItemGroup } from "@/plugins/workspace-row-b
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
-const ThemedListFilter = withUnistyles(ListFilter);
-const ThemedSettings2 = withUnistyles(Settings2);
+const ThemedEllipsis = withUnistyles(Ellipsis);
 /** CI's mark: the subject of the checks row, and the shape the icon-only option leaves behind. */
 const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedCircle = withUnistyles(Circle);
@@ -197,29 +193,9 @@ const TRAILING_LABEL_KEYS: Record<SidebarTrailingChoice, string> = {
  * shape is deliberate — every option of every decision on one surface is what this menu used to
  * be, and it grew a row for each host on top of that.
  */
-/** The trigger's square box; the header that holds it centres it on the trailing glyph rail. */
-export const SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE = {
-  touch: TOUCH_TARGET,
-  pointer: 28,
-} satisfies SizingValue;
-
-function renderTriggerIcon({ hovered }: { hovered: boolean }) {
-  return (
-    <View style={[styles.triggerVisual, hovered && styles.triggerHovered]}>
-      <ThemedSettings2 size={14} uniProps={mutedIconMapping} />
-    </View>
-  );
-}
-
-export function SidebarDisplayPreferencesMenu({
-  variant = "section",
-}: {
-  variant?: "section" | "capsule";
-} = {}): ReactElement {
+export function useSidebarDisplayMenu() {
   const { t } = useTranslation();
   const preferences = useSidebarDisplayPreferences();
-  const capsuleButtonStyle = useIconButtonChromeStyle({ size: "floating", compact: true });
-  const capsuleGlyphSize = useIconButtonChromeGlyphSize("floating", true);
   const hosts = useHosts();
   // `allProjects`, never `projects`: the model's `projects` is already filtered, so a picker fed
   // from it would lose the row that undoes the filter as soon as the filter narrowed to one.
@@ -230,9 +206,9 @@ export function SidebarDisplayPreferencesMenu({
   const closeManager = useCallback(() => setManagerOpen(false), []);
 
   const sortChoice = resolveSidebarSort(preferences.grouping, preferences.workspaceSort);
-  const showHostFilter = hosts.length > 1;
+  const showHostFilter = hosts.length > 1 || preferences.hostFilters.length > 0;
   // One project is the whole sidebar, so filtering to it is a no-op with a menu row attached.
-  const showProjectFilter = allProjects.length > 1;
+  const showProjectFilter = allProjects.length > 1 || resolvedProjectFilters.length > 0;
   // Nothing to filter by means no row at all. The active-filter half is not redundant: the merged
   // catalog only counts hosts that are online, so a host dropping off would otherwise take away
   // the only way back to a filter that is still hiding workspaces.
@@ -349,122 +325,127 @@ export function SidebarDisplayPreferencesMenu({
     openManager,
   ]);
 
+  const content = (
+    <>
+      {" "}
+      <MenuSubTrigger
+        id="grouping"
+        value={t(GROUPING_LABEL_KEYS[preferences.grouping])}
+        testID="sidebar-display-grouping"
+      >
+        {t("sidebar.display.grouping.label")}
+      </MenuSubTrigger>
+      {sortChoice !== null ? (
+        <MenuSubTrigger
+          id="sort"
+          value={
+            workspaceSortSupported || !sortNeedsHostSortTimes(sortChoice)
+              ? t(SORT_LABEL_KEYS[sortChoice])
+              : undefined
+          }
+          testID="sidebar-display-sort"
+        >
+          {t("sidebar.display.sort.label")}
+        </MenuSubTrigger>
+      ) : null}
+      <MenuSubTrigger
+        id="titleSource"
+        value={t(TITLE_SOURCE_LABEL_KEYS[preferences.titleSource])}
+        testID="sidebar-display-title-source"
+      >
+        {t("sidebar.display.titleSource.label")}
+      </MenuSubTrigger>
+      <MenuSubTrigger id="show" testID="sidebar-display-show">
+        {t("sidebar.display.show.label")}
+      </MenuSubTrigger>
+      {showHostFilter ? (
+        <>
+          <MenuSeparator />
+          {/* A filtered sidebar looks like workspaces went missing, so the branch says so
+                from the root rather than making you open it to find out. */}
+          <MenuSubTrigger
+            id="hostFilter"
+            indicator={preferences.hostFilters.length > 0}
+            testID="sidebar-display-host-filter"
+          >
+            {t("sidebar.display.hostFilter.label")}
+          </MenuSubTrigger>
+        </>
+      ) : null}
+      {showProjectFilter ? (
+        <>
+          {/* Host and Project narrow the same list, so they read as one block. The separator
+                belongs above whichever of the two is showing first — with a single host there is
+                no Host row and Project is what has to carry it. */}
+          {showHostFilter ? null : <MenuSeparator />}
+          <MenuSubTrigger
+            id="projectFilter"
+            indicator={resolvedProjectFilters.length > 0}
+            testID="sidebar-display-project-filter"
+          >
+            {t("sidebar.display.projectFilter.label")}
+          </MenuSubTrigger>
+        </>
+      ) : null}
+      {showLabelFilter ? (
+        <>
+          <MenuSeparator />
+          <MenuSubTrigger
+            id="labelFilter"
+            indicator={hasActiveSidebarLabelFilter(preferences.labelFilter)}
+            testID="sidebar-display-label-filter"
+          >
+            {t("workspaceLabels.title")}
+          </MenuSubTrigger>
+        </>
+      ) : null}
+      <MenuSeparator />
+      <MenuItem
+        selected={preferences.showBackground}
+        closeOnSelect={false}
+        onSelect={preferences.toggleBackground}
+      >
+        {t("sidebar.display.showBackground")}
+      </MenuItem>
+    </>
+  );
+  const manager = <WorkspaceLabelManagerModal visible={managerOpen} onClose={closeManager} />;
+  const filtered =
+    preferences.hostFilters.length > 0 ||
+    resolvedProjectFilters.length > 0 ||
+    hasActiveSidebarLabelFilter(preferences.labelFilter);
+  return { pages, content, manager, filtered };
+}
+
+export function SidebarDisplayPreferencesMenu(): ReactElement {
+  const { t } = useTranslation();
+  const { pages, content, manager } = useSidebarDisplayMenu();
+  const capsuleButtonStyle = useIconButtonChromeStyle({ size: "floating", compact: true });
+  const capsuleGlyphSize = useIconButtonChromeGlyphSize("floating", true);
   return (
     <>
       <MenuRoot compactMode="sheet">
-        {variant === "capsule" ? (
-          <MenuTrigger
-            style={capsuleButtonStyle}
-            hitSlop={iconButtonChromeHitSlop("floating")}
-            accessibilityRole={isWeb ? undefined : "button"}
-            accessibilityLabel={t("sidebar.display.trigger")}
-            testID="sidebar-display-preferences-menu"
-          >
-            <ThemedListFilter size={capsuleGlyphSize} uniProps={foregroundIconColorMapping} />
-          </MenuTrigger>
-        ) : (
-          <MenuTrigger
-            style={styles.trigger}
-            accessibilityRole={isWeb ? undefined : "button"}
-            accessibilityLabel={t("sidebar.display.trigger")}
-            testID="sidebar-display-preferences-menu"
-          >
-            {renderTriggerIcon}
-          </MenuTrigger>
-        )}
-        {/* Host, project, and label pages grow with the host's data, so the popover has to
-            scroll once they outgrow the window. A sheet already scrolls; without this the wide
-            presentation clipped every row past the bottom edge. */}
+        <MenuTrigger
+          style={capsuleButtonStyle}
+          hitSlop={iconButtonChromeHitSlop("floating")}
+          accessibilityRole={isWeb ? undefined : "button"}
+          accessibilityLabel={t("sidebar.actions.moreActions")}
+          testID="sidebar-display-preferences-menu"
+        >
+          <ThemedEllipsis size={capsuleGlyphSize} uniProps={foregroundIconColorMapping} />
+        </MenuTrigger>
         <MenuSurface
           align="end"
           width={MENU_WIDTH}
           scrollable
           pages={pages}
-          sheetTitle={t("sidebar.display.heading")}
+          sheetTitle={t("sidebar.display.filters")}
           testID="sidebar-display-preferences-content"
         >
-          <MenuSubTrigger
-            id="grouping"
-            value={t(GROUPING_LABEL_KEYS[preferences.grouping])}
-            testID="sidebar-display-grouping"
-          >
-            {t("sidebar.display.grouping.label")}
-          </MenuSubTrigger>
-          {sortChoice !== null ? (
-            <MenuSubTrigger
-              id="sort"
-              value={
-                workspaceSortSupported || !sortNeedsHostSortTimes(sortChoice)
-                  ? t(SORT_LABEL_KEYS[sortChoice])
-                  : undefined
-              }
-              testID="sidebar-display-sort"
-            >
-              {t("sidebar.display.sort.label")}
-            </MenuSubTrigger>
-          ) : null}
-          <MenuSubTrigger
-            id="titleSource"
-            value={t(TITLE_SOURCE_LABEL_KEYS[preferences.titleSource])}
-            testID="sidebar-display-title-source"
-          >
-            {t("sidebar.display.titleSource.label")}
-          </MenuSubTrigger>
-          <MenuSubTrigger id="show" testID="sidebar-display-show">
-            {t("sidebar.display.show.label")}
-          </MenuSubTrigger>
-          {showHostFilter ? (
-            <>
-              <MenuSeparator />
-              {/* A filtered sidebar looks like workspaces went missing, so the branch says so
-                from the root rather than making you open it to find out. */}
-              <MenuSubTrigger
-                id="hostFilter"
-                indicator={preferences.hostFilters.length > 0}
-                testID="sidebar-display-host-filter"
-              >
-                {t("sidebar.display.hostFilter.label")}
-              </MenuSubTrigger>
-            </>
-          ) : null}
-          {showProjectFilter ? (
-            <>
-              {/* Host and Project narrow the same list, so they read as one block. The separator
-                belongs above whichever of the two is showing first — with a single host there is
-                no Host row and Project is what has to carry it. */}
-              {showHostFilter ? null : <MenuSeparator />}
-              <MenuSubTrigger
-                id="projectFilter"
-                indicator={resolvedProjectFilters.length > 0}
-                testID="sidebar-display-project-filter"
-              >
-                {t("sidebar.display.projectFilter.label")}
-              </MenuSubTrigger>
-            </>
-          ) : null}
-          {showLabelFilter ? (
-            <>
-              <MenuSeparator />
-              <MenuSubTrigger
-                id="labelFilter"
-                indicator={hasActiveSidebarLabelFilter(preferences.labelFilter)}
-                testID="sidebar-display-label-filter"
-              >
-                {t("workspaceLabels.title")}
-              </MenuSubTrigger>
-            </>
-          ) : null}
-          <MenuSeparator />
-          <MenuItem
-            selected={preferences.showBackground}
-            closeOnSelect={false}
-            onSelect={preferences.toggleBackground}
-          >
-            {t("sidebar.display.showBackground")}
-          </MenuItem>
+          {content}
         </MenuSurface>
       </MenuRoot>
-      <WorkspaceLabelManagerModal visible={managerOpen} onClose={closeManager} />
+      {manager}
     </>
   );
 }
@@ -920,28 +901,7 @@ function HostFilterPage({
   );
 }
 
-const styles = StyleSheet.create((theme) => ({
-  // Touch grows into a 44x40 hit target above and onto the 36pt bar without moving the glyph off
-  // the title midline or overlapping the project row below.
-  trigger: {
-    width: bySizing(SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE),
-    height: bySizing({ touch: 40, pointer: 28 }),
-    marginTop: bySizing({ touch: -20, pointer: 0 }),
-    marginBottom: bySizing({ touch: -4, pointer: 0 }),
-    paddingTop: bySizing({ touch: 16, pointer: 0 }),
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  triggerVisual: {
-    width: 28,
-    height: 28,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: theme.borderRadius.md,
-  },
-  triggerHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
-  },
+const styles = StyleSheet.create(() => ({
   // The icon sits in a 14pt menu slot, so the fallback initial is sized down to match rather
   // than reusing the sidebar row's 16pt figure.
   projectIconText: {

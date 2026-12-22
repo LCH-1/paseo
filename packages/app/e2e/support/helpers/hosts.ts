@@ -165,8 +165,9 @@ export async function expectHostsSettingsOpen(page: Page): Promise<void> {
 }
 
 export async function openSidebarDisplayPreferences(page: Page): Promise<void> {
+  await page.getByTestId("sidebar-footer-overflow").click();
   await page.getByTestId("sidebar-display-preferences-menu").click();
-  await expect(page.getByTestId("sidebar-display-preferences-content")).toBeVisible({
+  await expect(page.getByTestId("sidebar-display-grouping")).toBeVisible({
     timeout: 10_000,
   });
 }

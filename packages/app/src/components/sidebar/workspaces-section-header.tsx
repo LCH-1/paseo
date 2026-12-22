@@ -1,25 +1,73 @@
-import { Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
-import {
-  SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
-  SidebarDisplayPreferencesMenu,
-} from "@/components/sidebar/display-preferences/menu";
+import { useCallback, useMemo } from "react";
+import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
+import { useTranslation } from "react-i18next";
+import { Text } from "react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import FoldVertical from "lucide-react-native/icons/fold-vertical";
+import UnfoldVertical from "lucide-react-native/icons/unfold-vertical";
+import type { Theme } from "@/styles/theme";
 import { sectionActionSlot } from "@/components/sidebar/sidebar-metrics";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useIsCompactFormFactor } from "@/constants/layout";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import {
+  areHostGroupsCollapsed,
+  toggleHostGroupsCollapsed,
+} from "@/stores/sidebar-collapsed-sections-store/state";
 
-/**
- * The Workspaces section header. It carries the display menu, which is the way back out of a
- * filter, so a list that a filter emptied still shows it. `ruled` is false when nothing sits
- * above it in the list and the nav separator already draws the line; `peek` is as on
- * `SidebarSectionHeader`.
- */
-export function WorkspacesSectionHeader({ ruled, peek }: { ruled: boolean; peek: boolean }) {
-  const isCompact = useIsCompactFormFactor();
+const FoldIcon = withUnistyles(FoldVertical);
+const UnfoldIcon = withUnistyles(UnfoldVertical);
+const muted = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const noHosts: readonly string[] = [];
+
+export function WorkspacesSectionHeader({
+  ruled,
+  peek,
+  hostKeys = noHosts,
+}: {
+  ruled: boolean;
+  peek: boolean;
+  hostKeys?: readonly string[];
+}) {
+  const { t } = useTranslation();
   const collapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedWorkspaces);
   const toggle = useSidebarCollapsedSectionsStore((state) => state.toggleWorkspacesCollapsed);
+  const folded = useSidebarCollapsedSectionsStore((state) =>
+    areHostGroupsCollapsed(state, hostKeys),
+  );
+  const Icon = folded ? UnfoldIcon : FoldIcon;
+  const label = hostKeys.length
+    ? t(folded ? "sidebar.display.expandHosts" : "sidebar.display.collapseHosts")
+    : t(folded ? "sidebar.display.grouping.expandAll" : "sidebar.display.grouping.collapseAll");
+  const onPress = useCallback(
+    () =>
+      useSidebarCollapsedSectionsStore.setState((state) =>
+        toggleHostGroupsCollapsed(state, hostKeys),
+      ),
+    [hostKeys],
+  );
+  const action = useMemo(
+    () => (
+      <Tooltip delayDuration={300}>
+        <TooltipTrigger asChild>
+          <Pressable
+            style={styles.railSlot}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            testID="sidebar-collapse-all-hosts"
+            onPress={onPress}
+          >
+            <Icon size={16} uniProps={muted} />
+          </Pressable>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" align="center" offset={8}>
+          <Text style={styles.tooltipText}>{label}</Text>
+        </TooltipContent>
+      </Tooltip>
+    ),
+    [Icon, label, onPress],
+  );
   return (
     <SidebarSectionHeader
       title="Workspaces"
@@ -29,31 +77,17 @@ export function WorkspacesSectionHeader({ ruled, peek }: { ruled: boolean; peek:
       showRule={false}
       peek={peek}
       testID="sidebar-workspaces-section-header"
-      actions={isCompact ? undefined : displayMenuAction}
+      actions={action}
     />
   );
 }
 
-function DisplayMenuAction() {
-  return (
-    <Tooltip delayDuration={300}>
-      <TooltipTrigger asChild>
-        <View style={styles.railSlot}>
-          <SidebarDisplayPreferencesMenu />
-        </View>
-      </TooltipTrigger>
-      <TooltipContent side="bottom" align="center" offset={8}>
-        <Text style={styles.tooltipText}>Display preferences</Text>
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-// One element for every render, so the header's `actions` prop keeps its identity.
-const displayMenuAction = <DisplayMenuAction />;
-
 const styles = StyleSheet.create((theme) => ({
-  railSlot: sectionActionSlot(SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE),
+  railSlot: {
+    ...sectionActionSlot({ touch: 40, pointer: 28 }),
+    height: 28,
+    justifyContent: "center",
+  },
   tooltipText: {
     fontSize: theme.fontSize.base,
     color: theme.colors.popoverForeground,
