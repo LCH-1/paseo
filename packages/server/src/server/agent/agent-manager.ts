@@ -4336,7 +4336,14 @@ export class AgentManager {
             // An option can choose the model too, as an fx connection does. Reopening the agent on
             // the earlier preference would send that model to the new connection.
             const modelAfter = agent.runtimeInfo?.model;
-            if (agent.config.model && modelAfter && modelAfter !== modelBefore) {
+            // Claude flags never select a model. The first SDK init can report a different
+            // runtime name while an Ultracode or fast mode update is awaiting acknowledgement.
+            if (
+              agent.config.model &&
+              modelAfter &&
+              modelAfter !== modelBefore &&
+              this.adapterOf(agent.provider) !== "claude"
+            ) {
               agent.config.model = modelAfter;
             }
           }

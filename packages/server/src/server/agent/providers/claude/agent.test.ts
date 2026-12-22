@@ -2653,6 +2653,97 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
+  test.each(["claude-opus-5-6", "claude-opus-5"])(
+    "keeps the configured Opus minor when enabling Ultracode on a first turn reporting %s",
+    async (runtimeModel) => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "claude-ultra-first-"));
+      const storage = new AgentStorage(path.join(root, "agents"), logger);
+      const { queryMock, queryFactory } = createQueryMock();
+      const iterator = queryMock[Symbol.asyncIterator]();
+      let accept!: () => void;
+      const accepted = new Promise<void>((resolve) => {
+        accept = resolve;
+      });
+      let consumed!: () => void;
+      const initialized = new Promise<void>((resolve) => {
+        consumed = resolve;
+      });
+      let sent = false;
+      queryMock.applyFlagSettings.mockImplementation(async () => {
+        accept();
+        await initialized;
+      });
+      queryMock[Symbol.asyncIterator] = () => ({
+        async next() {
+          if (sent) {
+            consumed();
+            return iterator.next();
+          }
+          await accepted;
+          sent = true;
+          return {
+            done: false,
+            value: {
+              type: "system",
+              subtype: "init",
+              permissionMode: "default",
+              session_id: "00000000-0000-4000-8000-0000000000f2",
+              model: runtimeModel,
+            } as SDKMessage,
+          };
+        },
+      });
+      const model = "claude-opus-5-6";
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveVersion: async () => "2.1.354",
+        resolveBinary: async () => "/test/claude/bin",
+        discoverModels: async () => [
+          {
+            value: model,
+            displayName: model,
+            description: "",
+            supportedEffortLevels: ["high", "xhigh", "max"],
+          },
+        ],
+      });
+      await client.fetchCatalog({ scope: "workspace", cwd: root, force: true });
+      const manager = new AgentManager({ clients: { claude: client }, registry: storage, logger });
+      const agent = await manager.createAgent(
+        { provider: "claude", cwd: root, model, thinkingOptionId: "max" },
+        undefined,
+        { workspaceId: undefined },
+      );
+      try {
+        const turn = manager.streamAgent(agent.id, "test");
+        const drain = (async () => {
+          for await (const _event of turn) {
+          }
+        })();
+        await vi.waitFor(() => expect(queryFactory).toHaveBeenCalled());
+        await manager.setAgentOptions(agent.id, { ultracode: true });
+        expect(queryMock.applyFlagSettings).toHaveBeenCalledWith({ ultracode: true });
+        expect(queryMock.setModel).not.toHaveBeenCalled();
+        await manager.flush();
+        await storage.flush();
+        const record = await storage.get(agent.id);
+        expect(record?.config?.model).toBe(model);
+        expect(record?.config?.thinkingOptionId).toBe("max");
+        expect(record?.config?.providerOptions?.ultracode).toBe(true);
+        await queryMock.return();
+        await drain;
+      } finally {
+        accept();
+        await queryMock.return();
+        await manager.closeAgent(agent.id);
+        await manager.flush();
+        await storage.flush();
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("fast mode survives a daemon restart through the stored providerOptions", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "claude-fast-restart-"));
     const storagePath = path.join(root, "agents");
