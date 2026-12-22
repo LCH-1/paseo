@@ -56,6 +56,7 @@ import {
   CLAUDE_MCP_SERVERS_VIA_INITIALIZE_MIN_VERSION,
   CLAUDE_ULTRACODE_THINKING_OPTION_ID,
   claudeManifestModelSupportsUltracode,
+  discoveredClaudeUltracodeModels,
   parseClaudeCodeVersion,
   resolveClaudeDisabledThinkingForModel,
   supportsClaudeMcpServersViaInitialize,
@@ -631,6 +632,7 @@ interface ClaudeAgentSessionOptions {
   queryFactory?: ClaudeQueryFactory;
   resolveBinary: () => Promise<string>;
   independentUltracode: boolean;
+  discoveredUltracode: ReadonlySet<string>;
   resolveMcpServersLaunchVersion: (launch: ClaudeLaunchVersionProbe) => Promise<string | undefined>;
   rewindSdk?: ClaudeRewindSdk;
 }
@@ -1859,6 +1861,9 @@ export function readEventIdentifiers(message: SDKMessage): EventIdentifiers {
 }
 
 export class ClaudeAgentClient implements AgentClient {
+  // Share updates with this account's existing sessions, never across clients.
+  private readonly discoveredUltracode = new Set<string>();
+  private discoveryRevision = 0;
   private readonly discoverModels: typeof discoverClaudeModels;
   readonly provider = "claude" as const;
   readonly capabilities = CLAUDE_CAPABILITIES;
@@ -1967,6 +1972,7 @@ export class ClaudeAgentClient implements AgentClient {
       queryFactory: this.queryFactory,
       resolveBinary: this.resolveBinary,
       independentUltracode: await this.supportsIndependentUltracode(),
+      discoveredUltracode: this.discoveredUltracode,
       resolveMcpServersLaunchVersion: (launch) => this.resolveMcpServersLaunchVersion(launch),
       rewindSdk: this.rewindSdk,
     });
@@ -2000,6 +2006,7 @@ export class ClaudeAgentClient implements AgentClient {
       queryFactory: this.queryFactory,
       resolveBinary: this.resolveBinary,
       independentUltracode: await this.supportsIndependentUltracode(),
+      discoveredUltracode: this.discoveredUltracode,
       resolveMcpServersLaunchVersion: (launch) => this.resolveMcpServersLaunchVersion(launch),
       rewindSdk: this.rewindSdk,
     });
@@ -2022,6 +2029,7 @@ export class ClaudeAgentClient implements AgentClient {
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog> {
     // Claude exposes a global catalog here; cwd/force are intentionally irrelevant.
+    const revision = ++this.discoveryRevision;
     let claudeCodeVersion: string | undefined;
     try {
       claudeCodeVersion = await runProviderRefreshActivity(context, "version", () =>
@@ -2066,6 +2074,13 @@ export class ClaudeAgentClient implements AgentClient {
         advertisedModels,
       ),
     );
+    // An unavailable CLI isn't a capability change. Only replace the last
+    // successful result after a complete, current refresh.
+    if (!incomplete && revision === this.discoveryRevision && !context?.signal.aborted) {
+      const supported = discoveredClaudeUltracodeModels(advertisedModels);
+      this.discoveredUltracode.clear();
+      for (const id of supported) this.discoveredUltracode.add(id);
+    }
     return {
       models,
       modes: DEFAULT_MODES,
@@ -2099,6 +2114,7 @@ export class ClaudeAgentClient implements AgentClient {
       controls: buildClaudeControls(
         this.assertConfig(config).model,
         await this.supportsIndependentUltracode(),
+        this.discoveredUltracode,
       ),
       options: config.providerOptions ?? {},
     };
@@ -2717,6 +2733,7 @@ class ClaudeAgentSession implements AgentSession {
   private readonly queryFactory?: ClaudeQueryFactory;
   private readonly resolveBinary: () => Promise<string>;
   private readonly independentUltracode: boolean;
+  private readonly discoveredUltracode: ReadonlySet<string>;
   private readonly resolveMcpServersLaunchVersion: ClaudeAgentSessionOptions["resolveMcpServersLaunchVersion"];
   private query: Query | null = null;
   private activePaseoMcpServer: McpServer | null = null;
@@ -2866,6 +2883,7 @@ class ClaudeAgentSession implements AgentSession {
     this.queryFactory = options.queryFactory;
     this.resolveBinary = options.resolveBinary;
     this.independentUltracode = options.independentUltracode;
+    this.discoveredUltracode = options.discoveredUltracode;
     this.resolveMcpServersLaunchVersion = options.resolveMcpServersLaunchVersion;
     this.rewindSdk = options.rewindSdk ?? realClaudeRewindSdk;
     this.contextUsage = new ClaudeContextUsageState(
@@ -2925,7 +2943,11 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   get controls(): AgentOptionControl[] {
-    return buildClaudeControls(this.config.model, this.independentUltracode);
+    return buildClaudeControls(
+      this.config.model,
+      this.independentUltracode,
+      this.discoveredUltracode,
+    );
   }
 
   async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
@@ -3428,7 +3450,10 @@ class ClaudeAgentSession implements AgentSession {
       // The SDK treats null as Off, so a running process cannot restore inherited settings.
       throw new Error("Close the agent to reset Ultracode to Claude's default");
     }
-    if (value === true && !claudeManifestModelSupportsUltracode(this.config.model)) {
+    if (
+      value === true &&
+      !claudeManifestModelSupportsUltracode(this.config.model, this.discoveredUltracode)
+    ) {
       throw new Error(
         `Claude Ultracode is not available for model '${this.config.model ?? "default"}'`,
       );
@@ -4820,7 +4845,9 @@ class ClaudeAgentSession implements AgentSession {
     }
     if (ultracode === undefined) return undefined;
     if (this.config.thinkingOptionId === CLAUDE_ULTRACODE_THINKING_OPTION_ID) return ultracode;
-    return ultracode && claudeManifestModelSupportsUltracode(this.config.model);
+    return (
+      ultracode && claudeManifestModelSupportsUltracode(this.config.model, this.discoveredUltracode)
+    );
   }
 
   private resolveFastModeSetting(): boolean | null {

@@ -28,10 +28,11 @@ export function claudeModelSupportsFastMode(modelId: string | null | undefined):
 export function buildClaudeControls(
   modelId: string | null | undefined,
   independentUltracode: boolean,
+  discoveredUltracode?: ReadonlySet<string>,
 ): AgentOptionControl[] {
   return [
     ...(claudeModelSupportsFastMode(modelId) ? [{ ...CLAUDE_FAST_MODE_CONTROL }] : []),
-    ...(independentUltracode && claudeManifestModelSupportsUltracode(modelId)
+    ...(independentUltracode && claudeManifestModelSupportsUltracode(modelId, discoveredUltracode)
       ? [{ ...CLAUDE_ULTRACODE_CONTROL }]
       : []),
   ];

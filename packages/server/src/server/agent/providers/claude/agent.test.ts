@@ -1734,6 +1734,64 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
+  test("scopes discovered Ultracode support to the account and rechecks existing sessions", async () => {
+    const { queryFactory } = createQueryMock();
+    const config = {
+      provider: "claude" as const,
+      cwd: process.cwd(),
+      model: "claude-opus-5-6",
+      thinkingOptionId: "max",
+    };
+    let ids = [
+      config.model,
+      "claude-sonnet-5-10",
+      "claude-opus-6",
+      "claude-haiku-5-6",
+      "vendor/claude-opus-5-6",
+      "claude-sonnet-5-6",
+    ];
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveVersion: async () => "2.1.354",
+      resolveBinary: async () => "/test/claude/bin",
+      discoverModels: async () =>
+        ids.map((id) => ({
+          value: "alias",
+          resolvedModel: id,
+          displayName: id,
+          description: "",
+          supportedEffortLevels: id === "claude-sonnet-5-6" ? ["high"] : ["high", "xhigh", "max"],
+        })),
+    });
+    const refresh = () => client.fetchCatalog({ scope: "workspace", cwd: config.cwd, force: true });
+    const session = await client.createSession(config);
+    expect(session.controls).toEqual([]);
+    await refresh();
+    const button = [expect.objectContaining({ key: "ultracode", type: "toggle" })];
+    for (const model of ids.slice(0, 3)) {
+      expect((await client.listControls({ ...config, model })).controls).toEqual(button);
+    }
+    for (const model of ids.slice(3)) {
+      expect((await client.listControls({ ...config, model })).controls).toEqual([]);
+    }
+    const other = new ClaudeAgentClient({ logger, resolveVersion: async () => "2.1.354" });
+    expect((await other.listControls(config)).controls).toEqual([]);
+    expect(session.controls).toEqual(button);
+    await session.applyOptions?.({ ultracode: true });
+    await session.startTurn("hello");
+    expect(queryFactory.mock.calls[0]?.[0].options).toMatchObject({
+      effort: "max",
+      settings: { ultracode: true },
+    });
+    await session.applyOptions?.({ ultracode: false });
+    ids = [];
+    await refresh();
+    expect(session.controls).toEqual([]);
+    await expect(session.applyOptions?.({ ultracode: true })).rejects.toThrow("not available");
+    await session.close();
+  });
+
   test("lists Claude controls by model capability", async () => {
     const client = new ClaudeAgentClient({ logger, resolveVersion: async () => "2.1.284" });
 

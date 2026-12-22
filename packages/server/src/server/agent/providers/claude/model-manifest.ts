@@ -468,7 +468,25 @@ export function claudeManifestModelSupportsFastMode(modelId: string | null | und
   );
 }
 
-export function claudeManifestModelSupportsUltracode(modelId: string | null | undefined): boolean {
+// CLI aliases resolve per account. A configured model or an effort chosen by the
+// user is not evidence that the CLI offers xhigh for that particular release.
+export function discoveredClaudeUltracodeModels(models: readonly ModelInfo[]): Set<string> {
+  const supported = new Set<string>();
+  for (const model of models) {
+    const id = (model.resolvedModel ?? model.value).trim();
+    const match = /^claude-(?:opus|sonnet)-(\d+)(?:-(\d{1,4}))?(?:-\d{8})?(?:\[1m\])?$/.exec(id);
+    if (!match || !model.supportedEffortLevels?.includes("xhigh")) continue;
+    const major = Number(match[1]);
+    if (major > 5 || (major === 5 && Number(match[2]) >= 6)) supported.add(id);
+  }
+  return supported;
+}
+
+export function claudeManifestModelSupportsUltracode(
+  modelId: string | null | undefined,
+  discovered?: ReadonlySet<string>,
+): boolean {
+  if (modelId && discovered?.has(modelId.trim())) return true;
   const normalized = normalizeClaudeRuntimeModelId(modelId);
   const model: ClaudeModelManifestEntry | undefined = CLAUDE_MODEL_MANIFEST.find(
     (candidate) => candidate.id === normalized,
