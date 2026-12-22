@@ -1,8 +1,13 @@
-import { useCallback, useMemo, useState, type ReactElement } from "react";
+import {
+  createContext,
+  useContext,
+  useCallback,
+  useMemo,
+  useState,
+  type ReactElement,
+} from "react";
 import { useTranslation } from "react-i18next";
 import Archive from "lucide-react-native/icons/archive";
-import Settings2 from "lucide-react-native/icons/settings-2";
-import { useSidebarDisplayMenu } from "./display-preferences/menu";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
 import CircleHelp from "lucide-react-native/icons/circle-question-mark";
 import Plus from "lucide-react-native/icons/plus";
@@ -29,14 +34,12 @@ import { SidebarHelpMenuItems } from "./sidebar-help-menu";
 import { builtinSidebarNavIcon } from "@/sidebar-nav";
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-const ThemedFilters = withUnistyles(Settings2);
 const ThemedServer = withUnistyles(Server);
 const ThemedSchedulesIcon = withUnistyles(builtinSidebarNavIcon("schedules"));
 const ThemedArchive = withUnistyles(Archive);
 const ThemedCircleHelp = withUnistyles(CircleHelp);
 const ThemedSettings = withUnistyles(Settings);
 const ThemedPlus = withUnistyles(Plus);
-const filtersLeading = <ThemedFilters size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const hostsLeading = <ThemedServer size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const schedulesLeading = <ThemedSchedulesIcon size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const archivedLeading = <ThemedArchive size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
@@ -46,6 +49,11 @@ const addHostLeading = <ThemedPlus size={ICON_SIZE.sm} uniProps={mutedIconMappin
 
 const HOSTS_PAGE_ID = "hosts";
 const HELP_PAGE_ID = "help";
+
+export const SidebarDisplayMenuContext = createContext<{
+  pages: MenuPageDefinition[];
+  trigger: ReactElement;
+} | null>(null);
 
 export interface SidebarFooterOverflowMenuProps {
   labels: {
@@ -81,7 +89,7 @@ export function SidebarFooterOverflowMenu({
     [settingsKeys],
   );
 
-  const display = useSidebarDisplayMenu();
+  const display = useContext(SidebarDisplayMenuContext);
   const pages = useMemo((): MenuPageDefinition[] => {
     const result: MenuPageDefinition[] = [];
     if (actions.includes("hosts")) {
@@ -165,40 +173,26 @@ export function SidebarFooterOverflowMenu({
   }
 
   return (
-    <>
-      <DropdownMenu open={open} onOpenChange={setOpen}>
-        <SidebarFooterMenuTrigger
-          icon={Ellipsis}
-          label={t("sidebar.actions.moreActions")}
-          menuOpen={open}
-          testID="sidebar-footer-overflow"
-        />
-        <DropdownMenuContent
-          side="bottom"
-          align="end"
-          offset={8}
-          width={240}
-          pages={[
-            ...pages,
-            { id: "display", title: t("sidebar.display.filters"), content: display.content },
-            ...display.pages,
-          ]}
-          scrollable
-          testID="sidebar-footer-overflow-menu"
-        >
-          <DropdownMenuSubTrigger
-            id="display"
-            testID="sidebar-display-preferences-menu"
-            indicator={display.filtered}
-            leading={filtersLeading}
-          >
-            {t("sidebar.display.filters")}
-          </DropdownMenuSubTrigger>
-          {actions.map(renderAction)}
-        </DropdownMenuContent>
-      </DropdownMenu>
-      {display.manager}
-    </>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <SidebarFooterMenuTrigger
+        icon={Ellipsis}
+        label={t("sidebar.actions.moreActions")}
+        menuOpen={open}
+        testID="sidebar-footer-overflow"
+      />
+      <DropdownMenuContent
+        side="bottom"
+        align="end"
+        offset={8}
+        width={240}
+        pages={display ? [...pages, ...display.pages] : pages}
+        scrollable
+        testID="sidebar-footer-overflow-menu"
+      >
+        {display?.trigger}
+        {actions.map(renderAction)}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

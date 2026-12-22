@@ -3,7 +3,8 @@ import Archive from "lucide-react-native/icons/archive";
 import CircleHelp from "lucide-react-native/icons/circle-question-mark";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
-import { useCallback, useMemo, useRef, useState, type ReactElement } from "react";
+import { SidebarDisplayMenuContext } from "../../sidebar-footer-overflow-menu";
+import { useContext, useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type Insets, type StyleProp, type ViewStyle } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
@@ -78,6 +79,7 @@ export function PhoneMoreSheet({
   glyphSize: number;
 }): ReactElement {
   const { t } = useTranslation();
+  const display = useContext(SidebarDisplayMenuContext);
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<View | null>(null);
   const openUsage = useOpenSidebarUsage();
@@ -121,10 +123,11 @@ export function PhoneMoreSheet({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         sheetTitle={t("sidebar.actions.more")}
-        pages={pages}
+        pages={display ? [...pages, ...display.pages] : pages}
         scrollable
         testID="sidebar-more-sheet"
       >
+        {display?.trigger}
         {usageInSidebar ? null : (
           <>
             <DropdownMenuItem

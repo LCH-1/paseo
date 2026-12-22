@@ -9,7 +9,7 @@ import {
   PASEO_LOCKUP_STROKE_WIDTH,
   PaseoLockup,
 } from "@/components/icons/paseo-logo";
-import { SidebarDisplayPreferencesMenu } from "@/components/sidebar/display-preferences/menu";
+import { SidebarDisplayMenuProvider } from "@/components/sidebar/display-preferences/menu";
 import { SidebarHostPicker } from "@/components/sidebar/sidebar-host-picker";
 import {
   SidebarListBottomInsetsProvider,
@@ -80,19 +80,21 @@ export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
     [actions, enabled, plugins, safeArea.right, showCloseButton],
   );
   return (
-    <UsageSidebarRoot>
-      <SidebarListBottomInsetsProvider insets={bottomInsets}>
-        {children(listTop)}
-      </SidebarListBottomInsetsProvider>
-      {enabled ? (
-        <PhoneFloatingControls
-          more={arrangement.more}
-          actions={actions}
-          bottomSafeArea={safeArea.bottom}
-          scrimOverhang={isDefaultSidebarView ? undefined : 0}
-        />
-      ) : null}
-    </UsageSidebarRoot>
+    <SidebarDisplayMenuProvider>
+      <UsageSidebarRoot>
+        <SidebarListBottomInsetsProvider insets={bottomInsets}>
+          {children(listTop)}
+        </SidebarListBottomInsetsProvider>
+        {enabled ? (
+          <PhoneFloatingControls
+            more={arrangement.more}
+            actions={actions}
+            bottomSafeArea={safeArea.bottom}
+            scrimOverhang={isDefaultSidebarView ? undefined : 0}
+          />
+        ) : null}
+      </UsageSidebarRoot>
+    </SidebarDisplayMenuProvider>
   );
 });
 
@@ -149,7 +151,7 @@ function PhoneHostsButton({
 }
 
 /**
- * The top line (Paseo lockup on the 16pt left rail and the non-floating display/hosts capsule —
+ * The top line (Paseo lockup on the 16pt left rail and the non-floating hosts capsule —
  * plus pointer close button inside the capsule when `showCloseButton` is set — on the right rail),
  * then the Usage summary strip when enabled in the sidebar, then the Plugins group, then the rule
  * above the list. The first section bar follows the line as it follows a section.
@@ -167,7 +169,6 @@ export const PhoneListTopView = memo(function PhoneListTopView({
 }) {
   const { t } = useTranslation();
   const glyphSize = useIconButtonChromeGlyphSize("floating", true);
-  const showDisplayMenu = useIsDefaultSidebarViewShown();
   const { inSidebar: showUsage } = useUsageInSidebar();
   const hasPlugins = plugins.length > 0;
   return (
@@ -182,7 +183,6 @@ export const PhoneListTopView = memo(function PhoneListTopView({
             style={styles.topCapsule}
             testID="sidebar-phone-top-capsule"
           >
-            {showDisplayMenu ? <SidebarDisplayPreferencesMenu /> : null}
             <PhoneHostsButton
               onAddHost={actions.onAddHost}
               onManageHosts={actions.onManageHosts}

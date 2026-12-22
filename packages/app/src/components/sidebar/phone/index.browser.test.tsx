@@ -586,9 +586,9 @@ describe("Phone sidebar top line", () => {
     )!;
 
     expect(topCapsule).not.toBeNull();
-    expect(filterButton).not.toBeNull();
+    expect(filterButton).toBeNull();
     expect(hostsButton).not.toBeNull();
-    expect(topCapsule.contains(filterButton)).toBe(true);
+    expect(container.querySelector('[data-testid="sidebar-collapse-all-hosts"]')).not.toBeNull();
     expect(topCapsule.contains(hostsButton)).toBe(true);
     // Workspaces header on compact sidebar no longer renders Sliders / right-rail icons.
     expect(
@@ -598,9 +598,9 @@ describe("Phone sidebar top line", () => {
     ).toBeNull();
     expect(
       container.querySelectorAll('[data-testid="sidebar-display-preferences-menu"]').length,
-    ).toBe(1);
+    ).toBe(0);
 
-    // 1. Pointer mode at compact width (narrow desktop window) keeps × inside the top capsule [Filter | Hosts | ×].
+    // 1. Pointer mode at compact width (narrow desktop window) keeps × inside the top capsule [Hosts | ×].
     const pointerClose = container.querySelector<HTMLElement>('[data-testid="sidebar-close"]');
     expect(pointerClose).not.toBeNull();
     expect(topCapsule.contains(pointerClose)).toBe(true);
@@ -609,19 +609,17 @@ describe("Phone sidebar top line", () => {
     const pointerLeadingLineRect = leadingLine.getBoundingClientRect();
     const pointerTopLineRect = closeLine.getBoundingClientRect();
     const pointerCapsuleRect = topCapsule.getBoundingClientRect();
-    const pointerFilterRect = filterButton.getBoundingClientRect();
     const pointerHostsRect = hostsButton.getBoundingClientRect();
     const pointerCloseRect = pointerClose!.getBoundingClientRect();
     const pointerTitleRect = workspacesTitle.getBoundingClientRect();
     expect(pointerLeadingLineRect.top).toBe(0);
     expect(pointerTopLineRect.top).toBe(8);
     expect(pointerTopLineRect.height).toBe(48);
-    expect(pointerCapsuleRect.width).toBeCloseTo(128, 1);
+    expect(pointerCapsuleRect.width).toBeCloseTo(88, 1);
     expect(pointerCapsuleRect.height).toBeCloseTo(48, 1);
     expect(pointerCapsuleRect.right).toBeCloseTo(390 - 16, 1);
     expect(pointerCloseRect.width).toBeCloseTo(40, 1);
     expect(pointerCloseRect.height).toBeCloseTo(40, 1);
-    expect(pointerFilterRect.right).toBeCloseTo(pointerHostsRect.left, 0.5);
     expect(pointerHostsRect.right).toBeCloseTo(pointerCloseRect.left, 0.5);
     expect(pointerTitleRect.left).toBeCloseTo(16, 1);
 
@@ -651,7 +649,7 @@ describe("Phone sidebar top line", () => {
     expect(touchLogoSlotRect.left).toBe(pointerLogoSlotRect.left);
     expect(touchTitleRect.top).toBe(pointerTitleRect.top);
     expect(touchCapsuleRect.right).toBeCloseTo(390 - 16, 1);
-    expect(touchCapsuleRect.width).toBeCloseTo(88, 1);
+    expect(touchCapsuleRect.width).toBeCloseTo(48, 1);
     expect(touchCapsuleRect.height).toBeCloseTo(48, 1);
     expect(touchLogoSlotRect.top + touchLogoSlotRect.height / 2).toBeCloseTo(
       touchCapsuleRect.top + touchCapsuleRect.height / 2,
@@ -659,22 +657,20 @@ describe("Phone sidebar top line", () => {
     );
   });
 
-  it("omits ListFilter from the top capsule when a plugin replaces the sidebar view, collapsing to [Server] on touch and [Server | ×] on narrow pointer", async () => {
+  it("keeps the top capsule stable across sidebar views with [Server] on touch and [Server | ×] on narrow pointer", async () => {
     await act(async () => {
       installPluginSidebarView();
     });
     const container = await mountCompactSidebar();
 
-    // Default sidebar view renders [ListFilter | Server | ×] in pointer mode.
+    // Default sidebar view renders [Server | ×] in pointer mode.
     const defaultCapsule = container.querySelector<HTMLElement>(
       '[data-testid="sidebar-phone-top-capsule"]',
     )!;
-    expect(
-      container.querySelector('[data-testid="sidebar-display-preferences-menu"]'),
-    ).not.toBeNull();
-    expect(defaultCapsule.getBoundingClientRect().width).toBeCloseTo(128, 1);
+    expect(container.querySelector('[data-testid="sidebar-display-preferences-menu"]')).toBeNull();
+    expect(defaultCapsule.getBoundingClientRect().width).toBeCloseTo(88, 1);
 
-    // Switch to the plugin sidebar view: ListFilter disappears, leaving [Server | ×] (88x48pt) on narrow pointer.
+    // Switch to the plugin sidebar view: keep [Server | ×] (88x48pt) on narrow pointer.
     await act(async () => {
       await defaultSidebarViewSelectionStore.setSelection(`${PLUGIN_ID}/custom`);
     });
@@ -703,17 +699,17 @@ describe("Phone sidebar top line", () => {
     expect(touchPluginCapsuleRect.height).toBeCloseTo(48, 1);
     expect(touchPluginCapsuleRect.right).toBeCloseTo(390 - 16, 1);
 
-    // Restoring default sidebar view brings ListFilter back ([ListFilter | Server], 88x48pt on touch).
+    // Returning to the default view retains the same touch targets.
     await act(async () => {
       await defaultSidebarViewSelectionStore.setSelection("default");
     });
     await expect
       .poll(() => container.querySelector('[data-testid="sidebar-display-preferences-menu"]'))
-      .not.toBeNull();
+      .toBeNull();
     const restoredCapsule = container.querySelector<HTMLElement>(
       '[data-testid="sidebar-phone-top-capsule"]',
     )!;
-    expect(restoredCapsule.getBoundingClientRect().width).toBeCloseTo(88, 1);
+    expect(restoredCapsule.getBoundingClientRect().width).toBeCloseTo(48, 1);
   });
 
   it("shrinks the logo slot instead of pushing the top capsule past the edge in narrow drawers", async () => {
