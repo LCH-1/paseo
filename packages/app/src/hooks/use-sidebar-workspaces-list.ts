@@ -1,11 +1,9 @@
 import { useHostFeatureAvailabilityMap } from "@/runtime/host-features";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { getProjectWindowScope } from "@/project-window/state";
-import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceDirectoryServerIds } from "@/stores/session-store-hooks";
-import { workspaceEqualityFns } from "@/stores/session-store-hooks/selectors";
 import { useWorkspaceStructure } from "@/stores/session-store-hooks";
 import { getHostRuntimeStore, useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import { resolveProjectSort } from "@/components/sidebar/sidebar-sort";
@@ -13,6 +11,7 @@ import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useProviderSubagentStore } from "@/subagents/provider-store";
 import {
+  selectSidebarWorkspaceStatus,
   createSidebarWorkspacePlacementSelector,
   computeSidebarOrderUpdates,
   createSidebarWorkspaceEntry,
@@ -61,29 +60,43 @@ export function useSidebarProjectStatusBucket(input: {
   enabled: boolean;
 }): SidebarStateBucket | null {
   const { workspaces, enabled } = input;
-  const pendingCreateAttempts = useStoreWithEqualityFn(
-    useCreateFlowStore,
-    (state) => state.pendingByDraftId,
-    workspaceEqualityFns.deep,
-  );
-
   const read = useCallback(() => {
     if (!enabled) return null;
     return deriveProjectStatusBucket({
       workspaces,
       sessions: useSessionStore.getState().sessions,
-      pendingCreateAttempts,
+      pendingCreateAttempts: useCreateFlowStore.getState().pendingByDraftId,
       providerSubagents: useProviderSubagentStore.getState().descriptors,
     });
-  }, [enabled, pendingCreateAttempts, workspaces]);
+  }, [enabled, workspaces]);
+  return useSidebarStatusSnapshot(enabled, read);
+}
+
+export function useSidebarWorkspaceStatus(serverId: string, workspaceId: string | null) {
+  const read = useCallback(() => {
+    if (!workspaceId) return null;
+    return selectSidebarWorkspaceStatus({
+      serverId,
+      workspaceId,
+      session: useSessionStore.getState().sessions[serverId],
+      pendingCreateAttempts: useCreateFlowStore.getState().pendingByDraftId,
+      providerSubagents: useProviderSubagentStore.getState().descriptors,
+    });
+  }, [serverId, workspaceId]);
+  return useSidebarStatusSnapshot(!!workspaceId, read);
+}
+
+function useSidebarStatusSnapshot(enabled: boolean, read: () => SidebarStateBucket | null) {
   const subscribe = useCallback(
     (listener: () => void) => {
       if (!enabled) return () => {};
       const session = useSessionStore.subscribe(listener);
       const provider = useProviderSubagentStore.subscribe(listener);
+      const pending = useCreateFlowStore.subscribe(listener);
       return () => {
         session();
         provider();
+        pending();
       };
     },
     [enabled],

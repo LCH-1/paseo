@@ -13,6 +13,7 @@ import {
   createSidebarWorkspacePlacementSelector,
   createSidebarWorkspaceEntry,
   deriveProjectStatusBucket,
+  selectSidebarWorkspaceStatus,
   deriveSidebarLoadingState,
   selectSidebarWorkspaceSessions,
   shouldShowSidebarHostLabels,
@@ -1002,6 +1003,46 @@ function projectWorkspace(id: string, status: WorkspaceDescriptor["status"]): Wo
   });
 }
 
+describe("workspace tab status", () => {
+  it("uses the sidebar bucket while a different conversation is working", () => {
+    const descriptor = projectWorkspace("ws-1", "attention");
+    const tab = agent({ id: "selected", workspaceId: descriptor.id, status: "idle" });
+    const sibling = agent({ id: "worker", workspaceId: descriptor.id, status: "running" });
+    const session = sessionWith({ workspaces: [descriptor], agents: [tab, sibling] });
+    const input = { serverId: "srv", workspaceId: descriptor.id, session };
+    expect(selectSidebarWorkspaceStatus(input)).toBe("running");
+    expect(selectSidebarWorkspaceStatus({ ...input, workspaceId: "missing" })).toBeNull();
+    expect(selectSidebarWorkspaceStatus({ ...input, session: undefined })).toBeNull();
+    expect(tab.status).toBe("idle");
+    expect(
+      selectSidebarWorkspaceStatus({
+        ...input,
+        session: sessionWith({
+          workspaces: [descriptor],
+          agents: [tab],
+        }),
+      }),
+    ).toBe("attention");
+  });
+
+  it.each(["needs_input", "failed", "running", "waiting", "attention", "done"] as const)(
+    "mirrors a %s workspace without relying on the selected agent",
+    (status) => {
+      const descriptor = projectWorkspace("ws-1", status);
+      const session = sessionWith({ workspaces: [descriptor] });
+      expect(
+        selectSidebarWorkspaceStatus({ serverId: "srv", workspaceId: descriptor.id, session }),
+      ).toBe(
+        createSidebarWorkspaceEntry({
+          serverId: "srv",
+          workspace: descriptor,
+          workspaceAgentActivity: session.workspaceAgentActivity,
+        }).statusBucket,
+      );
+    },
+  );
+});
+
 describe("deriveProjectStatusBucket", () => {
   it("shows running Claude background work in default workspace rows and collapsed projects", () => {
     const idle = projectWorkspace("ws-1", "done");
@@ -1036,6 +1077,14 @@ describe("deriveProjectStatusBucket", () => {
       );
       const placements = [idle, failed].map(({ id }) => workspacePlacement({ workspaceId: id }));
       const rows = buildSidebarWorkspaceEntries({ placements, sessions: [selected] });
+      expect(
+        selectSidebarWorkspaceStatus({
+          serverId: "srv",
+          workspaceId: idle.id,
+          session,
+          providerSubagents,
+        }),
+      ).toBe(rows.get("srv:" + idle.id)?.statusBucket);
       return [
         ...Array.from(rows.values(), ({ statusBucket }) => statusBucket),
         deriveProjectStatusBucket({

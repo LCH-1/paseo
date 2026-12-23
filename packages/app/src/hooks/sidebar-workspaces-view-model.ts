@@ -232,6 +232,31 @@ export function createSidebarWorkspaceEntry(input: {
 
 const EMPTY_WORKSPACE_LABELS: string[] = [];
 
+/** Null means the workspace has not hydrated yet. A known "done" is authoritative. */
+export function selectSidebarWorkspaceStatus(input: {
+  serverId: string;
+  workspaceId: string;
+  session?: SidebarWorkspaceSessionSource;
+  pendingCreateAttempts?: Record<string, PendingCreateAttempt>;
+  providerSubagents?: ProviderSubagents;
+}): SidebarStateBucket | null {
+  const { serverId, workspaceId, session, pendingCreateAttempts, providerSubagents } = input;
+  if (!session) return null;
+  const key = resolveWorkspaceMapKeyByIdentity({ workspaces: session.workspaces, workspaceId });
+  const workspace = key ? session.workspaces.get(key) : undefined;
+  if (!workspace) return null;
+  return deriveEffectiveWorkspaceStatus({
+    serverId,
+    workspace,
+    pendingCreateAttempts,
+    workspaceAgentActivity: workspaceActivityWithRunningFamilies(
+      session,
+      serverId,
+      providerSubagents,
+    ),
+  }).status;
+}
+
 export type ProjectStatusSession = SidebarWorkspaceSessionSource;
 
 /**

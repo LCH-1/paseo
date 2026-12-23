@@ -13,6 +13,7 @@ import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { hasUnsavedDraft, useDraftStore } from "@/stores/draft-store";
 import { usePanelInstanceAttributes } from "@/panels/panel-instance-attributes";
+import { useSidebarWorkspaceStatus } from "@/hooks/use-sidebar-workspaces-list";
 import { useAgentTabCompletedAt } from "./agent-tab-completion";
 
 export interface WorkspaceTabPresentation {
@@ -81,7 +82,13 @@ function WorkspaceTabPresentationResolverInner({
     serverId,
     tab.target.kind === "agent" ? tab.target.agentId : null,
   );
-  const displayedCompletedAt = descriptor.statusBucket === "running" ? null : completedAt;
+  // The badge follows the workspace. The tab target and its conversation remain unchanged.
+  const workspaceStatus = useSidebarWorkspaceStatus(
+    serverId,
+    tab.target.kind === "agent" ? workspaceId : null,
+  );
+  const statusBucket = workspaceStatus ?? descriptor.statusBucket;
+  const displayedCompletedAt = statusBucket === "running" ? null : completedAt;
 
   const draftKey =
     tab.target.kind === "draft"
@@ -110,7 +117,7 @@ function WorkspaceTabPresentationResolverInner({
       showCloseButton: registration.showCloseButton,
       titleState: descriptor.titleState,
       icon: descriptor.icon,
-      statusBucket: descriptor.statusBucket,
+      statusBucket,
     }),
     [
       descriptor.icon,
@@ -119,7 +126,7 @@ function WorkspaceTabPresentationResolverInner({
       descriptor.titleLines,
       displayedCompletedAt,
       tooltip,
-      descriptor.statusBucket,
+      statusBucket,
       descriptor.subtitle,
       descriptor.titleState,
       tab.key,
