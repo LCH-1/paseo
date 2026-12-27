@@ -14,7 +14,6 @@ import PinOff from "lucide-react-native/icons/pin-off";
 import Tag from "lucide-react-native/icons/tag";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { isWeb } from "@/constants/platform";
-import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -33,6 +32,7 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuTrigger,
+  useDesktopContextMenu,
 } from "@/components/ui/context-menu";
 import { Shortcut } from "@/components/ui/shortcut";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
@@ -425,17 +425,17 @@ export function SidebarWorkspaceContextMenu({
       : null,
     t,
   });
-  const { finePointer } = usePointerCapabilities();
+  const desktopMenu = useDesktopContextMenu();
   const workspaceTarget = useMemo<WorkspaceLabelTarget | null>(
     () =>
-      finePointer
+      desktopMenu
         ? {
             serverId: workspace.serverId,
             workspaceId: workspace.workspaceId,
             labels: workspace.labels ?? [],
           }
         : null,
-    [finePointer, workspace],
+    [desktopMenu, workspace],
   );
   const pages = useWorkspaceLabelMenuPages(workspaceTarget);
   const checkboxSpaceKeyProps = useMemo(() => {
@@ -478,7 +478,7 @@ export function SidebarWorkspaceContextMenu({
       >
         {children}
       </ContextMenuTrigger>
-      {finePointer ? (
+      {desktopMenu ? (
         <ContextMenuContent
           align="start"
           width={260}

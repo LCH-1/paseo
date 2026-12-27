@@ -1200,8 +1200,22 @@ export function WorkspaceDesktopTabsRow(props: WorkspaceDesktopTabsRowProps) {
   );
 }
 
+// The main tab rail uses keyboard and tab actions. The explorer keeps its own controls.
+function tabRailControls(host: PaneHost, split: boolean) {
+  return {
+    showNewTabButton: host === "explorer",
+    showSplitActions: host === "explorer" && split,
+  };
+}
+
+function newTabPlacement(enabled: boolean, overflow: boolean) {
+  if (!enabled) return null;
+  return overflow ? "toolbar" : "inline";
+}
+
 function buildWorkspaceTabLayoutMetrics(input: {
   focusModeEnabled: boolean;
+  showNewTabButton: boolean;
   showPaneSplitActions: boolean;
   showPaneMaximizeAction: boolean;
 }) {
@@ -1209,7 +1223,7 @@ function buildWorkspaceTabLayoutMetrics(input: {
     rowHorizontalInset: 0,
     actionsReservedWidth: Math.max(
       0,
-      DEFAULT_INLINE_ADD_BUTTON_RESERVED_WIDTH +
+      (input.showNewTabButton ? DEFAULT_INLINE_ADD_BUTTON_RESERVED_WIDTH : 0) +
         (input.focusModeEnabled ? EXIT_FOCUS_MODE_RESERVED_WIDTH : 0) +
         (input.showPaneSplitActions ? PANE_SPLIT_ACTIONS_RESERVED_WIDTH : 0) +
         (input.showPaneMaximizeAction ? PANE_MAXIMIZE_ACTION_RESERVED_WIDTH : 0),
@@ -1392,14 +1406,16 @@ function ResolvedWorkspaceDesktopTabsRow({
   const { labelMeasurements, handleTabLabelLayout, setLabelMeasurements } =
     useTabLabelMeasurements(expectedTabKeys);
 
+  const { showNewTabButton, showSplitActions } = tabRailControls(host, showPaneSplitActions);
   const layoutMetrics = useMemo(
     () =>
       buildWorkspaceTabLayoutMetrics({
         focusModeEnabled,
-        showPaneSplitActions,
+        showNewTabButton,
+        showPaneSplitActions: showSplitActions,
         showPaneMaximizeAction,
       }),
-    [focusModeEnabled, showPaneMaximizeAction, showPaneSplitActions],
+    [focusModeEnabled, showNewTabButton, showPaneMaximizeAction, showSplitActions],
   );
 
   const panePanelKinds = useMemo(() => tabs.map(({ tab }) => tab.kind), [tabs]);
@@ -1564,6 +1580,7 @@ function ResolvedWorkspaceDesktopTabsRow({
     createNewTab,
   });
 
+  const placement = newTabPlacement(showNewTabButton, layout.requiresHorizontalScrollFallback);
   const rail: WorkspaceTabRailSurface = host === "explorer" ? "sidebar" : "surface";
 
   const renderTab = useCallback(
@@ -1711,7 +1728,7 @@ function ResolvedWorkspaceDesktopTabsRow({
             getItemData={getTabDragData}
             renderItem={renderTab}
           />
-          {!layout.requiresHorizontalScrollFallback ? (
+          {placement === "inline" ? (
             <WorkspaceNewTabButton
               panePanelKinds={panePanelKinds}
               host={host}
@@ -1736,8 +1753,8 @@ function ResolvedWorkspaceDesktopTabsRow({
         panePanelKinds={panePanelKinds}
         host={host}
         launchPurpose={launchPurpose}
-        showNewTabButton={layout.requiresHorizontalScrollFallback}
-        showSplitActions={showPaneSplitActions}
+        showNewTabButton={placement === "toolbar"}
+        showSplitActions={showSplitActions}
         showMaximizeAction={showPaneMaximizeAction}
         paneMaximized={paneMaximized}
         serverId={normalizedServerId}

@@ -20,7 +20,7 @@ import {
   type ViewProps,
   type ViewStyle,
 } from "react-native";
-import { isNative, isWeb } from "@/constants/platform";
+import { getIsElectron, isNative, isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import {
   MenuHint,
@@ -85,6 +85,12 @@ function hasMobileDisabledTrigger(children: ReactNode): boolean {
   return disabled;
 }
 
+// Electron can receive right clicks even when Chromium reports no primary mouse.
+export function useDesktopContextMenu(): boolean {
+  const { finePointer } = usePointerCapabilities();
+  return finePointer || getIsElectron();
+}
+
 /**
  * Context menus use the mobile menu convention by default: long press opens a bottom sheet on a
  * compact layout, while right click opens an anchored popover on a wide layout.
@@ -95,10 +101,12 @@ export function ContextMenu({
   open,
   children,
   ...props
-}: ComponentProps<typeof MenuRoot> & { enabledOnMobile?: boolean }): ReactElement {
-  const { finePointer } = usePointerCapabilities();
+}: ComponentProps<typeof MenuRoot> & {
+  enabledOnMobile?: boolean;
+}): ReactElement {
+  const desktopMenu = useDesktopContextMenu();
   const resolvedEnabledOnMobile = enabledOnMobile ?? !hasMobileDisabledTrigger(children);
-  const skipContent = !finePointer && !resolvedEnabledOnMobile;
+  const skipContent = !desktopMenu && !resolvedEnabledOnMobile;
   const config = useMemo(
     () => ({ enabledOnMobile: resolvedEnabledOnMobile, skipContent }),
     [resolvedEnabledOnMobile, skipContent],
@@ -182,12 +190,12 @@ export function ContextMenuTrigger({
   }
 >): ReactElement {
   const ctx = useMenuContext("ContextMenuTrigger");
-  const { finePointer } = usePointerCapabilities();
+  const desktopMenu = useDesktopContextMenu();
   const menuConfig = useContext(ContextMenuConfigContext);
 
   const effectiveEnabledOnMobile = enabledOnMobile && menuConfig.enabledOnMobile;
   const shouldEnableOnThisPlatform =
-    enabled && (finePointer ? enabledOnWeb : effectiveEnabledOnMobile);
+    enabled && (desktopMenu ? enabledOnWeb : effectiveEnabledOnMobile);
 
   const openAtEvent = useCallback(
     (event: unknown) => {

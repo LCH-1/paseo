@@ -43,11 +43,7 @@ import {
 import { SidebarListTopScrimProvider } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarToastRegion, SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { SidebarSelectionHost } from "@/sidebar-selection";
-import {
-  SidebarNavRows,
-  useOpenNewWorkspace,
-  useVisibleSidebarNavItems,
-} from "@/components/sidebar/sidebar-nav-rows";
+import { SidebarNavRows, useVisibleSidebarNavItems } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarFooterIconHighlight } from "@/components/sidebar/sidebar-footer-icon-highlight";
 import { SidebarFooterOverflowMenu } from "@/components/sidebar/sidebar-footer-overflow-menu";
 import { ICON_BUTTON_SIZES, iconSizeFor, mapLayout } from "@/components/ui/control-geometry";
@@ -130,7 +126,6 @@ interface SidebarLabels {
   addProject: string;
   archived: string;
   hosts: string;
-  newWorkspace: string;
   schedules: string;
   search: string;
   settings: string;
@@ -211,7 +206,6 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
       addProject: t("sidebar.actions.addProject"),
       archived: t("sidebar.archived.title"),
       hosts: t("sidebar.actions.hosts"),
-      newWorkspace: t(builtinSidebarNavLabelKey("new-workspace")),
       schedules: t(builtinSidebarNavLabelKey("schedules")),
       search: t(builtinSidebarNavLabelKey("search")),
       settings: t("sidebar.actions.settings"),
@@ -479,9 +473,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
                 isCompact={isCompactLayout}
                 isDocked={isDocked}
                 active={active}
-                closeSidebar={closeSidebar}
                 searchLabel={labels.search}
-                newWorkspaceLabel={labels.newWorkspace}
               />
 
               <PhoneSidebarChrome
@@ -669,52 +661,34 @@ const SidebarTopChrome = memo(function SidebarTopChrome({
   isCompact,
   isDocked,
   active,
-  closeSidebar,
   searchLabel,
-  newWorkspaceLabel,
 }: {
   isCompact: boolean;
   isDocked: boolean;
   active: boolean;
-  closeSidebar: () => void;
   searchLabel: string;
-  newWorkspaceLabel: string;
 }) {
   if (isCompact) {
     return <WindowChromeSafeArea placement="below" />;
   }
-  return (
-    <DesktopSidebarTopChrome
-      isDocked={isDocked}
-      active={active}
-      closeSidebar={closeSidebar}
-      searchLabel={searchLabel}
-      newWorkspaceLabel={newWorkspaceLabel}
-    />
-  );
+  return <DesktopSidebarTopChrome isDocked={isDocked} active={active} searchLabel={searchLabel} />;
 });
 
 function DesktopSidebarTopChrome({
   isDocked,
   active,
-  closeSidebar,
   searchLabel,
-  newWorkspaceLabel,
 }: {
   isDocked: boolean;
   active: boolean;
-  closeSidebar: () => void;
   searchLabel: string;
-  newWorkspaceLabel: string;
 }) {
   const hasTopLeftWindowControls = useHasWindowChromeObstruction("top-left");
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   const searchKeys = useShortcutKeys(builtinSidebarNavShortcutAction("search"));
-  const newWorkspaceKeys = useShortcutKeys(builtinSidebarNavShortcutAction("new-workspace"));
   const handleSearch = useCallback(() => {
     setCommandCenterOpen(true);
   }, [setCommandCenterOpen]);
-  const handleNewWorkspace = useOpenNewWorkspace(closeSidebar);
   const showSidebarToggle = !hasTopLeftWindowControls && (isDocked || active);
 
   return (
@@ -732,13 +706,6 @@ function DesktopSidebarTopChrome({
             label={searchLabel}
             icon={builtinSidebarNavIcon("search")}
             shortcutKeys={searchKeys}
-          />
-          <TopBarIconButton
-            onPress={handleNewWorkspace}
-            testID="sidebar-global-new-workspace"
-            label={newWorkspaceLabel}
-            icon={builtinSidebarNavIcon("new-workspace")}
-            shortcutKeys={newWorkspaceKeys}
           />
         </View>
       </TitlebarDragSurface>

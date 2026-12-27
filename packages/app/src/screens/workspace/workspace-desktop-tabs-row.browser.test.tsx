@@ -145,14 +145,14 @@ vi.mock("@/components/ui/tooltip", () => ({
   TooltipContent: () => null,
 }));
 vi.mock("@/components/ui/dropdown-menu", () => ({
-  DropdownMenu: () => null,
+  DropdownMenu: ({ children }: PropsWithChildren) => children,
   DropdownMenuContent: () => null,
   DropdownMenuItem: () => null,
 }));
 vi.mock("@/components/ui/pane-content-toolbar", () => ({
   paneContentToolbarIconSize: () => 16,
   paneContentToolbarTrailingPadding: () => 0,
-  ToolbarButton: () => null,
+  ToolbarButton: ({ testID }: { testID: string }) => <button type="button" data-testid={testID} />,
   ToolbarControls: ({ children }: PropsWithChildren) => children,
 }));
 vi.mock("@/screens/workspace/workspace-new-tab-menu", () => ({
@@ -245,6 +245,39 @@ it("keeps navigation on the focused rail when the pane owns the new-tab shortcut
     ownsKeyboardShortcuts: false,
     ownsNewTabShortcut: false,
   });
+});
+
+it("omits main rail add and split controls with and without overflow", async () => {
+  const host = document.createElement("div");
+  host.dataset.tabFixture = "true";
+  host.style.cssText = "display:flex;width:1000px;height:100px";
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    for (const count of [2, 35]) {
+      const tabProps = props(rows(Array.from({ length: count }, (_, i) => i + ".txt")));
+      flushSync(() =>
+        root.render(
+          <RetainedPanel active>
+            <WorkspaceDesktopTabsRow
+              {...tabProps}
+              host="main"
+              showPaneSplitActions
+              onSplitRight={vi.fn()}
+              onSplitDown={vi.fn()}
+            />
+          </RetainedPanel>,
+        ),
+      );
+      await firstFrames(host);
+      expect(chips(host).length).toBeGreaterThan(0);
+      expect(host.querySelector('[data-testid="workspace-new-tab-button"]')).toBeNull();
+      expect(host.querySelector('[data-testid="workspace-split-pane-menu"]')).toBeNull();
+    }
+  } finally {
+    root.unmount();
+    host.remove();
+  }
 });
 
 it("paints measured tabs immediately and retains them through the first returned frames", async () => {
