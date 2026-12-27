@@ -42,7 +42,6 @@ import {
 import {
   closeMobileAgentSidebar,
   openMobileAgentSidebar,
-  pinWorkspaceFromSidebar,
   selectSidebarGrouping,
 } from "../support/helpers/sidebar";
 import { getServerId } from "../support/helpers/server-id";
@@ -192,12 +191,14 @@ async function holdNextPluginCatalogResponse(page: Page) {
 
 test.describe("Plugin sidebar items", () => {
   let workspaceId: string;
+  let pin: () => Promise<unknown>;
   let cleanup: () => Promise<void>;
 
   test.beforeEach(async () => {
     const workspace = await seedWorkspace({ repoPrefix: "plugin-sidebar-items-" });
     const plugins = await installSidebarPlugins();
     workspaceId = workspace.workspaceId;
+    pin = () => workspace.client.setWorkspacePinned(workspaceId, true);
     cleanup = async () => {
       await plugins.cleanup();
       await workspace.cleanup();
@@ -213,7 +214,7 @@ test.describe("Plugin sidebar items", () => {
   }) => {
     await gotoAppShell(page);
     await approveSidebarPluginsInUi(page);
-    await pinWorkspaceFromSidebar(page, workspaceId);
+    await pin();
     await page.setViewportSize({ width: 390, height: 844 });
     await openMobileAgentSidebar(page);
 

@@ -22,7 +22,6 @@ async function readWorkspaceLabels(seeded: Awaited<ReturnType<typeof seedWorkspa
 }
 
 async function installWorkspaceLabelMutationFailure(page: import("@playwright/test").Page) {
-  let failNextAssignment = false;
   let failNextUpdate = false;
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
@@ -33,11 +32,8 @@ async function installWorkspaceLabelMutationFailure(page: import("@playwright/te
         return;
       }
       const request = envelope?.type === "session" ? envelope.message : null;
-      const failing =
-        (failNextAssignment && request?.type === "workspace.label.assignment.set.request") ||
-        (failNextUpdate && request?.type === "workspace.label.update.request");
+      const failing = failNextUpdate && request?.type === "workspace.label.update.request";
       if (failing && request?.type && request.requestId) {
-        failNextAssignment = false;
         failNextUpdate = false;
         browser.send(
           JSON.stringify({
@@ -60,17 +56,10 @@ async function installWorkspaceLabelMutationFailure(page: import("@playwright/te
     server.onMessage((message) => browser.send(message));
   });
   return {
-    failNextAssignment() {
-      failNextAssignment = true;
-    },
     failNextUpdate() {
       failNextUpdate = true;
     },
   };
-}
-
-function labelRow(page: import("@playwright/test").Page, name: string) {
-  return page.getByTestId(`workspace-label-picker-row-${name}`);
 }
 
 async function size(locator: import("@playwright/test").Locator) {
@@ -105,37 +94,12 @@ async function settled(locator: import("@playwright/test").Locator) {
   return last.box;
 }
 
-async function expectAssigned(
-  page: import("@playwright/test").Page,
-  name: string,
-  assigned: boolean,
-) {
-  await expect(labelRow(page, name)).toHaveAttribute("aria-checked", String(assigned));
-}
-
-async function openWorkspaceLabels(page: import("@playwright/test").Page, workspaceId: string) {
-  const serverId = await openWorkspaceSidebarKebab(page, workspaceId);
-  await page.getByTestId(`sidebar-workspace-menu-labels-${serverId}:${workspaceId}`).click();
-  await expect(page.getByTestId("workspace-label-picker-create")).toBeVisible();
-}
-
-/**
- * Creating is its own page: the list is replaced by a name field and the swatches, and one row
- * commits. Picking a colour must not create anything on its own.
- */
-async function createLabel(
-  page: import("@playwright/test").Page,
-  input: { workspaceId: string; name: string; color: string },
-) {
-  await openWorkspaceLabels(page, input.workspaceId);
-  await page.getByTestId("workspace-label-picker-create").click();
-  await expect(page.getByTestId("workspace-label-picker-create-name")).toBeVisible();
-  await page.getByTestId("workspace-label-picker-create-name").fill(input.name);
-  await page.getByTestId(`workspace-label-swatch-${input.color}`).click();
-  await expect(page.getByTestId(`workspace-label-picker-row-${input.name}`)).toBeHidden();
-  await page.getByTestId("workspace-label-picker-create-submit").click();
-  await expectAssigned(page, input.name, true);
-  await page.keyboard.press("Escape");
+async function expectCompactActions(page: import("@playwright/test").Page, key: string) {
+  await expect(page.getByTestId("sidebar-workspace-menu-archive-" + key)).toBeVisible();
+  await expect(page.getByTestId("sidebar-workspace-menu-rename-" + key)).toBeVisible();
+  for (const action of ["copy-path", "mark-as-unread", "pin", "labels", "select"]) {
+    await expect(page.getByTestId("sidebar-workspace-menu-" + action + "-" + key)).toHaveCount(0);
+  }
 }
 
 test.describe("Workspace labels", () => {
@@ -192,49 +156,39 @@ test.describe("Workspace labels", () => {
     }
   });
 
-  test("creates, multi-assigns, filters, groups, and edits against the daemon", async ({
-    page,
-  }) => {
+  test("keeps assigned labels while simplifying menus, filtering and editing", async ({ page }) => {
     const seeded = await seedWorkspace({ repoPrefix: "workspace-labels-" });
     const unlabelled = await seedWorkspace({ repoPrefix: "workspace-labels-unlabelled-" });
     try {
       const mutationFailure = await installWorkspaceLabelMutationFailure(page);
+
+      for (const label of [
+        { name: "Urgent", color: "red" },
+        { name: "Frontend", color: "red" },
+      ] as const) {
+        await seeded.client.setWorkspaceLabel({
+          workspaceId: seeded.workspaceId,
+          label,
+          assigned: true,
+        });
+      }
       await gotoAppShell(page);
-      await createLabel(page, { workspaceId: seeded.workspaceId, name: "Urgent", color: "red" });
-      await createLabel(page, {
-        workspaceId: seeded.workspaceId,
-        name: "Frontend",
-        color: "sky",
-      });
-
-      await test.step("every press toggles and the picker stays open", async () => {
-        await openWorkspaceLabels(page, seeded.workspaceId);
-        await labelRow(page, "Urgent").click();
-        await expectAssigned(page, "Urgent", false);
-        await labelRow(page, "Frontend").click();
-        await expectAssigned(page, "Frontend", false);
-        await labelRow(page, "Urgent").click();
-        await labelRow(page, "Frontend").click();
-        await expectAssigned(page, "Urgent", true);
-        await expectAssigned(page, "Frontend", true);
-        // Four toggles in, the page it started on is still the page it is on.
-        await expect(page.getByTestId("workspace-label-picker-create")).toBeVisible();
+      await test.step("row context and overflow menus keep the same compact actions", async () => {
+        const key = getServerId() + ":" + seeded.workspaceId;
+        await page.getByTestId("sidebar-workspace-row-" + key).click({ button: "right" });
+        await expectCompactActions(page, key);
         await page.keyboard.press("Escape");
-
+        await openWorkspaceSidebarKebab(page, seeded.workspaceId);
+        await expectCompactActions(page, key);
+        await page.keyboard.press("Escape");
+        await seeded.client.setWorkspacePinned(seeded.workspaceId, true);
+        await expect(page.getByTestId("sidebar-pinned-section")).toBeVisible();
+        await openWorkspaceSidebarKebab(page, seeded.workspaceId);
+        await expectCompactActions(page, key);
+        await page.getByTestId("sidebar-workspace-menu-unpin-" + key).click();
+        await expect(page.getByTestId("sidebar-pinned-section")).toBeHidden();
         await expect.poll(readWorkspaceLabels.bind(null, seeded)).toEqual(["Frontend", "Urgent"]);
       });
-
-      await test.step("a rejected assignment leaves the row alone and says why", async () => {
-        await openWorkspaceLabels(page, seeded.workspaceId);
-        mutationFailure.failNextAssignment();
-        await labelRow(page, "Urgent").click();
-        await expect(page.getByTestId("workspace-label-picker-error")).toContainText(
-          "Injected label mutation failure.",
-        );
-        await expectAssigned(page, "Urgent", true);
-        await page.keyboard.press("Escape");
-      });
-
       await test.step("a label row filters on one press and clears on the next", async () => {
         const labelledRow = page.getByTestId(
           `sidebar-workspace-row-${getServerId()}:${seeded.workspaceId}`,
@@ -327,33 +281,16 @@ test.describe("Workspace labels", () => {
         await expect(page.getByTestId("workspace-label-manager-label-Urgent")).toBeHidden();
         await expect.poll(readWorkspaceLabels.bind(null, seeded)).toEqual(["Frontend", "Priority"]);
       });
-
-      await test.step("a rejected creation keeps the draft and retries in place", async () => {
-        await page.keyboard.press("Escape");
-        await openWorkspaceLabels(page, seeded.workspaceId);
-        await page.getByTestId("workspace-label-picker-create").click();
-        await page.getByTestId("workspace-label-picker-create-name").fill("Retry");
-        mutationFailure.failNextAssignment();
-        await page.getByTestId("workspace-label-picker-create-submit").click();
-        await expect(page.getByTestId("workspace-label-picker-error")).toContainText(
-          "Injected label mutation failure.",
-        );
-        await expect(page.getByTestId("workspace-label-picker-create-name")).toHaveValue("Retry");
-
-        await page.getByTestId("workspace-label-picker-create-submit").click();
-        await expectAssigned(page, "Retry", true);
-        await page.keyboard.press("Escape");
-      });
     } finally {
       await unlabelled.cleanup();
       await seeded.cleanup();
     }
   });
 
-  test.describe("compact picker", () => {
+  test.describe("compact sidebar", () => {
     test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
-    test("toggles in place and pushes the create page over the list", async ({ page }) => {
+    test("keeps the overflow menu compact without dropping labels", async ({ page }) => {
       const seeded = await seedWorkspace({ repoPrefix: "workspace-labels-touch-" });
       try {
         await seeded.client.setWorkspaceLabel({
@@ -367,25 +304,8 @@ test.describe("Workspace labels", () => {
 
         const serverId = getServerId();
         await page.getByTestId(`sidebar-workspace-kebab-${serverId}:${seeded.workspaceId}`).click();
-        await page
-          .getByTestId(`sidebar-workspace-menu-labels-${serverId}:${seeded.workspaceId}`)
-          .tap();
-        await expectAssigned(page, "Touch", true);
-
-        await labelRow(page, "Touch").tap();
-        await expectAssigned(page, "Touch", false);
-        await expect(page.getByTestId("workspace-label-picker-create")).toBeVisible();
-
-        // The pushed page replaces the list rather than unfolding under it.
-        await page.getByTestId("workspace-label-picker-create").tap();
-        await expect(page.getByTestId("workspace-label-picker-create-name")).toBeVisible();
-        await expect(labelRow(page, "Touch")).toBeHidden();
-        await page.getByTestId("workspace-label-picker-create-name").fill("Handheld");
-        await page.getByTestId("workspace-label-swatch-emerald").tap();
-        await page.getByTestId("workspace-label-picker-create-submit").tap();
-
-        await expectAssigned(page, "Handheld", true);
-        await expectAssigned(page, "Touch", false);
+        await expectCompactActions(page, serverId + ":" + seeded.workspaceId);
+        await expect.poll(readWorkspaceLabels.bind(null, seeded)).toEqual(["Touch"]);
       } finally {
         await seeded.cleanup();
       }

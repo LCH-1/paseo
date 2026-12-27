@@ -15,7 +15,6 @@ import {
   focusWorkspaceRowWithKeyboard,
   movePointerAwayFromWorkspaceHoverCard,
   openMobileAgentSidebar,
-  pinWorkspaceFromSidebar,
   scrollWorkspaceList,
   sweepPointerAcrossWorkspaceRows,
 } from "../support/helpers/sidebar";
@@ -690,7 +689,7 @@ test.describe("Mobile sidebar panelState transition", () => {
 
       const row = page.getByTestId(getWorkspaceRowTestId(workspace.workspaceId));
       await expect(row).toBeVisible({ timeout: 30_000 });
-      await pinWorkspaceFromSidebar(page, workspace.workspaceId);
+      await workspace.client.setWorkspacePinned(workspace.workspaceId, true);
       await expect(page.getByTestId("sidebar-pinned-section")).toBeVisible();
 
       await closeMobileAgentSidebar(page);

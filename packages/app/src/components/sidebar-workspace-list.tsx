@@ -54,7 +54,6 @@ import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
 import { type GestureType } from "react-native-gesture-handler";
 import { useSidebarWorkspaceRename } from "@/workspace-rename";
-import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import Pencil from "lucide-react-native/icons/pencil";
 import Settings from "lucide-react-native/icons/settings";
@@ -135,7 +134,6 @@ import {
   registerSidebarVisibleWorkspaceKeysReader,
   useIsSidebarSelectionMode,
   useIsWorkspaceBulkSelected,
-  useSidebarSelectionStore,
   useWorkspaceSelectionPress,
 } from "@/sidebar-selection";
 import { useSidebarWorkspaceReveal } from "@/components/sidebar/use-sidebar-workspace-reveal";
@@ -312,14 +310,11 @@ interface WorkspaceRowInnerProps {
   archiveLabel?: string;
   archiveStatus?: "idle" | "pending" | "success";
   archivePendingLabel?: string;
-  onSelectWorkspace?: () => void;
   onArchive?: () => void;
-  onCopyPath?: () => void;
   onRename?: () => void;
   /** Present while the row is renamed in place: the row stops pressing, dragging and hovering. */
   titleEditor?: ReactNode;
   onMarkAsRead?: () => void;
-  onMarkAsUnread?: () => void;
   archiveShortcutKeys?: ShortcutKey[][] | null;
   isPinned?: boolean;
   onTogglePin?: () => void;
@@ -474,7 +469,10 @@ function HostProjectsHeader({ group, label }: { group: SidebarHostProjectGroup; 
   const folded = useSidebarCollapsedSectionsStore((s) => s.collapsedProjectKeys.has(key));
   const projectKey = useCallback(
     (p: SidebarProjectEntry) =>
-      sidebarHostProjectKey({ serverId: group.serverId, projectViewKey: p.viewKey }),
+      sidebarHostProjectKey({
+        serverId: group.serverId,
+        projectViewKey: p.viewKey,
+      }),
     [group.serverId],
   );
   const allClosed = useSidebarCollapsedSectionsStore((s) =>
@@ -541,7 +539,11 @@ function ProjectMenuItems({
   removeProjectStatus,
 }: {
   projectViewKey: string;
-  settingsTarget: { serverId: string; projectId: string; iconWorkingDir: string } | null;
+  settingsTarget: {
+    serverId: string;
+    projectId: string;
+    iconWorkingDir: string;
+  } | null;
   projectPath: string;
   onRenameProject: () => void;
   onRemoveProject: () => void;
@@ -636,11 +638,8 @@ function WorkspaceRowRightGroup({
   archiveStatus,
   archivePendingLabel,
   archiveShortcutKeys,
-  onSelectWorkspace,
   onArchive,
   onMarkAsRead,
-  onMarkAsUnread,
-  onCopyPath,
   onRename,
   isPinned,
   onTogglePin,
@@ -658,11 +657,8 @@ function WorkspaceRowRightGroup({
   archiveStatus?: "idle" | "pending" | "success";
   archivePendingLabel?: string;
   archiveShortcutKeys?: ShortcutKey[][] | null;
-  onSelectWorkspace?: () => void;
   onArchive?: () => void;
   onMarkAsRead?: () => void;
-  onMarkAsUnread?: () => void;
-  onCopyPath?: () => void;
   onRename?: () => void;
   isPinned?: boolean;
   onTogglePin?: () => void;
@@ -717,13 +713,8 @@ function WorkspaceRowRightGroup({
                 {...kebab.menuProps}
                 workspaceKey={workspace.workspaceKey}
                 serverId={workspace.serverId}
-                workspaceId={workspace.workspaceId}
-                workspaceLabels={workspace.labels}
-                onCopyPath={onCopyPath}
                 onRename={onRename}
                 onMarkAsRead={onMarkAsRead}
-                onMarkAsUnread={onMarkAsUnread}
-                onSelectWorkspace={onSelectWorkspace}
                 onArchive={onArchive}
                 archiveLabel={archiveLabel}
                 archiveStatus={archiveStatus}
@@ -977,7 +968,12 @@ function ProjectHeaderRow({
           iconDataUri={iconDataUri}
           statusBucket={statusBucket}
           projectViewKey={project.viewKey}
-          backdrop={getSidebarRowBackdrop({ isDragging, isHighlighted, selected, isHovered })}
+          backdrop={getSidebarRowBackdrop({
+            isDragging,
+            isHighlighted,
+            selected,
+            isHovered,
+          })}
           isArchiving={isArchiving}
         />
 
@@ -1110,13 +1106,10 @@ function WorkspaceRowInner({
   archiveLabel,
   archiveStatus = "idle",
   archivePendingLabel,
-  onSelectWorkspace,
   onArchive,
-  onCopyPath,
   onRename,
   titleEditor = null,
   onMarkAsRead,
-  onMarkAsUnread,
   archiveShortcutKeys,
   isPinned,
   onTogglePin,
@@ -1204,11 +1197,8 @@ function WorkspaceRowInner({
               leadingProjectName={leadingProjectName}
               hostBadgeLabel={hostBadge?.label}
               workspaceKey={workspace.workspaceKey}
-              onCopyPath={onCopyPath}
               onRename={onRename}
               onMarkAsRead={onMarkAsRead}
-              onMarkAsUnread={onMarkAsUnread}
-              onSelectWorkspace={onSelectWorkspace}
               onArchive={onArchive}
               archiveLabel={archiveLabel}
               archiveStatus={archiveStatus}
@@ -1265,12 +1255,9 @@ function WorkspaceRowInner({
                   archiveStatus={archiveStatus}
                   archivePendingLabel={archivePendingLabel}
                   archiveShortcutKeys={archiveShortcutKeys}
-                  onSelectWorkspace={onSelectWorkspace}
                   onArchive={onArchive}
-                  onCopyPath={onCopyPath}
                   onRename={onRename}
                   onMarkAsRead={onMarkAsRead}
-                  onMarkAsUnread={onMarkAsUnread}
                   isPinned={isPinned}
                   onTogglePin={onTogglePin}
                 />
@@ -1351,15 +1338,6 @@ function WorkspaceRowWithMenu({
     archiveController.archive();
   }, [archiveController, isArchiving]);
 
-  const handleSelectWorkspace = useCallback(() => {
-    useSidebarSelectionStore.getState().enter(workspace.workspaceKey);
-  }, [workspace.workspaceKey]);
-
-  const clipboard = useWorkspaceClipboardActions();
-  const handleCopyPath = useCallback(() => {
-    clipboard.copyPath(workspace);
-  }, [clipboard, workspace]);
-
   const isPinned = workspace.pinnedAt != null;
   const handleTogglePin = useCallback(() => {
     onToggleWorkspacePin(workspace);
@@ -1367,22 +1345,16 @@ function WorkspaceRowWithMenu({
   const onTogglePin = canPin ? handleTogglePin : undefined;
 
   const archiveShortcutKeys = useShortcutKeys("paseo/workspace.archive");
-  const { hasClearableAttention, canMarkUnread, clearAttention, markUnread } =
-    useWorkspaceReadState({
-      serverId: workspace.serverId,
-      workspaceId: workspace.workspaceId,
-      statusBucket: workspace.statusBucket,
-    });
+  const { hasClearableAttention, clearAttention } = useWorkspaceReadState({
+    serverId: workspace.serverId,
+    workspaceId: workspace.workspaceId,
+    statusBucket: workspace.statusBucket,
+  });
   const handleMarkAsRead = useCallback(() => {
     void clearAttention().catch((error) => {
       toast.error(error instanceof Error ? error.message : "Failed to mark workspace as read");
     });
   }, [clearAttention, toast]);
-  const handleMarkAsUnread = useCallback(() => {
-    void markUnread().catch((error) => {
-      toast.error(error instanceof Error ? error.message : "Failed to mark workspace as unread");
-    });
-  }, [markUnread, toast]);
 
   return (
     <>
@@ -1405,13 +1377,10 @@ function WorkspaceRowWithMenu({
         archiveLabel={t("sidebar.workspace.actions.archive")}
         archiveStatus={showArchiveIndicator ? "pending" : "idle"}
         archivePendingLabel={t("sidebar.workspace.actions.archiving")}
-        onSelectWorkspace={handleSelectWorkspace}
         onArchive={handleArchive}
-        onCopyPath={handleCopyPath}
         onRename={rename.begin}
         titleEditor={rename.titleEditor}
         onMarkAsRead={hasClearableAttention ? handleMarkAsRead : undefined}
-        onMarkAsUnread={canMarkUnread ? handleMarkAsUnread : undefined}
         archiveShortcutKeys={selected ? archiveShortcutKeys : null}
         isPinned={isPinned}
         onTogglePin={onTogglePin}
@@ -1464,7 +1433,10 @@ function WorkspaceRowItem({
     if (!workspace.serverId) {
       return;
     }
-    navigateToWorkspace({ serverId: workspace.serverId, workspaceId: workspace.workspaceId });
+    navigateToWorkspace({
+      serverId: workspace.serverId,
+      workspaceId: workspace.workspaceId,
+    });
   }, [workspace.serverId, workspace.workspaceId]);
 
   return (
@@ -2104,7 +2076,9 @@ export function SidebarWorkspaceList({
   // One fetch, one map, every mode — project mode paints icons on its headers and status mode
   // paints them on each row, all keyed by `projectViewKey`. The targets come from the projection
   // that produced the rows, so the question "what is on screen" is answered once.
-  const projectIconByProjectViewKey = useProjectIcons({ projects: projectIconTargets });
+  const projectIconByProjectViewKey = useProjectIcons({
+    projects: projectIconTargets,
+  });
 
   // A filter that matches nothing swaps the list's body and nothing above it. It used to replace
   // this whole subtree, which unmounted the header — and the header is where the display menu's
@@ -2923,7 +2897,10 @@ const styles = StyleSheet.create((theme) => ({
   projectTrailingControlSlot: {
     width: bySizing({ touch: TOUCH_TARGET, pointer: 24 }),
     height: bySizing({ touch: TOUCH_TARGET, pointer: 24 }),
-    marginRight: bySizing({ touch: TRAILING_GLYPH_INSET - TOUCH_TARGET / 2, pointer: 0 }),
+    marginRight: bySizing({
+      touch: TRAILING_GLYPH_INSET - TOUCH_TARGET / 2,
+      pointer: 0,
+    }),
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,

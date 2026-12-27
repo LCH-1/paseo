@@ -7,7 +7,6 @@ import { getServerId } from "../support/helpers/server-id";
 import {
   closeSidebarDisplayPreferences,
   openSidebarProjectFilter,
-  pinWorkspaceFromSidebar,
   selectAllProjectsFilter,
   selectSidebarStatusGrouping,
   toggleProjectFilter,
@@ -101,7 +100,7 @@ test.describe("Sidebar project filter", () => {
       await toggleProjectFilter(page, alpha.projectKey);
       await closeSidebarDisplayPreferences(page);
 
-      await pinWorkspaceFromSidebar(page, alpha.workspaceId);
+      await alpha.client.setWorkspacePinned(alpha.workspaceId, true);
       await expect(alphaRow).toBeVisible();
 
       // The way out of the filter is still on screen.

@@ -5,7 +5,6 @@ import { seedMockAgentWorkspace, type MockAgentWorkspace } from "../support/help
 import { getServerId } from "../support/helpers/server-id";
 import {
   listOfferedSidebarSorts,
-  pinWorkspaceFromSidebar,
   readSidebarSortValue,
   selectSidebarGrouping,
   selectSidebarSort,
@@ -81,7 +80,7 @@ test.describe("Sidebar group: none", () => {
     // 1. Group: None is one list with no group headers; a pinned row stays in Pinned above it.
     await selectSidebarGrouping(page, "none");
     await expect(page.getByTestId("sidebar-status-list-scroll")).toBeVisible({ timeout: 30_000 });
-    await pinWorkspaceFromSidebar(page, third.workspaceId);
+    await third.client.setWorkspacePinned(third.workspaceId, true);
     await expect(
       page
         .getByTestId("sidebar-pinned-section")
@@ -232,7 +231,7 @@ test.describe("Sidebar group: none", () => {
 
     await selectSidebarGrouping(page, "none");
     await expect(page.getByTestId("sidebar-status-list-scroll")).toBeVisible({ timeout: 30_000 });
-    await pinWorkspaceFromSidebar(page, pinned.workspaceId);
+    await pinned.client.setWorkspacePinned(pinned.workspaceId, true);
     await selectSidebarSort(page, "status");
 
     await expect(page.locator('[data-testid^="sidebar-status-group-attention"]')).toHaveCount(0);

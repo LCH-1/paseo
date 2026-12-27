@@ -171,12 +171,22 @@ if (process.env.PASEO_SUITE_STABLE_IDS === "1") {
       "components/sidebar/sidebar-workspace-selection.ts",
     ].map((name, index) => [path.resolve(appSrcRoot, name), 6000 + index]),
   );
+  // The old workspace menu introduced this shared icon and the label picker
+  // together. Keep both slots stable even when another screen imports them first.
+  const menuSlots = new Map([
+    [
+      path.resolve(appNodeModulesRoot, "lucide-react-native/dist/esm/icons/square-check-big.mjs"),
+      3894,
+    ],
+    [path.resolve(appSrcRoot, "workspace-labels/picker.tsx"), 3895],
+  ]);
   config.serializer.createModuleIdFactory = () => {
     const next = createIds();
     return (file) => {
-      const id = reserved.get(file);
+      const id = reserved.get(file) ?? menuSlots.get(file);
       if (id !== undefined) return id;
-      const original = next(file);
+      const sequential = next(file);
+      const original = sequential >= 3894 ? sequential + menuSlots.size : sequential;
       return original >= 6000 ? original + reserved.size : original;
     };
   };

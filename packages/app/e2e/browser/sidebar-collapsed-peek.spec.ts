@@ -26,7 +26,7 @@ async function expectRowStillAWorkspaceRow(page: Page, workspaceId: string): Pro
   await expect(waitingCount(page, workspaceId).getByTestId("status-waiting-ring")).toBeVisible();
   const serverId = await openWorkspaceSidebarKebab(page, workspaceId);
   await expect(
-    page.getByTestId(`sidebar-workspace-menu-pin-${serverId}:${workspaceId}`),
+    page.getByTestId(`sidebar-workspace-menu-archive-${serverId}:${workspaceId}`),
   ).toBeVisible();
   await page.keyboard.press("Escape");
 }
