@@ -13,7 +13,10 @@ export interface StartDaemonIfEnabledInput {
   shouldStart: DaemonStartCondition;
 }
 
-type DaemonConnectionStore = Pick<HostRuntimeStore, "getHosts" | "upsertConnectionFromListen">;
+type DaemonConnectionStore = Pick<
+  HostRuntimeStore,
+  "getHosts" | "upsertConnectionFromListen" | "setLocalPluginServerId"
+>;
 
 export interface DaemonStartServiceDeps {
   store: DaemonConnectionStore;
@@ -30,6 +33,7 @@ export async function upsertDesktopDaemonConnection(
     return { ok: false, error: "Desktop daemon did not return a server id." };
   }
   if (store.getHosts().some((host) => host.serverId === serverId)) {
+    store.setLocalPluginServerId(serverId);
     return { ok: true };
   }
   const listenAddress = daemon.listen?.trim() ?? "";
@@ -47,6 +51,7 @@ export async function upsertDesktopDaemonConnection(
     serverId,
     hostname: daemon.hostname,
   });
+  store.setLocalPluginServerId(serverId);
   return { ok: true };
 }
 

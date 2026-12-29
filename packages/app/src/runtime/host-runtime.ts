@@ -2119,6 +2119,14 @@ export class HostRuntimeStore {
     return this.hosts;
   }
 
+  // During cold window restore the registry loads before the local daemon starts.
+  // Both the initial probe and the subsequent ready notification can supply its id.
+  setLocalPluginServerId(serverId: string): void {
+    if (!getProjectWindowScope() || !serverId || this.localPluginServerId === serverId) return;
+    this.localPluginServerId = serverId;
+    this.syncHosts(this.hosts, { updateExisting: false });
+  }
+
   reorderHosts(serverIds: readonly string[]): void {
     const next = reorderHostProfiles(this.hosts, serverIds);
     if (next === this.hosts) return;
@@ -2174,8 +2182,7 @@ export class HostRuntimeStore {
         try {
           const local = await getDesktopDaemonStatus();
           if (local.status === "running" && local.serverId) {
-            this.localPluginServerId = local.serverId;
-            this.syncHosts(this.hosts);
+            this.setLocalPluginServerId(local.serverId.trim());
           }
         } catch (error) {
           console.warn("[HostRuntime] Local UI host is unavailable", error);

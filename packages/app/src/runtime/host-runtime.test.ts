@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as projectWindow from "@/project-window/state";
+import { DaemonStartService } from "./daemon-start-service";
 import type { AppStateStatus } from "react-native";
 import {
   bindHostRuntimeAppState,
@@ -3200,6 +3202,58 @@ describe("HostRuntimeStore", () => {
       store.syncHosts([]);
     },
   );
+
+  it("connects the local tab plugin after a cold project window starts its registered daemon", async () => {
+    const scope = vi.spyOn(projectWindow, "getProjectWindowScope").mockReturnValue({
+      serverId: "remote",
+      projectId: "project",
+      projectName: "Project",
+      directory: "/project",
+      windowId: "one",
+    });
+    const hosts = ["remote", "local", "other"].map((serverId) => makeHost({ serverId }));
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify(hosts),
+        "@paseo:e2e": "1",
+      }),
+      deps: makeDeps({}, []),
+    });
+    try {
+      await store.boot();
+      expect(store.getSnapshot("remote")).not.toBeNull();
+      expect(store.getSnapshot("local")).toBeNull();
+      const sync = vi.spyOn(store, "syncHosts");
+      const service = new DaemonStartService({
+        store,
+        startDesktopDaemon: async () => ({
+          serverId: "local",
+          status: "running",
+          listen: null,
+          hostname: "desktop",
+          pid: 1,
+          home: "/home",
+          version: "test",
+          desktopManaged: true,
+          ownedByDesktop: true,
+          startedAt: "2026-01-01T00:00:00.000Z",
+          error: null,
+        }),
+      });
+      expect(await service.start()).toEqual({ ok: true });
+      expect(store.getSnapshot("local")).not.toBeNull();
+      expect(store.getSnapshot("remote")).not.toBeNull();
+      expect(store.getSnapshot("other")).toBeNull();
+      store.setLocalPluginServerId("local");
+      expect(sync).toHaveBeenCalledTimes(1);
+      expect(sync).toHaveBeenCalledWith(store.getHosts(), {
+        updateExisting: false,
+      });
+    } finally {
+      scope.mockRestore();
+      store.syncHosts([]);
+    }
+  });
 
   it("revokes push notifications before removing a host", async () => {
     const host = makeHost({ connections: [makeHost().connections[0]!] });

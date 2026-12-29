@@ -12,12 +12,16 @@ interface RecordedUpsert {
 }
 
 function createFakeStore(hosts: HostProfile[] = []): {
-  store: Pick<HostRuntimeStore, "getHosts" | "upsertConnectionFromListen">;
+  store: Pick<
+    HostRuntimeStore,
+    "getHosts" | "upsertConnectionFromListen" | "setLocalPluginServerId"
+  >;
   upserts: RecordedUpsert[];
 } {
   const upserts: RecordedUpsert[] = [];
   const store = {
     getHosts: () => hosts,
+    setLocalPluginServerId: vi.fn(),
     upsertConnectionFromListen: async (input: RecordedUpsert) => {
       upserts.push(input);
       return {} as Awaited<ReturnType<HostRuntimeStore["upsertConnectionFromListen"]>>;
@@ -99,11 +103,13 @@ describe("DaemonStartService", () => {
       });
       const result = service.start();
       await vi.advanceTimersByTimeAsync(1000);
+      expect(fake.store.setLocalPluginServerId).not.toHaveBeenCalled();
       expect(service.isRunning()).toBe(true);
       expect(service.getLastError()).toBeNull();
       expect(fake.upserts).toEqual([]);
       await vi.advanceTimersByTimeAsync(1000);
       expect(await result).toEqual({ ok: true });
+      expect(fake.store.setLocalPluginServerId).toHaveBeenCalledWith("srv_desktop");
       expect(startDesktopDaemon).toHaveBeenCalledTimes(1);
       expect(fake.upserts).toEqual([
         { listenAddress: "127.0.0.1:6767", serverId: "srv_desktop", hostname: "desktop" },
@@ -422,6 +428,7 @@ describe("upsertDesktopDaemonConnection", () => {
     const fake = createFakeStore([makeRelayOnlyHost("srv_desktop")]);
 
     const result = await upsertDesktopDaemonConnection(fake.store, makeStatus({ listen: null }));
+    expect(fake.store.setLocalPluginServerId).toHaveBeenCalledWith("srv_desktop");
 
     expect(result).toEqual({ ok: true });
     expect(fake.upserts).toEqual([]);
