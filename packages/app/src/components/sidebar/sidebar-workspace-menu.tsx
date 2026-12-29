@@ -2,6 +2,11 @@ import { useMemo, type ComponentProps, type PropsWithChildren, type ReactNode } 
 import { useTranslation } from "react-i18next";
 import type { GestureResponderEvent, PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import Folder from "lucide-react-native/icons/folder";
+import {
+  WORKSPACE_GROUP_PAGE_ID,
+  useSidebarWorkspaceGroupPages,
+} from "./sidebar-workspace-group-controls";
 import Archive from "lucide-react-native/icons/archive";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
@@ -19,6 +24,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -50,6 +56,8 @@ const ThemedMoreVertical = withUnistyles(MoreVertical);
 const KEBAB_BOX = { touch: 32, pointer: 18 };
 /** Trimmed top slop prevents overlap with the touch project '+' button immediately above. */
 const KEBAB_HIT_SLOP = { top: 4, bottom: 8, left: 8, right: 8 } as const;
+const ThemedFolder = withUnistyles(Folder);
+const groupLeadingIcon = <ThemedFolder size={14} uniProps={foregroundMutedColorMapping} />;
 const ThemedArchive = withUnistyles(Archive);
 const ThemedPencil = withUnistyles(Pencil);
 const ThemedCircleCheck = withUnistyles(CircleCheck);
@@ -150,6 +158,7 @@ function WorkspaceMenuItem({
 
 function SidebarWorkspaceMenuItems({
   surface,
+  allowGroups,
   workspaceKey,
   serverId,
   onRename,
@@ -162,7 +171,7 @@ function SidebarWorkspaceMenuItems({
   isPinned,
   onTogglePin,
   openInFileManagerPath,
-}: SidebarWorkspaceMenuItemsProps & { surface: MenuSurface }): ReactNode {
+}: SidebarWorkspaceMenuItemsProps & { surface: MenuSurface; allowGroups: boolean }): ReactNode {
   const { t } = useTranslation();
   const archiveTrailing = useMemo(
     () => (archiveShortcutKeys ? <Shortcut chord={archiveShortcutKeys} /> : null),
@@ -200,6 +209,15 @@ function SidebarWorkspaceMenuItems({
         >
           {t("sidebar.workspace.actions.unpin")}
         </WorkspaceMenuItem>
+      ) : null}
+      {allowGroups ? (
+        <DropdownMenuSubTrigger
+          id={WORKSPACE_GROUP_PAGE_ID}
+          leading={groupLeadingIcon}
+          testID={`sidebar-workspace-menu-group-${workspaceKey}`}
+        >
+          {t("sidebar.workspaceGroups.title")}
+        </DropdownMenuSubTrigger>
       ) : null}
       <OpenInFileManagerMenuItem
         serverId={serverId}
@@ -240,6 +258,7 @@ export function SidebarWorkspaceMenu({
   open,
   onOpenChange,
 }: SidebarWorkspaceMenuProps) {
+  const pages = useSidebarWorkspaceGroupPages(workspaceKey);
   const { t } = useTranslation();
   return (
     <DropdownMenu compactMode="sheet" open={open} onOpenChange={onOpenChange}>
@@ -252,8 +271,14 @@ export function SidebarWorkspaceMenu({
       >
         {renderTriggerIcon}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" width={260} sheetTitle={t("sidebar.workspace.actions.menu")}>
+      <DropdownMenuContent
+        pages={pages}
+        align="end"
+        width={260}
+        sheetTitle={t("sidebar.workspace.actions.menu")}
+      >
         <SidebarWorkspaceMenuItems
+          allowGroups={!!pages}
           surface="dropdown"
           workspaceKey={workspaceKey}
           serverId={serverId}
@@ -336,6 +361,7 @@ export function SidebarWorkspaceContextMenu({
     t,
   });
   const desktopMenu = useDesktopContextMenu();
+  const pages = useSidebarWorkspaceGroupPages(workspaceKey);
   const checkboxSpaceKeyProps = useMemo(() => {
     if (!isWeb || triggerProps.accessibilityRole !== "checkbox" || !triggerProps.onPress) {
       return {};
@@ -378,11 +404,13 @@ export function SidebarWorkspaceContextMenu({
       </ContextMenuTrigger>
       {desktopMenu ? (
         <ContextMenuContent
+          pages={pages}
           align="start"
           width={260}
           testID={`sidebar-workspace-context-menu-${workspaceKey}`}
         >
           <SidebarWorkspaceMenuItems
+            allowGroups={!!pages}
             surface="context"
             workspaceKey={workspaceKey}
             serverId={workspace.serverId}

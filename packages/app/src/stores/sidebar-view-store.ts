@@ -12,6 +12,7 @@ export type SidebarGroupMode = "host" | "project" | "status" | "none";
 const SIDEBAR_VIEW_STORAGE_KEY = "sidebar-view";
 const LEGACY_SIDEBAR_GROUP_MODE_STORAGE_KEY = "sidebar-group-mode";
 const SIDEBAR_VIEW_STORE_VERSION = 8;
+const DEFAULT_WORKSPACE_SORT: SidebarSort = "manual";
 
 /**
  * The key standing for "this workspace carries no labels at all".
@@ -145,7 +146,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
     return {
       showBackground: false,
       groupMode: "project",
-      workspaceSort: "created",
+      workspaceSort: DEFAULT_WORKSPACE_SORT,
       hostFilters: [],
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
@@ -158,7 +159,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
     return {
       showBackground: false,
       groupMode: legacyGroupMode,
-      workspaceSort: "created",
+      workspaceSort: state.workspaceSort ?? DEFAULT_WORKSPACE_SORT,
       hostFilters: [],
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
@@ -168,7 +169,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
   return {
     showBackground: state.showBackground ?? false,
     groupMode: readGroupMode(state.groupMode),
-    workspaceSort: state.workspaceSort ?? "created",
+    workspaceSort: state.workspaceSort ?? DEFAULT_WORKSPACE_SORT,
     hostFilters: readHostFilters(state),
     projectFilters: state.projectFilters ?? [],
     labelFilter: state.labelFilter
@@ -207,7 +208,7 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
     (set) => ({
       showBackground: false,
       groupMode: "host",
-      workspaceSort: "created",
+      workspaceSort: DEFAULT_WORKSPACE_SORT,
       hostFilters: [],
       projectFilters: [],
       labelFilter: emptyLabelFilter(),

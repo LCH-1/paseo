@@ -1,5 +1,6 @@
 import React, { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PortalProvider } from "@gorhom/portal";
 import { I18nextProvider } from "react-i18next";
@@ -7,7 +8,14 @@ import { View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
+import { useSidebarWorkspaceGroups } from "./sidebar-workspace-groups";
+import { useSidebarWorkspaceSelection } from "./sidebar-workspace-selection";
+import { getProjectWindowScope } from "@/project-window/state";
+vi.mock(import("@/project-window/state"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  getProjectWindowScope: vi.fn(() => null),
+}));
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { CoreActionsProvider } from "@/core-actions";
 import { SidebarModelProvider, useSidebarListModel } from "@/components/sidebar/sidebar-model";
@@ -231,6 +239,9 @@ afterEach(() => {
     runtime.setHostsAndSync([]);
     useSessionStore.getState().clearSession(SERVER_ID);
     useSidebarOrderStore.setState({ projectOrder: [] });
+    useSidebarWorkspaceGroups.setState({ projects: {} });
+    useSidebarWorkspaceSelection.setState({ scope: null, anchor: null, keys: [] });
+    vi.mocked(getProjectWindowScope).mockReturnValue(null);
     useSidebarViewStore.setState({ hostFilters: [], projectFilters: [], groupMode: "project" });
   });
 });
@@ -263,6 +274,170 @@ async function mountSidebarList(compact: boolean): Promise<HTMLDivElement> {
 function centerX(rect: DOMRect): number {
   return rect.left + rect.width / 2;
 }
+
+describe("project sidebar upgrade compatibility", () => {
+  const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  const main = SERVER_ID + ":ws-main";
+  const other = SERVER_ID + ":ws-feature";
+  it("keeps the fold control and hides Workspaces only in a dedicated project window", async () => {
+    vi.mocked(getProjectWindowScope).mockReturnValue({
+      serverId: SERVER_ID,
+      projectId: PROJECT_ID,
+      windowId: "dedicated",
+      projectName: "paseo",
+      directory: "/repo/paseo",
+    });
+    await mountSidebarList(false);
+    expect(byId("sidebar-workspaces-section-header-title")).toBeNull();
+    const fold = byId("sidebar-collapse-all-hosts")!;
+    expect(fold).toBeTruthy();
+    await userEvent.click(fold);
+    await expect.poll(() => byId("sidebar-workspace-row-" + main)).toBeNull();
+    await userEvent.click(fold);
+    await expect.poll(() => byId("sidebar-workspace-row-" + main)).toBeTruthy();
+  });
+  it.each([true, false])(
+    "renders stored groups without duplicating rows and folds just the group (compact=%s)",
+    async (compact) => {
+      useSidebarWorkspaceGroups.setState({
+        projects: {
+          [PROJECT_ID]: [
+            {
+              id: "old",
+              name: "기존 그룹",
+              collapsed: false,
+              color: "blue",
+              workspaceKeys: [main],
+            },
+          ],
+        },
+      });
+      await mountSidebarList(compact);
+      const title = byId("sidebar-workspace-group-old-title");
+      expect(title?.textContent).toBe("기존 그룹");
+      expect(
+        document.querySelectorAll('[data-testid="sidebar-workspace-row-' + main + '"]'),
+      ).toHaveLength(1);
+      await userEvent.click(byId("sidebar-workspace-group-old")!);
+      await expect.poll(() => byId("sidebar-workspace-row-" + main)).toBeNull();
+      expect(byId("sidebar-workspace-row-" + other)).toBeTruthy();
+      await userEvent.click(byId("sidebar-workspace-group-old")!);
+      await expect.poll(() => byId("sidebar-workspace-row-" + main)).toBeTruthy();
+    },
+  );
+  it("recovers valid saved groups without duplicating or hiding loose rows", async () => {
+    await AsyncStorage.setItem(
+      "sidebar-project-workspace-groups",
+      JSON.stringify({
+        version: 0,
+        state: {
+          projects: {
+            broken: null,
+            [PROJECT_ID]: [
+              { id: "broken", name: "No rows" },
+              { id: "old", name: "저장한 그룹", color: "blue", workspaceKeys: [main, null, main] },
+              { id: "old", name: "Duplicate", workspaceKeys: [other] },
+              { id: "stale", name: "Duplicate row", workspaceKeys: [main] },
+            ],
+          },
+        },
+      }),
+    );
+    await useSidebarWorkspaceGroups.persist.rehydrate();
+    await mountSidebarList(false);
+    expect(useSidebarWorkspaceGroups.getState().projects[PROJECT_ID]).toEqual([
+      { id: "old", name: "저장한 그룹", color: "blue", collapsed: false, workspaceKeys: [main] },
+    ]);
+    expect(byId("sidebar-workspace-group-old-title")?.textContent).toBe("저장한 그룹");
+    expect(byId("sidebar-workspace-row-" + other)).toBeTruthy();
+  });
+  it("drags a loose row into a group, then releases it without losing the original row", async () => {
+    useSidebarWorkspaceGroups.setState({
+      projects: {
+        [PROJECT_ID]: [
+          { id: "target", name: "기존 그룹", collapsed: false, workspaceKeys: [main] },
+        ],
+      },
+    });
+    await mountSidebarList(false);
+    expect(useSidebarViewStore.getState().workspaceSort).toBe("manual");
+    const source = byId("sidebar-workspace-row-" + other)!;
+    const target = byId("sidebar-workspace-group-target")!;
+    const from = source.getBoundingClientRect(),
+      to = target.getBoundingClientRect();
+    const move = async (type: string, element: HTMLElement | Document, y: number) => {
+      await act(async () => {
+        element.dispatchEvent(
+          new MouseEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            buttons: type === "mouseup" ? 0 : 1,
+            clientX: from.x + 80,
+            clientY: y,
+          }),
+        );
+        await new Promise<number>(requestAnimationFrame);
+      });
+    };
+    await move("mousedown", source, from.y + 12);
+    await move("mousemove", document, from.y + 1);
+    await move("mousemove", document, to.y + 10);
+    await move("mousemove", document, to.y + 11);
+    await move("mouseup", document, to.y + 11);
+    await expect
+      .poll(() => useSidebarWorkspaceGroups.getState().projects[PROJECT_ID]?.[0]?.workspaceKeys)
+      .toEqual([main, other]);
+    await userEvent.click(byId("sidebar-workspace-group-menu-target")!);
+    await expect.poll(() => byId("sidebar-workspace-group-remove-target")).toBeTruthy();
+    await userEvent.click(byId("sidebar-workspace-group-remove-target")!);
+    await expect.poll(() => byId("sidebar-workspace-group-target")).toBeNull();
+    expect(byId("sidebar-workspace-row-" + main)).toBeTruthy();
+    expect(byId("sidebar-workspace-row-" + other)).toBeTruthy();
+  });
+  it("moves a Shift range through the right-click menu in host mode, in visible order", async () => {
+    const container = await mountSidebarList(false);
+    await act(async () => {
+      await useSidebarViewStore.setState({ groupMode: "host", workspaceSort: "manual" });
+    });
+    const ids = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-testid^="sidebar-workspace-row-"]'),
+      (item) => item.dataset.testid!.slice("sidebar-workspace-row-".length),
+    );
+    expect(ids).toHaveLength(2);
+    const row = byId("sidebar-workspace-row-" + ids[1])!;
+    await userEvent.click(byId("sidebar-workspace-row-" + ids[0])!, { modifiers: ["Shift"] });
+    await userEvent.click(row, { modifiers: ["Shift"] });
+    expect(useSidebarWorkspaceSelection.getState().keys).toEqual(ids);
+    await userEvent.click(row, { button: "right" });
+    const groupId = "sidebar-workspace-menu-group-" + ids[1];
+    await expect.poll(() => byId(groupId)).toBeTruthy();
+    await userEvent.click(byId(groupId)!);
+    await expect.poll(() => byId("sidebar-workspace-group-create")).toBeTruthy();
+    await userEvent.click(byId("sidebar-workspace-group-create")!);
+    await expect
+      .poll(() => useSidebarWorkspaceGroups.getState().projects[PROJECT_ID]?.[0]?.workspaceKeys)
+      .toEqual(ids);
+  });
+  it("creates a group from the workspace menu without restoring removed entries", async () => {
+    await mountSidebarList(false);
+    const row = byId("sidebar-workspace-row-" + main)!;
+    await userEvent.hover(row);
+    const trigger = "sidebar-workspace-kebab-" + main;
+    await expect.poll(() => byId(trigger)).toBeTruthy();
+    await userEvent.click(byId(trigger)!);
+    const groupId = "sidebar-workspace-menu-group-" + main;
+    await expect.poll(() => byId(groupId)).toBeTruthy();
+    for (const item of ["copy-path", "mark-as-unread", "pin", "labels", "select"])
+      expect(byId("sidebar-workspace-menu-" + item + "-" + main)).toBeNull();
+    await userEvent.click(byId(groupId)!);
+    await expect.poll(() => byId("sidebar-workspace-group-create")).toBeTruthy();
+    await userEvent.click(byId("sidebar-workspace-group-create")!);
+    await expect
+      .poll(() => useSidebarWorkspaceGroups.getState().projects[PROJECT_ID]?.[0]?.workspaceKeys)
+      .toEqual([main]);
+  });
+});
 
 describe("mobile sidebar project row cleanup", () => {
   it("removes phone project kebab, moves section and project chevrons inline, and aligns right-rail controls on x=368 with zero overlap", async () => {

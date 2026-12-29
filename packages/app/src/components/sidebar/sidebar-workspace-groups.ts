@@ -1,7 +1,8 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import type { TabGroupColor } from "@/workspace-tabs/tab-groups";
+import { z } from "zod";
+import { TAB_GROUP_COLORS, type TabGroupColor } from "@/workspace-tabs/tab-groups";
 
 export interface SidebarWorkspaceGroup {
   id: string;
@@ -15,6 +16,44 @@ export type SidebarWorkspaceGroups = Record<string, SidebarWorkspaceGroup[]>;
 
 export const EMPTY_WORKSPACE_GROUPS: SidebarWorkspaceGroup[] = [];
 const STORAGE_KEY = "sidebar-project-workspace-groups";
+
+// Older builds left this store on disk even while their sidebar did not render groups.
+// A single stale entry must not prevent restoring the other projects or hide a row twice.
+const savedGroup = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  collapsed: z.boolean().catch(false),
+  color: z
+    .custom<TabGroupColor>(
+      (value) => typeof value === "string" && Object.hasOwn(TAB_GROUP_COLORS, value),
+    )
+    .optional()
+    .catch(undefined),
+  workspaceKeys: z.array(z.string().catch("")),
+});
+const savedGroups = z.object({
+  projects: z.record(z.string(), z.array(savedGroup.nullable().catch(null)).catch([])),
+});
+function restoreGroups(persisted: unknown, current: SidebarWorkspaceGroupStore) {
+  const saved = savedGroups.safeParse(persisted);
+  if (!saved.success) return current;
+  const projects: SidebarWorkspaceGroups = Object.create(null);
+  for (const [project, groups] of Object.entries(saved.data.projects)) {
+    const ids = new Set<string>();
+    const assigned = new Set<string>();
+    for (const group of groups) {
+      if (!group || ids.has(group.id)) continue;
+      const workspaceKeys = Array.from(new Set(group.workspaceKeys)).filter(
+        (key) => key && !assigned.has(key),
+      );
+      if (!workspaceKeys.length) continue;
+      ids.add(group.id);
+      for (const key of workspaceKeys) assigned.add(key);
+      (projects[project] ??= []).push({ ...group, workspaceKeys });
+    }
+  }
+  return { ...current, projects };
+}
 
 export function splitWorkspaceGroups<T extends { workspaceKey: string }>(
   workspaces: T[],
@@ -138,6 +177,7 @@ export const useSidebarWorkspaceGroups = create<SidebarWorkspaceGroupStore>()(
       name: STORAGE_KEY,
       storage: createJSONStorage(() => AsyncStorage),
       partialize: ({ projects }) => ({ projects }),
+      merge: restoreGroups,
     },
   ),
 );

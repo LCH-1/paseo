@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -38,7 +39,7 @@ describe("local assistant Markdown images", () => {
       "absolute encoded": encodeURI(absolute),
       "relative angle": "<My Apps/Мои/test.png>",
       "relative encoded": encodeURI("My Apps/Мои/test.png"),
-      "file URI": `file://${encodeURI(absolute)}`,
+      "file URI": pathToFileURL(absolute).href,
       "literal percent": `${workspaceRoot}/literal%2520name.png`,
     };
     const tokens = createAssistantMarkdownParser().parseInline(

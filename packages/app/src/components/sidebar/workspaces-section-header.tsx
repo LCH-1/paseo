@@ -1,7 +1,8 @@
 import { useCallback, useMemo } from "react";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import { useTranslation } from "react-i18next";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
+import { getProjectWindowScope } from "@/project-window/state";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import FoldVertical from "lucide-react-native/icons/fold-vertical";
 import UnfoldVertical from "lucide-react-native/icons/unfold-vertical";
@@ -68,6 +69,13 @@ export function WorkspacesSectionHeader({
     ),
     [Icon, label, onPress],
   );
+  if (getProjectWindowScope()) {
+    return (
+      <View testID="sidebar-project-window-fold-controls" style={styles.projectActions}>
+        {action}
+      </View>
+    );
+  }
   return (
     <SidebarSectionHeader
       title="Workspaces"
@@ -83,6 +91,7 @@ export function WorkspacesSectionHeader({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  projectActions: { alignItems: "flex-end", paddingRight: theme.spacing[2] },
   railSlot: {
     ...sectionActionSlot({ touch: 40, pointer: 28 }),
     height: 28,

@@ -117,6 +117,14 @@ exports.default = async function afterPack(context) {
 
   pruneNativeModules(context.appOutDir, platform, arch);
 
+  if (platform === "win32") {
+    const { buildWindowsVirtualDesktop } = await import("./build-windows-virtual-desktop.mjs");
+    buildWindowsVirtualDesktop(
+      arch,
+      path.join(context.appOutDir, "resources", "windows_virtual_desktop.node"),
+    );
+  }
+
   if (platform === "linux") {
     installLinuxLauncher(context.appOutDir);
   }

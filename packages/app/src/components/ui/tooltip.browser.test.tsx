@@ -8,7 +8,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
 let root: Root;
 let container: HTMLDivElement;
 
-const scrollerStyle = { height: 160, overflowY: "auto" } as const;
+// Leave room for the tooltip and its edge inset on platforms with taller fonts.
+const scrollerStyle = { height: 160, marginTop: 32, overflowY: "auto" } as const;
 const spacerStyle = { height: 300 };
 const shortSpacerStyle = { height: 50 };
 const stageStyle = { height: 600, overflow: "hidden" } as const;

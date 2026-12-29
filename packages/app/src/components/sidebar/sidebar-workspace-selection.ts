@@ -2,6 +2,7 @@ import { createContext } from "react";
 import { create } from "zustand";
 
 export const SidebarWorkspaceSelectionContext = createContext<{
+  projectKey: string;
   key: string;
   visibleKeys: () => string[];
 } | null>(null);

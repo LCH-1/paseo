@@ -27,6 +27,7 @@ import {
 } from "react-native";
 import {
   memo,
+  useContext,
   useCallback,
   useMemo,
   useState,
@@ -123,6 +124,19 @@ import {
   SidebarSectionBody,
   SidebarSectionHeader,
 } from "@/components/sidebar/sidebar-section-header";
+import { SidebarWorkspaceGroupSection } from "./sidebar/sidebar-workspace-group-controls";
+import {
+  EMPTY_WORKSPACE_GROUPS,
+  splitWorkspaceGroups,
+  useSidebarWorkspaceGroups,
+} from "./sidebar/sidebar-workspace-groups";
+import {
+  SidebarWorkspaceSelectionContext,
+  selectSidebarWorkspace,
+  useSidebarWorkspaceSelection,
+  type WorkspaceSelectionModifiers,
+} from "./sidebar/sidebar-workspace-selection";
+import { useProjectWorkspaceDrop } from "./sidebar/use-project-workspace-drop";
 import { WorkspacesSectionHeader } from "@/components/sidebar/workspaces-section-header";
 import { SidebarGroupLink, SidebarShowMoreLink } from "@/components/sidebar/sidebar-group-link";
 import {
@@ -1144,17 +1158,57 @@ function WorkspaceRowInner({
     selected,
   });
 
-  const { onPress: handleRowPress, onPressIn: handleRowPressIn } = useWorkspaceSelectionPress({
-    workspaceKey: workspace.workspaceKey,
-    onNavigate: handleNavigatePress,
-    onNavigatePressIn: handleNavigatePressIn,
-    onPressIn: interaction.handlePressIn,
-  });
+  const { onPress: handleSelectionPress, onPressIn: handleRowPressIn } = useWorkspaceSelectionPress(
+    {
+      workspaceKey: workspace.workspaceKey,
+      onNavigate: handleNavigatePress,
+      onNavigatePressIn: handleNavigatePressIn,
+      onPressIn: interaction.handlePressIn,
+    },
+  );
 
-  const rowSelected = isSelectionMode ? isBulkSelected : selected;
+  const selectionScope = useContext(SidebarWorkspaceSelectionContext);
+  const projectSelected = useSidebarWorkspaceSelection((state) =>
+    platformIsWeb && selectionScope && state.scope === selectionScope.key
+      ? state.keys.includes(workspace.workspaceKey)
+      : selected,
+  );
+  const handleRowPress = useCallback(
+    (event: GestureResponderEvent) => {
+      if (
+        platformIsWeb &&
+        selectionScope &&
+        !isSelectionMode &&
+        !interaction.didLongPressRef.current
+      ) {
+        const modifiers = event.nativeEvent as WorkspaceSelectionModifiers;
+        const modified = modifiers.shiftKey || modifiers.ctrlKey || modifiers.metaKey;
+        const visible = modified ? selectionScope.visibleKeys() : [];
+        useSidebarWorkspaceSelection.setState((state) =>
+          selectSidebarWorkspace(
+            state,
+            selectionScope.key,
+            visible,
+            workspace.workspaceKey,
+            modifiers,
+          ),
+        );
+        if (modified) return;
+      }
+      handleSelectionPress(event);
+    },
+    [
+      selectionScope,
+      isSelectionMode,
+      interaction.didLongPressRef,
+      workspace.workspaceKey,
+      handleSelectionPress,
+    ],
+  );
+  const rowSelected = isSelectionMode ? isBulkSelected : projectSelected;
   const accessibilityState = useMemo(
-    () => (isSelectionMode ? { checked: isBulkSelected } : { selected }),
-    [isSelectionMode, isBulkSelected, selected],
+    () => (isSelectionMode ? { checked: isBulkSelected } : { selected: rowSelected }),
+    [isSelectionMode, isBulkSelected, rowSelected],
   );
   const isEditingTitle = titleEditor !== null;
   const disableDrag = isEditingTitle || isSelectionMode;
@@ -1209,7 +1263,7 @@ function WorkspaceRowInner({
               openInFileManagerPath={workspace.workspaceDirectory}
               disabled={isArchiving}
               enabled={!isEditingTitle && !isSelectionMode}
-              aria-selected={isSelectionMode ? undefined : selected}
+              aria-selected={isSelectionMode ? undefined : rowSelected}
               aria-checked={isSelectionMode ? isBulkSelected : undefined}
               accessibilityRole={isSelectionMode ? "checkbox" : "button"}
               accessibilityState={accessibilityState}
@@ -1714,6 +1768,20 @@ function ProjectBlock({
 }) {
   const workspaceEntriesByKey = useSidebarProjectEntries(project.workspaces, entriesStore);
   const groupReveal = useSidebarGroupReveal();
+  const { t } = useTranslation();
+  const groups = useSidebarWorkspaceGroups(
+    (state) => state.projects[project.viewKey] ?? EMPTY_WORKSPACE_GROUPS,
+  );
+  const { pointerDrop, draggingGroupedRow, previewId, selectionScope } = useProjectWorkspaceDrop(
+    groupReveal.ref,
+    project.viewKey,
+    collapseKey,
+    groups,
+  );
+  const { ungrouped, rowsByGroupId } = useMemo(
+    () => splitWorkspaceGroups(project.workspaces, groups),
+    [project.workspaces, groups],
+  );
   const visibilityPolicy = useMemo(
     () => createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(workspaceEntriesByKey),
     [workspaceEntriesByKey],
@@ -1724,7 +1792,7 @@ function ProjectBlock({
     canToggle: canToggleWorkspaces,
     hiddenCount: hiddenWorkspaceCount,
   } = useLimitedSidebarGroup({
-    items: project.workspaces,
+    items: collapsed ? project.workspaces : ungrouped,
     selection: selectionEnabled ? activeWorkspaceSelection : null,
     expanded: workspacesExpanded,
     onReveal: () => onToggleWorkspacesExpanded(project.viewKey),
@@ -1832,6 +1900,28 @@ function ProjectBlock({
     onToggleWorkspacesExpanded(project.viewKey);
   }, [onToggleWorkspacesExpanded, project.viewKey]);
 
+  const renderRows = (rows: SidebarWorkspacePlacement[], key: string) =>
+    manualSort ? (
+      <DraggableList
+        testID={`sidebar-workspace-list-${key}`}
+        data={rows}
+        pointerDrop={pointerDrop}
+        keyExtractor={workspaceKeyExtractor}
+        renderItem={renderWorkspace}
+        onDragEnd={handleWorkspaceDragEnd}
+        extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
+        scrollEnabled={false}
+        useDragHandle
+        nestable={useNestable}
+        simultaneousGestureRef={parentGestureRef}
+        gestureHostPresented={dragGestureHostActive}
+        containerStyle={styles.workspaceListContainer}
+      />
+    ) : (
+      <View testID={`sidebar-workspace-list-${key}`} style={styles.workspaceListContainer}>
+        {rows.map((item) => renderWorkspaceRow(item))}
+      </View>
+    );
   let projectChildren = null;
   if (collapsed) {
     projectChildren = leadingWorkspace ? (
@@ -1847,33 +1937,30 @@ function ProjectBlock({
       const leadingWorkspaceRow = leadingWorkspace ? renderWorkspaceRow(leadingWorkspace) : null;
       projectChildren = (
         <>
-          {manualSort ? (
-            <>
-              {leadingWorkspaceRow}
-              <DraggableList
-                testID={`sidebar-workspace-list-${project.viewKey}`}
-                data={visibleWorkspaces}
-                keyExtractor={workspaceKeyExtractor}
-                renderItem={renderWorkspace}
-                onDragEnd={handleWorkspaceDragEnd}
-                extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
-                scrollEnabled={false}
-                useDragHandle
-                nestable={useNestable}
-                simultaneousGestureRef={parentGestureRef}
-                gestureHostPresented={dragGestureHostActive}
-                containerStyle={styles.workspaceListContainer}
-              />
-            </>
-          ) : (
+          {groups.map((group) => {
+            const rows = rowsByGroupId.get(group.id);
+            if (!rows) return null;
+            return (
+              <SidebarWorkspaceGroupSection
+                key={group.id}
+                projectKey={project.viewKey}
+                group={group}
+                dropHighlighted={previewId === group.id}
+              >
+                {renderRows(rows, project.viewKey + "-" + group.id)}
+              </SidebarWorkspaceGroupSection>
+            );
+          })}
+          {leadingWorkspaceRow}
+          {visibleWorkspaces.length ? renderRows(visibleWorkspaces, project.viewKey) : null}
+          {draggingGroupedRow ? (
             <View
-              testID={`sidebar-workspace-list-${project.viewKey}`}
-              style={styles.workspaceListContainer}
+              style={[styles.ungroupDrop, previewId === null && styles.ungroupDropActive]}
+              testID={`sidebar-workspace-ungroup-drop-${project.viewKey}`}
             >
-              {leadingWorkspaceRow}
-              {visibleWorkspaces.map((item) => renderWorkspaceRow(item))}
+              <Text style={styles.ungroupDropLabel}>{t("sidebar.workspaceGroups.unassign")}</Text>
             </View>
-          )}
+          ) : null}
           {canToggleWorkspaces ? (
             <SidebarShowMoreLink
               expanded={workspacesExpanded}
@@ -1897,38 +1984,40 @@ function ProjectBlock({
   }
 
   return (
-    <View
-      ref={groupReveal.ref}
-      onLayout={groupReveal.onLayout}
-      collapsable={false}
-      role="group"
-      accessibilityLabel={displayName}
-      style={sidebarGroupStyles.block}
-    >
-      <ProjectHeaderRow
-        project={project}
-        displayName={displayName}
-        iconDataUri={iconDataUri}
-        statusBucket={aggregateStatusBucket}
-        selected={false}
-        chevron={rowModel.chevron}
-        onPress={handleToggleCollapsed}
-        worktreeTarget={
-          rowModel.trailingAction.kind === "new_workspace" ? rowModel.trailingAction.target : null
-        }
-        onWorkspacePress={onWorkspacePress}
-        onWorktreeCreated={onWorktreeCreated}
-        drag={drag}
-        isDragging={isDragging}
-        isArchiving={isRemovingProject}
-        menuController={null}
-        onRemoveProject={handleRemoveProject}
-        removeProjectStatus={isRemovingProject ? "pending" : "idle"}
-        dragHandleProps={dragHandleProps}
-      />
+    <SidebarWorkspaceSelectionContext.Provider value={selectionScope}>
+      <View
+        ref={groupReveal.ref}
+        onLayout={groupReveal.onLayout}
+        collapsable={false}
+        role="group"
+        accessibilityLabel={displayName}
+        style={sidebarGroupStyles.block}
+      >
+        <ProjectHeaderRow
+          project={project}
+          displayName={displayName}
+          iconDataUri={iconDataUri}
+          statusBucket={aggregateStatusBucket}
+          selected={false}
+          chevron={rowModel.chevron}
+          onPress={handleToggleCollapsed}
+          worktreeTarget={
+            rowModel.trailingAction.kind === "new_workspace" ? rowModel.trailingAction.target : null
+          }
+          onWorkspacePress={onWorkspacePress}
+          onWorktreeCreated={onWorktreeCreated}
+          drag={drag}
+          isDragging={isDragging}
+          isArchiving={isRemovingProject}
+          menuController={null}
+          onRemoveProject={handleRemoveProject}
+          removeProjectStatus={isRemovingProject ? "pending" : "idle"}
+          dragHandleProps={dragHandleProps}
+        />
 
-      {projectChildren}
-    </View>
+        {projectChildren}
+      </View>
+    </SidebarWorkspaceSelectionContext.Provider>
   );
 }
 
@@ -2239,6 +2328,15 @@ function resolveWorkspacesSectionLayout({
   };
 }
 
+function projectCollapseKey(item: SidebarProjectEntry, groupedByHost: boolean) {
+  return groupedByHost && item.hosts[0]
+    ? sidebarHostProjectKey({
+        serverId: item.hosts[0].serverId,
+        projectViewKey: item.viewKey,
+      })
+    : item.viewKey;
+}
+
 function ProjectModeList({
   projects,
   pinnedGroups,
@@ -2343,12 +2441,25 @@ function ProjectModeList({
     [activeWorkspaceSelection, selectionEnabled, unpinnedProjects, workspacesCollapsed],
   );
 
+  const groupedByHost = useSidebarViewStore((state) => state.groupMode === "host");
+  const listedHosts = useHosts();
+  const hostGroups = useMemo(
+    () =>
+      groupedByHost
+        ? buildSidebarHostProjectGroups({
+            projects: unpinnedProjects,
+            serverIds: listedHosts.map((h) => h.serverId),
+          })
+        : [],
+    [groupedByHost, unpinnedProjects, listedHosts],
+  );
   const visibleOrderInputRef = useRef({
     workspacesCollapsed,
     workspacesPeek,
     leadingPinnedChat,
     visiblePinnedChats,
     unpinnedProjects,
+    hostGroups,
     collapsedProjectKeys,
     expandedProjectKeys,
     selectionEnabled,
@@ -2361,6 +2472,7 @@ function ProjectModeList({
     leadingPinnedChat,
     visiblePinnedChats,
     unpinnedProjects,
+    hostGroups,
     collapsedProjectKeys,
     expandedProjectKeys,
     selectionEnabled,
@@ -2385,12 +2497,28 @@ function ProjectModeList({
         current.entriesStore.getSnapshot(),
       );
       const selection = current.selectionEnabled ? current.activeWorkspaceSelection : null;
-      for (const project of current.unpinnedProjects) {
+      const byHost = current.hostGroups.length > 0;
+      const orderedProjects = byHost
+        ? current.hostGroups.flatMap((host) =>
+            current.collapsedProjectKeys.has(sidebarHostGroupKey(host.serverId))
+              ? []
+              : host.projects,
+          )
+        : current.unpinnedProjects;
+      const groupState = useSidebarWorkspaceGroups.getState().projects;
+      for (const project of orderedProjects) {
+        const collapsed = current.collapsedProjectKeys.has(projectCollapseKey(project, byHost));
+        const groups = groupState[project.viewKey] ?? EMPTY_WORKSPACE_GROUPS;
+        const { rowsByGroupId, ungrouped } = splitWorkspaceGroups(project.workspaces, groups);
+        for (const group of groups) {
+          if (collapsed || group.collapsed) continue;
+          for (const row of rowsByGroupId.get(group.id) ?? []) keys.push(row.workspaceKey);
+        }
         const { leadingItem, visibleItems } = selectSidebarGroupVisibility({
-          items: project.workspaces,
+          items: collapsed ? project.workspaces : ungrouped,
           selection,
           expanded: current.expandedProjectKeys.has(project.viewKey),
-          collapsed: current.collapsedProjectKeys.has(project.viewKey),
+          collapsed,
           policy,
         });
         if (leadingItem) keys.push(leadingItem.workspaceKey);
@@ -2520,7 +2648,6 @@ function ProjectModeList({
     );
   }, []);
 
-  const groupedByHost = useSidebarViewStore((state) => state.groupMode === "host");
   const renderProjectBlock = useCallback(
     (
       item: SidebarProjectEntry,
@@ -2530,13 +2657,7 @@ function ProjectModeList({
         dragHandleProps?: DraggableRenderItemInfo<SidebarProjectEntry>["dragHandleProps"];
       },
     ) => {
-      const collapseKey =
-        groupedByHost && item.hosts[0]
-          ? sidebarHostProjectKey({
-              serverId: item.hosts[0].serverId,
-              projectViewKey: item.viewKey,
-            })
-          : item.viewKey;
+      const collapseKey = projectCollapseKey(item, groupedByHost);
       return (
         <MemoProjectBlock
           key={item.viewKey}
@@ -2666,17 +2787,6 @@ function ProjectModeList({
     [renderLabelledRow],
   );
 
-  const listedHosts = useHosts();
-  const hostGroups = useMemo(
-    () =>
-      groupedByHost
-        ? buildSidebarHostProjectGroups({
-            projects: unpinnedProjects,
-            serverIds: listedHosts.map((h) => h.serverId),
-          })
-        : [],
-    [groupedByHost, unpinnedProjects, listedHosts],
-  );
   const hostKeys = useMemo(
     () => hostGroups.map((group) => sidebarHostGroupKey(group.serverId)),
     [hostGroups],
@@ -2825,6 +2935,18 @@ const styles = StyleSheet.create((theme) => ({
     width: "100%",
   },
   workspaceListContainer: {},
+  ungroupDrop: {
+    minHeight: 32,
+    justifyContent: "center",
+    alignItems: "center",
+    marginVertical: theme.spacing[1],
+    borderWidth: 1,
+    borderStyle: "dashed",
+    borderRadius: theme.borderRadius.sm,
+    borderColor: theme.colors.border,
+  },
+  ungroupDropActive: { backgroundColor: theme.colors.interactionHighlight },
+  ungroupDropLabel: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   // Layered over `sidebarGroupStyles.header`: the shortcut badge is placed against this row.
   projectRow: {
     position: "relative",

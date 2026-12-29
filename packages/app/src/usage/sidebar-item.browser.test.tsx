@@ -1,5 +1,6 @@
 import React, { act, Profiler, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { userEvent } from "vitest/browser";
 import { I18nextProvider } from "react-i18next";
 import { View } from "react-native";
 import {
@@ -317,15 +318,18 @@ it("shows account percentages on mouse hover even when the display reports no fi
     act(() => {
       meter.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType }));
     });
+  // A real mouse parked over the meter by a preceding browser test can open it on mount.
+  // Move it to the wrapper padding before exercising touch.
+  await userEvent.hover(container, { position: { x: 1, y: 1 } });
   pointer("pointerover", "touch");
   await new Promise((resolve) => setTimeout(resolve, 350));
   expect(details()).toBeNull();
   pointer("pointerout", "touch");
-  pointer("pointerover", "mouse");
+  await userEvent.hover(meter);
   await expect.poll(() => details()?.textContent).toContain("84%");
   expect(details()?.textContent).toContain("0%");
   expect(onPress).not.toHaveBeenCalled();
-  pointer("pointerout", "mouse");
+  await userEvent.hover(container, { position: { x: 1, y: 1 } });
   await expect.poll(details).toBeNull();
   act(() => meter.click());
   expect(onPress).toHaveBeenCalledOnce();

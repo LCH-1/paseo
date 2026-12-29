@@ -847,10 +847,11 @@ describe("CommandCenter jank-free search", () => {
       row.closest<HTMLElement>('[role="button"]') ?? row;
 
     const samples: Sample[] = [];
+    // A matching project may be selected ahead of the workspace rows.
     const captureSample = (source: "raf" | "mutation") => {
       const rows = Array.from(
         panel.querySelectorAll<HTMLElement>(
-          `[data-testid^="command-center-workspace-${SERVER_ID}:"]`,
+          `[data-testid^="command-center-workspace-${SERVER_ID}:"], [data-testid="command-center-project-result"]`,
         ),
       );
       if (rows.length === 0) return;
