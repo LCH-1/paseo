@@ -2,7 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { z } from "zod";
-import { TAB_GROUP_COLORS, type TabGroupColor } from "@/workspace-tabs/tab-groups";
+import { TAB_GROUP_COLORS, type TabGroupColor } from "@/workspace-tabs/tab-group-colors";
 
 export interface SidebarWorkspaceGroup {
   id: string;

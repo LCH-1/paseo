@@ -169,6 +169,10 @@ if (process.env.PASEO_SUITE_STABLE_IDS === "1") {
       "components/sidebar/sidebar-workspace-groups.ts",
       "components/sidebar/sidebar-workspace-scroll.ts",
       "components/sidebar/sidebar-workspace-selection.ts",
+      "components/sidebar/sidebar-workspace-group-controls.tsx",
+      "components/sidebar/use-project-workspace-drop.ts",
+      // Sharing colors must not pull the tab model ahead of the sidebar on either platform.
+      "workspace-tabs/tab-group-colors.ts",
     ].map((name, index) => [path.resolve(appSrcRoot, name), 6000 + index]),
   );
   // The old workspace menu introduced this shared icon and the label picker

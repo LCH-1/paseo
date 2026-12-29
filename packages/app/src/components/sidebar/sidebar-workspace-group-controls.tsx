@@ -4,7 +4,7 @@ import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import Check from "lucide-react-native/icons/check";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
-import { TAB_GROUP_COLORS, type TabGroupColor } from "@/workspace-tabs/tab-groups";
+import { TAB_GROUP_COLORS, type TabGroupColor } from "@/workspace-tabs/tab-group-colors";
 import { DensityIcon } from "@/components/ui/density-icon";
 import {
   DropdownMenu,
