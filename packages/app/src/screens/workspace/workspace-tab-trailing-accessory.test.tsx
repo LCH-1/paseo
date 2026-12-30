@@ -118,23 +118,16 @@ function terminalTab(): WorkspaceTabDescriptor {
 function renderAccessory(
   tab: WorkspaceTabDescriptor,
   onRenameTab: (tab: WorkspaceTabDescriptor) => void,
+  onCloseTab = vi.fn(),
 ): { base: string; unmount: () => void } {
   const base = `workspace-tab-menu-${tab.tabId}`;
   const menuEntries = buildWorkspaceTabMenuEntries({
-    surface: "mobile",
     tab,
-    index: 0,
-    tabCount: 2,
     menuTestIDBase: base,
-    onCopyResumeCommand: vi.fn(),
     onCopyAgentId: vi.fn(),
     onCopyTerminalId: vi.fn(),
     onReloadAgent: vi.fn(),
     onRenameTab,
-    onCloseTab: vi.fn(),
-    onCloseTabsBefore: vi.fn(),
-    onCloseTabsAfter: vi.fn(),
-    onCloseOtherTabs: vi.fn(),
   });
 
   const container = document.createElement("div");
@@ -142,6 +135,8 @@ function renderAccessory(
   const root = createRoot(container);
   const element: ReactElement = (
     <MobileTabTrailingAccessory
+      tabId={tab.tabId}
+      onCloseTab={onCloseTab}
       menuTestIDBase={base}
       presentationLabel="My session"
       menuEntries={menuEntries}
@@ -187,6 +182,43 @@ describe("MobileTabTrailingAccessory", () => {
     expect(capturedRootProps).toContainEqual({ compactMode: "sheet" });
     expect(capturedContentProps[0]?.sheetTitle).toBe("My session");
     expect(capturedContentProps[0]?.testID).toBe("workspace-tab-menu-agent_123");
+  });
+
+  it("closes only the chosen tab with the standalone control, not a menu row", () => {
+    const close = vi.fn();
+    const tab = agentTab();
+    current = renderAccessory(tab, vi.fn(), close);
+    const target = document.querySelector<HTMLElement>(
+      `[data-testid="workspace-mobile-tab-close-${tab.tabId}"]`,
+    );
+    expect(target).not.toBeNull();
+    for (const action of [
+      "copy-resume-command",
+      "close-above",
+      "close-below",
+      "close-others",
+      "close",
+    ]) {
+      expect(
+        document.querySelector(`[data-testid="workspace-tab-menu-${tab.tabId}-${action}"]`),
+      ).toBeNull();
+    }
+    fireEvent.click(target!);
+    expect(close).toHaveBeenCalledExactlyOnceWith(tab.tabId);
+  });
+
+  it("hides the empty trigger for drafts and keeps their close control", () => {
+    const tab: WorkspaceTabDescriptor = {
+      key: "draft_1",
+      tabId: "draft_1",
+      kind: "draft",
+      target: { kind: "draft", draftId: "1" },
+    };
+    current = renderAccessory(tab, vi.fn());
+    expect(capturedRootProps).toHaveLength(0);
+    expect(
+      document.querySelector('[data-testid="workspace-mobile-tab-close-draft_1"]'),
+    ).not.toBeNull();
   });
 
   it("reaches Rename for an agent session", () => {

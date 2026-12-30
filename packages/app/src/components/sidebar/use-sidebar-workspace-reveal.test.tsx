@@ -12,6 +12,7 @@ import { useSidebarWorkspaceReveal } from "./use-sidebar-workspace-reveal";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useLimitedSidebarGroup } from "./use-limited-sidebar-group";
 import { followSidebarWorkspace } from "./sidebar-workspace-scroll";
+import { useSidebarWorkspaceGroups } from "./sidebar-workspace-groups";
 import { useSidebarWorkspaceSelection } from "./sidebar-workspace-selection";
 
 vi.mock("./sidebar-workspace-scroll", () => ({ followSidebarWorkspace: vi.fn(() => vi.fn()) }));
@@ -61,6 +62,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  useSidebarWorkspaceGroups.setState({ projects: {} });
   vi.restoreAllMocks();
   document.body.innerHTML = "";
 });
@@ -119,6 +121,43 @@ describe("sidebar workspace reveal", () => {
       false,
     );
   });
+  it("only expands a hidden target, preserving unrelated groups and manual collapse until reactivation", () => {
+    const target = {
+      id: "one",
+      name: "Project",
+      collapsed: true,
+      workspaceKeys: [workspace.workspaceKey],
+    };
+    const sibling = {
+      id: "two",
+      name: "Project",
+      collapsed: true,
+      workspaceKeys: ["host-a:another"],
+    };
+    const otherHost = { ...target, workspaceKeys: ["host-b:workspace-a"] };
+    useSidebarWorkspaceGroups.setState({
+      projects: { [project.viewKey]: [target, sibling], other: [otherHost] },
+    });
+    const view = renderHook(() => useSidebarWorkspaceReveal(input));
+    reveal();
+    const revealed = useSidebarWorkspaceGroups.getState().projects;
+    expect(revealed).toEqual({
+      [project.viewKey]: [{ ...target, collapsed: false }, sibling],
+      other: [otherHost],
+    });
+    reveal();
+    expect(useSidebarWorkspaceGroups.getState().projects).toBe(revealed);
+    act(() =>
+      useSidebarWorkspaceGroups.getState().update(project.viewKey, target.id, { collapsed: true }),
+    );
+    view.rerender();
+    expect(useSidebarWorkspaceGroups.getState().projects[project.viewKey]?.[0]?.collapsed).toBe(
+      true,
+    );
+    reveal();
+    expect(useSidebarWorkspaceGroups.getState().projects).toEqual(revealed);
+  });
+
   it("reveals a pinned workspace and waits for late directory hydration", () => {
     const view = renderHook(
       ({ ready }) =>

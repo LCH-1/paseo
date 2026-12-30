@@ -21,7 +21,6 @@ import CircleCheck from "lucide-react-native/icons/circle-check";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import Pencil from "lucide-react-native/icons/pencil";
 import PinOff from "lucide-react-native/icons/pin-off";
-import { PressHighlight } from "@/components/ui/press-highlight";
 import { isWeb } from "@/constants/platform";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
@@ -81,45 +80,11 @@ const markAsReadLeadingIcon = (
 const archiveLeadingIcon = <ThemedArchive size={14} uniProps={foregroundMutedColorMapping} />;
 const unpinLeadingIcon = <ThemedPinOff size={14} uniProps={foregroundMutedColorMapping} />;
 
-/** Pointer-only, so it is always the kebab's pointer size. */
-const ARCHIVE_BUTTON_SIZE = 18;
-/** Keeps a press aimed at the kebab from landing on the one-click archive. */
-const ARCHIVE_BUTTON_KEBAB_GAP = 8;
-/** The width the archive button and its gap take up left of the kebab. */
-export const ARCHIVE_BUTTON_FOOTPRINT = ARCHIVE_BUTTON_SIZE + ARCHIVE_BUTTON_KEBAB_GAP;
-
 const triggerIconProps = densityIconProps("sm", foregroundMutedColorMapping);
 const triggerIconHoveredProps = densityIconProps("sm", foregroundColorMapping);
 
 function renderTriggerIcon({ hovered }: { hovered?: boolean }) {
   return <ThemedMoreVertical uniProps={hovered ? triggerIconHoveredProps : triggerIconProps} />;
-}
-
-function renderArchiveIcon({ hovered }: PressableStateCallbackType & { hovered?: boolean }) {
-  return <ThemedArchive uniProps={hovered ? triggerIconHoveredProps : triggerIconProps} />;
-}
-
-/** One-click archive beside the kebab, for pointer rows that reveal it on hover. */
-export function SidebarWorkspaceArchiveButton({
-  workspaceKey,
-  onArchive,
-}: {
-  workspaceKey: string;
-  onArchive: () => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <PressHighlight
-      hitSlop={4}
-      style={archiveButtonStyle}
-      onPress={onArchive}
-      accessibilityRole={isWeb ? undefined : "button"}
-      accessibilityLabel={t("sidebar.workspace.actions.archiveWorkspace")}
-      testID={`sidebar-workspace-archive-button-${workspaceKey}`}
-    >
-      {renderArchiveIcon}
-    </PressHighlight>
-  );
 }
 
 export interface SidebarWorkspaceMenuProps {
@@ -277,7 +242,7 @@ function SidebarWorkspaceMenuItems({
         path={openInFileManagerPath}
         testID={`sidebar-workspace-menu-open-folder-${workspaceKey}`}
       />
-      {onArchive ? (
+      {surface === "dropdown" && onArchive ? (
         <WorkspaceMenuItem
           surface={surface}
           testID={`sidebar-workspace-menu-archive-${workspaceKey}`}
@@ -368,11 +333,6 @@ export function SidebarWorkspaceContextMenu({
   workspaceKey,
   onRename,
   onMarkAsRead,
-  onArchive,
-  archiveLabel,
-  archiveStatus,
-  archivePendingLabel,
-  archiveShortcutKeys,
   isPinned,
   onTogglePin,
   openInFileManagerPath,
@@ -380,7 +340,16 @@ export function SidebarWorkspaceContextMenu({
   highlightStyle,
   ...triggerProps
 }: PropsWithChildren<
-  Omit<SidebarWorkspaceMenuItemsProps, "serverId" | "workspaceId"> &
+  Omit<
+    SidebarWorkspaceMenuItemsProps,
+    | "serverId"
+    | "workspaceId"
+    | "onArchive"
+    | "archiveLabel"
+    | "archiveStatus"
+    | "archivePendingLabel"
+    | "archiveShortcutKeys"
+  > &
     ContextTriggerProps & {
       contextMenuOpen: boolean;
       onContextMenuOpenChange: (open: boolean) => void;
@@ -471,11 +440,6 @@ export function SidebarWorkspaceContextMenu({
             workspaceId={workspace.workspaceId}
             onRename={onRename}
             onMarkAsRead={onMarkAsRead}
-            onArchive={onArchive}
-            archiveLabel={archiveLabel}
-            archiveStatus={archiveStatus}
-            archivePendingLabel={archivePendingLabel}
-            archiveShortcutKeys={archiveShortcutKeys}
             isPinned={isPinned}
             onTogglePin={onTogglePin}
             openInFileManagerPath={openInFileManagerPath}
@@ -488,12 +452,6 @@ export function SidebarWorkspaceContextMenu({
 
 function triggerStyle({ hovered = false }: PressableStateCallbackType & { hovered?: boolean }) {
   return [styles.trigger, hovered && styles.triggerHovered];
-}
-
-function archiveButtonStyle({
-  hovered = false,
-}: PressableStateCallbackType & { hovered?: boolean }) {
-  return [styles.archiveButton, hovered && styles.triggerHovered];
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -514,15 +472,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   triggerHovered: {
     backgroundColor: theme.colors.interactionHighlight,
-  },
-  // The kebab's box without its offsets: the archive glyph fills its view box, so it needs
-  // none of the nudging the three dots do.
-  archiveButton: {
-    width: ARCHIVE_BUTTON_SIZE,
-    height: ARCHIVE_BUTTON_SIZE,
-    marginRight: ARCHIVE_BUTTON_KEBAB_GAP,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: 4,
   },
 }));

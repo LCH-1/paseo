@@ -27,7 +27,6 @@ import {
 import { createTempGitRepo } from "../support/helpers/workspace";
 import {
   pressArchiveShortcut,
-  rowArchiveButton,
   undoButton,
   workspaceRow,
 } from "../support/helpers/workspace-archive-undo";
@@ -98,11 +97,6 @@ async function answerArchiveWarning(
 // A clean Paseo worktree's primary git action in the workspace header is Archive.
 function gitActionsArchiveButton(page: Page) {
   return page.getByTestId("changes-primary-cta").and(page.getByLabel("Archive workspace"));
-}
-
-async function clickRowArchiveButton(page: Page, workspaceId: string): Promise<void> {
-  await workspaceRow(page, workspaceId).hover();
-  await rowArchiveButton(page, workspaceId).click();
 }
 
 function rowArchivePendingIndicator(page: Page, workspaceId: string) {
@@ -353,7 +347,7 @@ test.describe("Workspace archive risk warning for worktree backing", () => {
     createdWorktreeDirectories.delete(worktree.workspaceDirectory);
   });
 
-  test("the row's archive button warns from the host's git state while the row has none, and Cancel keeps the worktree", async ({
+  test("the row's archive menu warns from the host's git state while the row has none, and Cancel keeps the worktree", async ({
     page,
   }) => {
     const worktree = await createWorktree("archive-risk-uncached");
@@ -363,7 +357,7 @@ test.describe("Workspace archive risk warning for worktree backing", () => {
     expect(relay.descriptorRewrites()).toBeGreaterThan(0);
 
     const warning = await answerArchiveWarning(page, "dismiss", () =>
-      clickRowArchiveButton(page, worktree.workspaceId),
+      clickArchiveWorkspaceMenuItem(page, worktree.workspaceId),
     );
     expect(warning.message()).toContain(`Archive "${worktree.workspaceName}"?`);
     expect(warning.message()).toContain("Uncommitted changes");
@@ -394,7 +388,7 @@ test.describe("Workspace archive risk warning for worktree backing", () => {
     expect(idleTitleBox).not.toBeNull();
 
     statusRequest.arm();
-    await clickRowArchiveButton(page, worktree.workspaceId);
+    await clickArchiveWorkspaceMenuItem(page, worktree.workspaceId);
     await statusRequest.waitForHeld();
     try {
       await expect(rowArchivePendingIndicator(page, worktree.workspaceId)).toBeVisible();
@@ -440,8 +434,7 @@ test.describe("Workspace archive risk warning for worktree backing", () => {
     expect(idleTitleBox).not.toBeNull();
 
     statusRequest.arm();
-    await row.hover();
-    await rowArchiveButton(page, worktree.workspaceId).click();
+    await clickArchiveWorkspaceMenuItem(page, worktree.workspaceId);
     await statusRequest.waitForHeld();
     try {
       await expect(row.getByTestId("workspace-archive-pending-indicator")).toBeVisible();
@@ -470,7 +463,7 @@ test.describe("Workspace archive risk warning for worktree backing", () => {
     await openSidebarRow(page, worktree.workspaceId);
 
     const warning = await answerArchiveWarning(page, "dismiss", () =>
-      clickRowArchiveButton(page, worktree.workspaceId),
+      clickArchiveWorkspaceMenuItem(page, worktree.workspaceId),
     );
     expect(warning.message()).toContain(`Archive "${worktree.workspaceName}"?`);
     expect(warning.message()).toContain("Uncommitted changes");
@@ -488,7 +481,7 @@ test.describe("Workspace archive risk warning for worktree backing", () => {
     });
     await openSidebarRow(page, worktree.workspaceId);
 
-    await clickRowArchiveButton(page, worktree.workspaceId);
+    await clickArchiveWorkspaceMenuItem(page, worktree.workspaceId);
 
     await expect(page.getByTestId("app-toast-message")).toHaveText("git status failed");
     await expectWorktreeKept(page, worktree);
@@ -533,7 +526,7 @@ test.describe("Workspace archive risk warning for worktree backing", () => {
     const openedRoute = await archiveWhileOpeningAnotherWorkspace(
       page,
       "archive-risk-switch-row",
-      (worktree) => clickRowArchiveButton(page, worktree.workspaceId),
+      (worktree) => clickArchiveWorkspaceMenuItem(page, worktree.workspaceId),
     );
     await expectAppRoute(page, openedRoute);
   });
@@ -583,13 +576,13 @@ test.describe("Workspace archive risk warning for worktree backing", () => {
     await expect.poll(() => hostListsWorkspace(worktree.workspaceId)).toBe(false);
   });
 
-  test("the row button and shortcut send one archive for the same worktree", async ({ page }) => {
+  test("the row menu and shortcut send one archive for the same worktree", async ({ page }) => {
     const { worktree, statusRequest } = await openWorktreeWithCheckoutHeld(
       page,
       "archive-risk-repeat-shortcut",
     );
 
-    await clickRowArchiveButton(page, worktree.workspaceId);
+    await clickArchiveWorkspaceMenuItem(page, worktree.workspaceId);
     await statusRequest.waitForHeld();
     try {
       await pressArchiveShortcut(page);

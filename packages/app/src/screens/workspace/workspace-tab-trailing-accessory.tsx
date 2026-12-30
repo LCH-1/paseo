@@ -1,11 +1,9 @@
-import { Fragment, useMemo, type ReactElement } from "react";
+import { Fragment, useCallback, useMemo, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import ArrowLeftToLine from "lucide-react-native/icons/arrow-left-to-line";
-import ArrowRightToLine from "lucide-react-native/icons/arrow-right-to-line";
 import Copy from "lucide-react-native/icons/copy";
-import CopyX from "lucide-react-native/icons/copy-x";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
 import Pencil from "lucide-react-native/icons/pencil";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
@@ -14,7 +12,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { FilePanelOpenWithMenu } from "@/file-panels";
@@ -24,9 +21,6 @@ import type { Theme } from "@/styles/theme";
 const ThemedEllipsis = withUnistyles(Ellipsis);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedRotateCw = withUnistyles(RotateCw);
-const ThemedArrowLeftToLine = withUnistyles(ArrowLeftToLine);
-const ThemedArrowRightToLine = withUnistyles(ArrowRightToLine);
-const ThemedCopyX = withUnistyles(CopyX);
 const ThemedPencil = withUnistyles(Pencil);
 const ThemedX = withUnistyles(X);
 
@@ -50,16 +44,8 @@ function MobileTabDropdownMenuItem({
         return <ThemedCopy size={16} uniProps={mutedColorMapping} />;
       case "rotate-cw":
         return <ThemedRotateCw size={16} uniProps={mutedColorMapping} />;
-      case "arrow-left-to-line":
-        return <ThemedArrowLeftToLine size={16} uniProps={mutedColorMapping} />;
-      case "arrow-right-to-line":
-        return <ThemedArrowRightToLine size={16} uniProps={mutedColorMapping} />;
-      case "copy-x":
-        return <ThemedCopyX size={16} uniProps={mutedColorMapping} />;
       case "pencil":
         return <ThemedPencil size={16} uniProps={mutedColorMapping} />;
-      case "x":
-        return <ThemedX size={16} uniProps={mutedColorMapping} />;
       default:
         return undefined;
     }
@@ -84,12 +70,16 @@ function MobileTabDropdownMenuItem({
 }
 
 export function MobileTabTrailingAccessory({
+  tabId,
+  onCloseTab,
   menuTestIDBase,
   presentationLabel,
   menuEntries,
   openWith,
   fileMenu,
 }: {
+  tabId: string;
+  onCloseTab: (tabId: string) => Promise<void> | void;
   menuTestIDBase: string;
   presentationLabel: string;
   menuEntries: WorkspaceTabMenuEntry[];
@@ -99,44 +89,63 @@ export function MobileTabTrailingAccessory({
   fileMenu?: ReactElement | null;
 }): ReactElement {
   const { t } = useTranslation();
+  const closeTab = useCallback(() => void onCloseTab(tabId), [onCloseTab, tabId]);
+  const hasMenu = menuEntries.some((entry) => {
+    if (entry.kind === "file-actions") return Boolean(fileMenu);
+    if (entry.kind === "file-panel-open-with") return Boolean(openWith?.trigger);
+    return true;
+  });
   return (
-    <DropdownMenu compactMode="sheet">
-      <DropdownMenuTrigger
-        testID={`${menuTestIDBase}-trigger`}
+    <View style={styles.actions}>
+      {hasMenu ? (
+        <DropdownMenu compactMode="sheet">
+          <DropdownMenuTrigger
+            testID={`${menuTestIDBase}-trigger`}
+            accessibilityRole="button"
+            accessibilityLabel={t("workspace.tabs.menu.openFor", { label: presentationLabel })}
+            style={mobileTabMenuTriggerStyle}
+          >
+            <ThemedEllipsis size={14} uniProps={mutedColorMapping} />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            side="bottom"
+            align="end"
+            width={220}
+            sheetTitle={presentationLabel}
+            pages={openWith?.pages}
+            testID={menuTestIDBase}
+          >
+            {menuEntries.map((entry) => {
+              if (entry.kind === "file-actions") {
+                return <Fragment key={entry.key}>{fileMenu}</Fragment>;
+              }
+              if (entry.kind === "file-panel-open-with") {
+                return <Fragment key={entry.key}>{openWith?.trigger}</Fragment>;
+              }
+              return <MobileTabDropdownMenuItem key={entry.key} entry={entry} />;
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
+      <PressHighlight
+        testID={`workspace-mobile-tab-close-${tabId}`}
         accessibilityRole="button"
-        accessibilityLabel={t("workspace.tabs.menu.openFor", { label: presentationLabel })}
-        hitSlop={8}
+        accessibilityLabel={t("workspace.tabs.menu.close")}
+        accessibilityHint={presentationLabel}
         style={mobileTabMenuTriggerStyle}
+        onPress={closeTab}
       >
-        <ThemedEllipsis size={14} uniProps={mutedColorMapping} />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        side="bottom"
-        align="end"
-        width={220}
-        sheetTitle={presentationLabel}
-        pages={openWith?.pages}
-        testID={menuTestIDBase}
-      >
-        {menuEntries.map((entry) => {
-          if (entry.kind === "separator") return <DropdownMenuSeparator key={entry.key} />;
-          if (entry.kind === "file-actions") {
-            return <Fragment key={entry.key}>{fileMenu}</Fragment>;
-          }
-          if (entry.kind === "file-panel-open-with") {
-            return <Fragment key={entry.key}>{openWith?.trigger}</Fragment>;
-          }
-          return <MobileTabDropdownMenuItem key={entry.key} entry={entry} />;
-        })}
-      </DropdownMenuContent>
-    </DropdownMenu>
+        <ThemedX size={16} uniProps={mutedColorMapping} />
+      </PressHighlight>
+    </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  actions: { flexDirection: "row", alignItems: "center", gap: 4 },
   mobileTabMenuTrigger: {
-    width: 28,
-    height: 28,
+    width: 40,
+    height: 40,
     borderRadius: theme.borderRadius.md,
     alignItems: "center",
     justifyContent: "center",

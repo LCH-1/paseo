@@ -7,7 +7,7 @@ import type { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { daemonWsRoutePattern } from "./daemon-port";
 import { parseWsJsonFrame } from "./ws-frames";
 import { getServerId } from "./server-id";
-import { expectWorkspaceAbsentFromSidebar } from "./sidebar";
+import { clickArchiveWorkspaceMenuItem, expectWorkspaceAbsentFromSidebar } from "./sidebar";
 
 type DaemonClient = Awaited<ReturnType<typeof connectNewWorkspaceDaemonClient>>;
 
@@ -41,11 +41,10 @@ export async function workspaceTitleWidth(page: Page, workspaceId: string): Prom
   return box.width;
 }
 
-/** Archives a workspace with its row's hover button and waits for the undo toast. */
-export async function archiveFromRowButton(page: Page, workspaceId: string): Promise<void> {
+/** Archives a workspace through its row menu and waits for the undo toast. */
+export async function archiveFromRowMenu(page: Page, workspaceId: string): Promise<void> {
   page.once("dialog", (dialog) => void dialog.accept());
-  await workspaceRow(page, workspaceId).hover();
-  await rowArchiveButton(page, workspaceId).click();
+  await clickArchiveWorkspaceMenuItem(page, workspaceId);
   await expectWorkspaceAbsentFromSidebar(page, workspaceId);
   await expect(undoButton(page)).toBeVisible();
 }

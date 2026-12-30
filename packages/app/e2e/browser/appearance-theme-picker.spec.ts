@@ -143,10 +143,8 @@ test("keeps agent tab menu labels whole at the largest interface font size", asy
     await tab.click({ button: "right" });
 
     const menu = page.getByTestId(`workspace-tab-context-agent_${agent.agentId}`);
-    const item = page.getByTestId(
-      `workspace-tab-context-agent_${agent.agentId}-copy-resume-command`,
-    );
-    const label = item.getByText("Copy resume command", { exact: true });
+    const item = page.getByTestId(`workspace-tab-context-agent_${agent.agentId}-copy-agent-id`);
+    const label = item.getByText("Copy agent id", { exact: true });
     await expect(label).toHaveCSS("font-size", "21px");
     await menu.screenshot({ path: testInfo.outputPath("agent-tab-menu-21px.png") });
 

@@ -24,7 +24,7 @@ import { createTempGitRepo } from "../support/helpers/workspace";
 import { getWorkspaceTabTestIds } from "../support/helpers/workspace-tabs";
 import {
   archivedToast,
-  archiveFromRowButton,
+  archiveFromRowMenu,
   createGatedTeardown,
   expectDirectoryPresence,
   expectHostWorkspaceSettledActive,
@@ -143,7 +143,7 @@ test.describe("Workspace archive undo", () => {
     return worktree;
   }
 
-  test("the hover archive button overlays the title instead of narrowing it", async ({ page }) => {
+  test("hover shows only the workspace menu without narrowing the title", async ({ page }) => {
     const worktree = await seedWorktree(page, "archive-button-overlay");
 
     await page.mouse.move(0, 0);
@@ -151,16 +151,15 @@ test.describe("Workspace archive undo", () => {
     const restingWidth = await workspaceTitleWidth(page, worktree.workspaceId);
 
     await workspaceRow(page, worktree.workspaceId).hover();
-    await expect(rowArchiveButton(page, worktree.workspaceId)).toBeVisible();
+    await expect(rowArchiveButton(page, worktree.workspaceId)).toHaveCount(0);
+    await expect(rowKebab(page, worktree.workspaceId)).toBeVisible();
     await expect(page.getByTestId("sidebar-workspace-trailing-scrim")).toBeVisible();
     expect(await workspaceTitleWidth(page, worktree.workspaceId)).toBe(restingWidth);
 
-    const [buttonBox, kebabBox] = await Promise.all([
-      rowArchiveButton(page, worktree.workspaceId).boundingBox(),
-      rowKebab(page, worktree.workspaceId).boundingBox(),
-    ]);
-    if (!buttonBox || !kebabBox) throw new Error("Row actions are not laid out");
-    expect(kebabBox.x - (buttonBox.x + buttonBox.width)).toBeGreaterThanOrEqual(8);
+    await rowKebab(page, worktree.workspaceId).click();
+    await expect(
+      page.getByTestId(`sidebar-workspace-menu-archive-${getServerId()}:${worktree.workspaceId}`),
+    ).toBeVisible();
   });
 
   test("the archived toast sits over the sidebar's list just above the footer, and only Undo presses", async ({
@@ -168,7 +167,7 @@ test.describe("Workspace archive undo", () => {
   }) => {
     const worktree = await seedWorktree(page, "archive-toast-sidebar");
 
-    await archiveFromRowButton(page, worktree.workspaceId);
+    await archiveFromRowMenu(page, worktree.workspaceId);
 
     // The toast is anchored to the list's bottom edge, sitting right above the sidebar footer.
     const [toastBox, footerBox] = await Promise.all([
@@ -210,7 +209,7 @@ test.describe("Workspace archive undo", () => {
       const restingEndGap = resting.listBottom - resting.rowBottoms.at(-1)!;
       expect(restingEndGap).toBeLessThan(resting.rowHeight);
 
-      await archiveFromRowButton(page, worktree.workspaceId);
+      await archiveFromRowMenu(page, worktree.workspaceId);
       await page.mouse.move(0, 0);
       // Read both edges together because the sidebar can resize while the toast is open.
       await expect
@@ -250,7 +249,7 @@ test.describe("Workspace archive undo", () => {
     const archive = await holdNextArchiveRequest(page);
     const worktree = await seedWorktree(page, "archive-late-failure");
 
-    await archiveFromRowButton(page, worktree.workspaceId);
+    await archiveFromRowMenu(page, worktree.workspaceId);
     await archive.waitForHeld();
     // Crossing the compact breakpoint swaps the sidebar, unmounting the toast's host.
     await page.setViewportSize({ width: 400, height: 720 });
@@ -269,7 +268,7 @@ test.describe("Workspace archive undo", () => {
     const worktree = await seedWorktree(page, "archive-toast-narrow");
     await resizeSidebarToMinimum(page);
 
-    await archiveFromRowButton(page, worktree.workspaceId);
+    await archiveFromRowMenu(page, worktree.workspaceId);
 
     const [toastBox, undoBox] = await Promise.all([
       page.getByTestId("workspace-archived-toast").boundingBox(),
@@ -301,7 +300,7 @@ test.describe("Workspace archive undo", () => {
   test("Cmd/Ctrl+Z right after archiving keeps the worktree", async ({ page }) => {
     const worktree = await seedWorktree(page, "archive-undo-shortcut");
 
-    await archiveFromRowButton(page, worktree.workspaceId);
+    await archiveFromRowMenu(page, worktree.workspaceId);
     await pressUndoShortcut(page);
 
     await expect(workspaceRow(page, worktree.workspaceId)).toBeVisible();
@@ -315,7 +314,7 @@ test.describe("Workspace archive undo", () => {
   test("Undo after the worktree was removed recreates it", async ({ page }) => {
     const worktree = await seedWorktree(page, "archive-undo-recreate");
 
-    await archiveFromRowButton(page, worktree.workspaceId);
+    await archiveFromRowMenu(page, worktree.workspaceId);
     // Hovering the toast holds it, and with it the undo, open while the archive finishes.
     await undoButton(page).hover();
     await expectDirectoryPresence(worktree.workspaceDirectory, false);
@@ -332,7 +331,7 @@ test.describe("Workspace archive undo", () => {
     await page.clock.install({ time: Date.now() });
     const worktree = await seedWorktree(page, "archive-undo-hold");
 
-    await archiveFromRowButton(page, worktree.workspaceId);
+    await archiveFromRowMenu(page, worktree.workspaceId);
     await page.getByTestId("workspace-archived-toast").hover({ position: { x: 8, y: 8 } });
     await undoButton(page).hover();
     await outlastUndoWindow(page);
@@ -374,7 +373,7 @@ test.describe("Workspace archive undo", () => {
       await openWorkspaceWithAgents(page, [agents[0], agents[1]]);
       const tabsBefore = await getWorkspaceTabTestIds(page);
 
-      await archiveFromRowButton(page, worktree.workspaceId);
+      await archiveFromRowMenu(page, worktree.workspaceId);
       // The archive has taken its agents down and now parks in teardown.
       await teardown.expectStarted();
       await undoButton(page).click();
@@ -463,7 +462,7 @@ test.describe("Workspace archive undo", () => {
       });
       worktreeDirectories.add(worktree.workspaceDirectory);
       await gotoAppShell(page);
-      await archiveFromRowButton(page, worktree.workspaceId);
+      await archiveFromRowMenu(page, worktree.workspaceId);
       await teardown.expectStarted();
 
       await undoButton(page).click();

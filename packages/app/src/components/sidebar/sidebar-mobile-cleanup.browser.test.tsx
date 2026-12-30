@@ -463,10 +463,15 @@ describe("project sidebar upgrade compatibility", () => {
         await userEvent.click(row, { button: "right" });
       } else {
         if (via === "dots") await userEvent.hover(row);
+        expect(byId("sidebar-workspace-archive-button-" + other)).toBeNull();
+        expect(byId("sidebar-workspace-menu-archive-" + other)).toBeNull();
         const trigger = "sidebar-workspace-kebab-" + other;
         await expect.poll(() => byId(trigger)).toBeTruthy();
         await userEvent.click(byId(trigger)!);
       }
+      expect(byId("sidebar-workspace-archive-button-" + other)).toBeNull();
+      const archive = "sidebar-workspace-menu-archive-" + other;
+      await expect.poll(() => Boolean(byId(archive))).toBe(via !== "context");
       const key = "sidebar-workspace-menu-copy-agent-id-" + other;
       await expect.poll(() => byId(key)?.textContent).toContain("abcdefg");
       expect(byId(key)?.textContent).not.toContain(b.id);

@@ -31,9 +31,6 @@ import React, {
 import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { useFilePanelOpenWithMenu } from "@/file-panels";
 import { useFileTabMenu } from "@/screens/workspace/use-file-tab-menu";
-import CopyX from "lucide-react-native/icons/copy-x";
-import ArrowLeftToLine from "lucide-react-native/icons/arrow-left-to-line";
-import ArrowRightToLine from "lucide-react-native/icons/arrow-right-to-line";
 import Copy from "lucide-react-native/icons/copy";
 import Pencil from "lucide-react-native/icons/pencil";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
@@ -59,7 +56,6 @@ import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
-  ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -154,9 +150,6 @@ const ThemedX = withUnistyles(X);
 const ThemedCopy = withUnistyles(Copy);
 
 const ThemedRotateCw = withUnistyles(RotateCw);
-const ThemedArrowLeftToLine = withUnistyles(ArrowLeftToLine);
-const ThemedArrowRightToLine = withUnistyles(ArrowRightToLine);
-const ThemedCopyX = withUnistyles(CopyX);
 const ThemedPencil = withUnistyles(Pencil);
 const ThemedPlus = withUnistyles(Plus);
 const ThemedColumns2 = withUnistyles(Columns2);
@@ -465,16 +458,8 @@ function TabContextMenuItem({
         return <ThemedCopy size={16} uniProps={mutedColorMapping} />;
       case "rotate-cw":
         return <ThemedRotateCw size={16} uniProps={mutedColorMapping} />;
-      case "arrow-left-to-line":
-        return <ThemedArrowLeftToLine size={16} uniProps={mutedColorMapping} />;
-      case "arrow-right-to-line":
-        return <ThemedArrowRightToLine size={16} uniProps={mutedColorMapping} />;
-      case "copy-x":
-        return <ThemedCopyX size={16} uniProps={mutedColorMapping} />;
       case "pencil":
         return <ThemedPencil size={16} uniProps={mutedColorMapping} />;
-      case "x":
-        return <ThemedX size={16} uniProps={mutedColorMapping} />;
       default:
         return undefined;
     }
@@ -1089,7 +1074,6 @@ function TabChip({
         >
           <TabGroupItems tabKey={tab.key} />
           {tabMenuEntries.map((entry) => {
-            if (entry.kind === "separator") return <ContextMenuSeparator key={entry.key} />;
             if (entry.kind === "file-actions") {
               return <Fragment key={entry.key}>{fileMenu}</Fragment>;
             }
@@ -1372,14 +1356,10 @@ function ResolvedWorkspaceDesktopTabsRow({
   setHoveredCloseTabKey,
   onNavigateTab,
   onCloseTab,
-  onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
   onReloadAgent,
   onRenameTab,
-  onCloseTabsToLeft,
-  onCloseTabsToRight,
-  onCloseOtherTabs,
   onCreateNewTab,
   onReorderTabs,
   externalDndContext = false,
@@ -1435,16 +1415,11 @@ function ResolvedWorkspaceDesktopTabsRow({
   );
   const tabMenuLabels = useMemo<WorkspaceTabMenuLabels>(
     () => ({
-      copyResumeCommand: t("workspace.tabs.menu.copyResumeCommand"),
       copyAgentId: t("workspace.tabs.menu.copyAgentId"),
       copyTerminalId: t("workspace.tabs.menu.copyTerminalId"),
       rename: t("workspace.tabs.menu.rename"),
-      closeAbove: t("workspace.tabs.menu.closeAbove"),
-      closeBelow: t("workspace.tabs.menu.closeBelow"),
-      closeOthers: t("workspace.tabs.menu.closeOthers"),
       reloadAgent: t("workspace.tabs.menu.reloadAgent"),
       reloadAgentTooltip: t("workspace.tabs.menu.reloadAgentTooltip"),
-      close: t("workspace.tabs.menu.close"),
     }),
     [t],
   );
@@ -1617,16 +1592,10 @@ function ResolvedWorkspaceDesktopTabsRow({
           item={item}
           isFocused={isFocused}
           isDragging={isActive}
-          index={index}
-          tabCount={displayedTabs.length}
-          onCopyResumeCommand={onCopyResumeCommand}
           onCopyAgentId={onCopyAgentId}
           onCopyTerminalId={onCopyTerminalId}
           onReloadAgent={onReloadAgent}
           onRenameTab={onRenameTab}
-          onCloseTabsToLeft={onCloseTabsToLeft}
-          onCloseTabsToRight={onCloseTabsToRight}
-          onCloseOtherTabs={onCloseOtherTabs}
           resolvedTabWidth={resolvedTabWidth}
           showLabel={showLabel}
           showCloseButton={shouldShowCloseButton}
@@ -1648,13 +1617,9 @@ function ResolvedWorkspaceDesktopTabsRow({
       layout.items,
       normalizedServerId,
       normalizedWorkspaceId,
-      onCloseOtherTabs,
       onCloseTab,
-      onCloseTabsToLeft,
-      onCloseTabsToRight,
       onCopyAgentId,
       onCopyTerminalId,
-      onCopyResumeCommand,
       onNavigateTab,
       onReloadAgent,
       onRenameTab,
@@ -1774,16 +1739,10 @@ function ResolvedDesktopTabChip({
   item,
   isFocused,
   isDragging,
-  index,
-  tabCount,
-  onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
   onReloadAgent,
   onRenameTab,
-  onCloseTabsToLeft,
-  onCloseTabsToRight,
-  onCloseOtherTabs,
   resolvedTabWidth,
   showLabel,
   showCloseButton,
@@ -1801,16 +1760,10 @@ function ResolvedDesktopTabChip({
   item: ResolvedWorkspaceDesktopTabRowItem;
   isFocused: boolean;
   isDragging: boolean;
-  index: number;
-  tabCount: number;
-  onCopyResumeCommand: (agentId: string, tab?: WorkspaceTabDescriptor) => Promise<void> | void;
   onCopyAgentId: (agentId: string, tab?: WorkspaceTabDescriptor) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
   onReloadAgent: (agentId: string, tab?: WorkspaceTabDescriptor) => Promise<void> | void;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
-  onCloseTabsToLeft: (tabId: string) => Promise<void> | void;
-  onCloseTabsToRight: (tabId: string) => Promise<void> | void;
-  onCloseOtherTabs: (tabId: string) => Promise<void> | void;
   resolvedTabWidth: number;
   showLabel: boolean;
   showCloseButton: boolean;
@@ -1829,34 +1782,13 @@ function ResolvedDesktopTabChip({
     () =>
       buildWorkspaceDesktopTabActions({
         tab: item.tab,
-        index,
-        tabCount,
-        onCopyResumeCommand,
         onCopyAgentId,
         onCopyTerminalId,
         onReloadAgent,
         onRenameTab,
-        onCloseTab,
-        onCloseTabsToLeft,
-        onCloseTabsToRight,
-        onCloseOtherTabs,
         labels,
       }),
-    [
-      index,
-      item.tab,
-      onCloseOtherTabs,
-      onCloseTab,
-      onCloseTabsToLeft,
-      onCloseTabsToRight,
-      onCopyAgentId,
-      onCopyTerminalId,
-      onCopyResumeCommand,
-      labels,
-      onReloadAgent,
-      onRenameTab,
-      tabCount,
-    ],
+    [item.tab, onCopyAgentId, onCopyTerminalId, labels, onReloadAgent, onRenameTab],
   );
 
   const rawTooltipLabel =

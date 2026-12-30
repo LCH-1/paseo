@@ -719,8 +719,8 @@ async function captureFeedback(page: Page, name: string) {
 }
 
 async function closeAgentTab(page: Page, agentId: string) {
-  await page.getByTestId(`workspace-tab-agent_${agentId}`).click({ button: "right" });
-  await page.getByTestId(`workspace-tab-context-agent_${agentId}-close`).click();
+  await page.getByTestId(`workspace-tab-agent_${agentId}`).hover();
+  await page.getByTestId(`workspace-agent-close-${agentId}`).click();
   await expect(page.getByTestId(`workspace-tab-agent_${agentId}`)).toHaveCount(0);
 }
 async function expectFeedbackUnavailable(page: Page) {

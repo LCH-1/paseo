@@ -965,7 +965,6 @@ function StatusWorkspaceRowInnerContent({
         const {
           trailingPresentation,
           showKebab: showKebabInSlot,
-          showArchiveButton,
           showArchivingSpinner,
           showScrim,
           renderSlot,
@@ -1009,11 +1008,6 @@ function StatusWorkspaceRowInnerContent({
               workspaceKey={workspace.workspaceKey}
               onRename={onRename}
               onMarkAsRead={onMarkAsRead}
-              onArchive={onArchive}
-              archiveLabel={archiveLabel}
-              archiveStatus={archiveStatus}
-              archivePendingLabel={archivePendingLabel}
-              archiveShortcutKeys={archiveShortcutKeys}
               isPinned={isPinned}
               onTogglePin={onTogglePin}
               openInFileManagerPath={workspace.workspaceDirectory}
@@ -1057,7 +1051,6 @@ function StatusWorkspaceRowInnerContent({
                     trailing={trailing}
                     trailingPresentation={trailingPresentation}
                     showKebab={showKebabInSlot}
-                    showArchiveButton={showArchiveButton}
                     showArchivingSpinner={showArchivingSpinner}
                     showScrim={showScrim}
                     reserveSlotWidth={reserveSlotWidth}
@@ -1088,7 +1081,6 @@ function StatusWorkspaceActionSlot({
   trailing,
   trailingPresentation,
   showKebab,
-  showArchiveButton,
   showArchivingSpinner,
   showScrim,
   reserveSlotWidth,
@@ -1107,7 +1099,6 @@ function StatusWorkspaceActionSlot({
   trailing: SidebarWorkspaceTrailing;
   trailingPresentation: SidebarWorkspaceTrailingPresentation;
   showKebab: boolean;
-  showArchiveButton: boolean;
   showArchivingSpinner: boolean;
   showScrim: boolean;
   reserveSlotWidth: boolean;
@@ -1134,8 +1125,6 @@ function StatusWorkspaceActionSlot({
       <SidebarWorkspaceTrailingActionOverlay
         visible={kebab.showKebab}
         scrimBackdrop={showScrim ? backdrop : undefined}
-        workspaceKey={workspace.workspaceKey}
-        onArchiveButtonPress={showArchiveButton ? onArchive : undefined}
         showArchiveIndicator={showArchivingSpinner}
       >
         {kebab.showKebab && onArchive ? (

@@ -3,32 +3,20 @@ import { i18n } from "@/i18n/i18next";
 import { encodeFilePathForPathSegment, encodeWorkspaceIdForPathSegment } from "@/utils/host-routes";
 import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
 
-export type WorkspaceTabMenuSurface = "desktop" | "mobile";
-
 export interface WorkspaceTabMenuLabels {
-  copyResumeCommand: string;
   copyAgentId: string;
   copyTerminalId: string;
   rename: string;
-  closeAbove: string;
-  closeBelow: string;
-  closeOthers: string;
   reloadAgent: string;
   reloadAgentTooltip: string;
-  close: string;
 }
 
 export const DEFAULT_WORKSPACE_TAB_MENU_LABELS: WorkspaceTabMenuLabels = {
-  copyResumeCommand: i18n.t("workspace.tabs.menu.copyResumeCommand"),
   copyAgentId: i18n.t("workspace.tabs.menu.copyAgentId"),
   copyTerminalId: i18n.t("workspace.tabs.menu.copyTerminalId"),
   rename: i18n.t("workspace.tabs.menu.rename"),
-  closeAbove: i18n.t("workspace.tabs.menu.closeAbove"),
-  closeBelow: i18n.t("workspace.tabs.menu.closeBelow"),
-  closeOthers: i18n.t("workspace.tabs.menu.closeOthers"),
   reloadAgent: i18n.t("workspace.tabs.menu.reloadAgent"),
   reloadAgentTooltip: i18n.t("workspace.tabs.menu.reloadAgentTooltip"),
-  close: i18n.t("workspace.tabs.menu.close"),
 };
 
 export type WorkspaceTabMenuEntry =
@@ -36,24 +24,13 @@ export type WorkspaceTabMenuEntry =
       kind: "item";
       key: string;
       label: string;
-      icon?:
-        | "copy"
-        | "rotate-cw"
-        | "arrow-left-to-line"
-        | "arrow-right-to-line"
-        | "copy-x"
-        | "pencil"
-        | "x";
+      icon?: "copy" | "rotate-cw" | "pencil";
       hint?: string;
       tooltip?: string;
       disabled?: boolean;
       destructive?: boolean;
       testID: string;
       onSelect: () => void;
-    }
-  | {
-      kind: "separator";
-      key: string;
     }
   | {
       /** Where a file tab's reveal, open, download and copy rows go. */
@@ -67,38 +44,19 @@ export type WorkspaceTabMenuEntry =
     };
 
 interface BuildWorkspaceTabMenuEntriesInput {
-  surface: WorkspaceTabMenuSurface;
   tab: WorkspaceTabDescriptor;
-  index: number;
-  tabCount: number;
   menuTestIDBase: string;
-  onCopyResumeCommand: (agentId: string, tab?: WorkspaceTabDescriptor) => Promise<void> | void;
   onCopyAgentId: (agentId: string, tab?: WorkspaceTabDescriptor) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
   onReloadAgent: (agentId: string, tab?: WorkspaceTabDescriptor) => Promise<void> | void;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
-  onCloseTab: (tabId: string) => Promise<void> | void;
-  onCloseTabsBefore: (tabId: string) => Promise<void> | void;
-  onCloseTabsAfter: (tabId: string) => Promise<void> | void;
-  onCloseOtherTabs: (tabId: string) => Promise<void> | void;
   labels?: WorkspaceTabMenuLabels;
 }
 
-interface BuildWorkspaceDesktopTabActionsInput {
-  tab: WorkspaceTabDescriptor;
-  index: number;
-  tabCount: number;
-  onCopyResumeCommand: (agentId: string, tab?: WorkspaceTabDescriptor) => Promise<void> | void;
-  onCopyAgentId: (agentId: string, tab?: WorkspaceTabDescriptor) => Promise<void> | void;
-  onCopyTerminalId: (terminalId: string) => Promise<void> | void;
-  onReloadAgent: (agentId: string, tab?: WorkspaceTabDescriptor) => Promise<void> | void;
-  onRenameTab: (tab: WorkspaceTabDescriptor) => void;
-  onCloseTab: (tabId: string) => Promise<void> | void;
-  onCloseTabsToLeft: (tabId: string) => Promise<void> | void;
-  onCloseTabsToRight: (tabId: string) => Promise<void> | void;
-  onCloseOtherTabs: (tabId: string) => Promise<void> | void;
-  labels?: WorkspaceTabMenuLabels;
-}
+type BuildWorkspaceDesktopTabActionsInput = Omit<
+  BuildWorkspaceTabMenuEntriesInput,
+  "menuTestIDBase"
+>;
 
 export interface WorkspaceDesktopTabActions {
   contextMenuTestId: string;
@@ -146,42 +104,13 @@ function getCloseButtonTestId(tab: WorkspaceTabDescriptor): string {
 export function buildWorkspaceTabMenuEntries(
   input: BuildWorkspaceTabMenuEntriesInput,
 ): WorkspaceTabMenuEntry[] {
-  const {
-    surface,
-    tab,
-    index,
-    tabCount,
-    menuTestIDBase,
-    onCopyResumeCommand,
-    onCopyAgentId,
-    onCopyTerminalId,
-    onReloadAgent,
-    onRenameTab,
-    onCloseTab,
-    onCloseTabsBefore,
-    onCloseTabsAfter,
-    onCloseOtherTabs,
-  } = input;
+  const { tab, menuTestIDBase, onCopyAgentId, onCopyTerminalId, onReloadAgent, onRenameTab } =
+    input;
   const labels = input.labels ?? DEFAULT_WORKSPACE_TAB_MENU_LABELS;
-  const isFirstTab = index === 0;
-  const isLastTab = index === tabCount - 1;
-  const isOnlyTab = tabCount <= 1;
   const entries: WorkspaceTabMenuEntry[] = [];
 
   if (tab.target.kind === "agent") {
     const { agentId } = tab.target;
-    if (surface === "mobile") {
-      entries.push({
-        kind: "item",
-        key: "copy-resume-command",
-        label: labels.copyResumeCommand,
-        icon: "copy",
-        testID: `${menuTestIDBase}-copy-resume-command`,
-        onSelect: () => {
-          void onCopyResumeCommand(agentId, tab);
-        },
-      });
-    }
     entries.push({
       kind: "item",
       key: "copy-agent-id",
@@ -228,47 +157,6 @@ export function buildWorkspaceTabMenuEntries(
     });
   }
 
-  // The compact switcher keeps its stacked-tab controls. The top strip has its own close button.
-  if (surface === "mobile") {
-    if (entries.length)
-      entries.push({
-        kind: "separator",
-        key: tab.target.kind === "file" ? "file-separator" : "rename-separator",
-      });
-    entries.push({
-      kind: "item",
-      key: "close-before",
-      label: labels.closeAbove,
-      icon: "arrow-left-to-line",
-      disabled: isFirstTab,
-      testID: `${menuTestIDBase}-close-above`,
-      onSelect: () => {
-        void onCloseTabsBefore(tab.tabId);
-      },
-    });
-    entries.push({
-      kind: "item",
-      key: "close-after",
-      label: labels.closeBelow,
-      icon: "arrow-right-to-line",
-      disabled: isLastTab,
-      testID: `${menuTestIDBase}-close-below`,
-      onSelect: () => {
-        void onCloseTabsAfter(tab.tabId);
-      },
-    });
-    entries.push({
-      kind: "item",
-      key: "close-others",
-      label: labels.closeOthers,
-      icon: "copy-x",
-      disabled: isOnlyTab,
-      testID: `${menuTestIDBase}-close-others`,
-      onSelect: () => {
-        void onCloseOtherTabs(tab.tabId);
-      },
-    });
-  }
   if (tab.target.kind === "agent") {
     const { agentId } = tab.target;
     entries.push({
@@ -283,18 +171,6 @@ export function buildWorkspaceTabMenuEntries(
       },
     });
   }
-  if (surface === "mobile") {
-    entries.push({
-      kind: "item",
-      key: "close",
-      label: labels.close,
-      icon: "x",
-      testID: `${menuTestIDBase}-close`,
-      onSelect: () => {
-        void onCloseTab(tab.tabId);
-      },
-    });
-  }
 
   return entries;
 }
@@ -305,23 +181,7 @@ export function buildWorkspaceDesktopTabActions(
   const contextMenuTestId = `workspace-tab-context-${input.tab.tabId}`;
   return {
     contextMenuTestId,
-    menuEntries: buildWorkspaceTabMenuEntries({
-      surface: "desktop",
-      tab: input.tab,
-      index: input.index,
-      tabCount: input.tabCount,
-      menuTestIDBase: contextMenuTestId,
-      onCopyResumeCommand: input.onCopyResumeCommand,
-      onCopyAgentId: input.onCopyAgentId,
-      onCopyTerminalId: input.onCopyTerminalId,
-      onReloadAgent: input.onReloadAgent,
-      onRenameTab: input.onRenameTab,
-      onCloseTab: input.onCloseTab,
-      onCloseTabsBefore: input.onCloseTabsToLeft,
-      onCloseTabsAfter: input.onCloseTabsToRight,
-      onCloseOtherTabs: input.onCloseOtherTabs,
-      labels: input.labels,
-    }),
+    menuEntries: buildWorkspaceTabMenuEntries({ ...input, menuTestIDBase: contextMenuTestId }),
     closeButtonTestId: getCloseButtonTestId(input.tab),
   };
 }

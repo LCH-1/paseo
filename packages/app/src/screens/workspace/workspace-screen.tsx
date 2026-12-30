@@ -3121,15 +3121,11 @@ function WorkspaceScreenContent({
           createTerminalDisabled={createTerminalDisabled}
           onCreateDraftTab={handleCreateDraftTab}
           onCreateTerminal={handleCreateTerminal}
-          onCopyResumeCommand={handleCopyResumeCommand}
           onCopyAgentId={handleCopyAgentId}
           onCopyTerminalId={handleCopyTerminalId}
           onReloadAgent={handleReloadAgent}
           onRenameTab={handleRenameTab}
           onCloseTab={handleCloseTabById}
-          onCloseTabsAbove={actions.closeAbove}
-          onCloseTabsBelow={actions.closeBelow}
-          onCloseOtherTabs={actions.closeOthers}
         />
       );
     },
@@ -3140,7 +3136,6 @@ function WorkspaceScreenContent({
       createTerminalDisabled,
       handleCreateDraftTab,
       handleCreateTerminal,
-      handleCopyResumeCommand,
       handleCopyAgentId,
       handleCopyTerminalId,
       handleReloadAgent,

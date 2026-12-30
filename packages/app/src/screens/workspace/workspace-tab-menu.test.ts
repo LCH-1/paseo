@@ -20,117 +20,71 @@ describe("buildWorkspaceTabMenuEntries", () => {
       ...createAgentTab(),
       groupSource: { serverId: "other-host", workspaceId: "other-workspace", tabId: "agent_123" },
     };
-    const onCopyResumeCommand = vi.fn();
     const onCopyAgentId = vi.fn();
     const onReloadAgent = vi.fn();
     const entries = buildWorkspaceDesktopTabActions({
       tab,
-      index: 0,
-      tabCount: 2,
-      onCopyResumeCommand,
       onCopyAgentId,
       onReloadAgent,
       onCopyTerminalId: vi.fn(),
       onRenameTab: vi.fn(),
-      onCloseTab: vi.fn(),
-      onCloseTabsToLeft: vi.fn(),
-      onCloseTabsToRight: vi.fn(),
-      onCloseOtherTabs: vi.fn(),
     }).menuEntries;
     for (const entry of entries) {
-      if (
-        entry.kind === "item" &&
-        ["copy-resume-command", "copy-agent-id", "reload-agent"].includes(entry.key)
-      )
+      if (entry.kind === "item" && ["copy-agent-id", "reload-agent"].includes(entry.key))
         entry.onSelect();
     }
-    expect(onCopyResumeCommand).not.toHaveBeenCalled();
     expect(onCopyAgentId).toHaveBeenCalledWith("agent-123", tab);
     expect(onReloadAgent).toHaveBeenCalledWith("agent-123", tab);
   });
 
   it("keeps agent identity, rename and reload without resume or close commands on the top strip", () => {
-    const onCopyResumeCommand = vi.fn();
     const onCopyAgentId = vi.fn();
     const onReloadAgent = vi.fn();
     const onRenameTab = vi.fn();
-    const onCloseTab = vi.fn();
-    const onCloseTabsBefore = vi.fn();
-    const onCloseTabsAfter = vi.fn();
-    const onCloseOtherTabs = vi.fn();
 
     const entries = buildWorkspaceTabMenuEntries({
-      surface: "desktop",
       tab: createAgentTab(),
-      index: 1,
-      tabCount: 3,
       menuTestIDBase: "workspace-tab-context-agent_123",
-      onCopyResumeCommand,
       onCopyAgentId,
       onCopyTerminalId: vi.fn(),
       onReloadAgent,
       onRenameTab,
-      onCloseTab,
-      onCloseTabsBefore,
-      onCloseTabsAfter,
-      onCloseOtherTabs,
     });
 
     expect(entries.map((entry) => entry.key)).toEqual(["copy-agent-id", "rename", "reload-agent"]);
     expect(entries[0]).toMatchObject({ label: "Copy agent id", hint: "agent-1" });
   });
 
-  it("uses stacked ordering labels for mobile menus", () => {
+  it("limits the compact agent menu to the same actions as the tab strip", () => {
     const entries = buildWorkspaceTabMenuEntries({
-      surface: "mobile",
       tab: createAgentTab(),
-      index: 1,
-      tabCount: 3,
       menuTestIDBase: "workspace-tab-menu-agent_123",
-      onCopyResumeCommand: vi.fn(),
       onCopyAgentId: vi.fn(),
       onCopyTerminalId: vi.fn(),
       onReloadAgent: vi.fn(),
       onRenameTab: vi.fn(),
-      onCloseTab: vi.fn(),
-      onCloseTabsBefore: vi.fn(),
-      onCloseTabsAfter: vi.fn(),
-      onCloseOtherTabs: vi.fn(),
     });
 
     expect(entries.filter((entry) => entry.kind === "item").map((entry) => entry.label)).toEqual([
-      "Copy resume command",
       "Copy agent id",
       "Rename",
-      "Close tabs above",
-      "Close tabs below",
-      "Close other tabs",
       "Reload agent",
-      "Close",
     ]);
   });
 
   it("omits agent copy actions and rename for draft tabs", () => {
     const entries = buildWorkspaceTabMenuEntries({
-      surface: "mobile",
       tab: {
         key: "draft_123",
         tabId: "draft_123",
         kind: "draft",
         target: { kind: "draft", draftId: "draft_123" },
       },
-      index: 0,
-      tabCount: 1,
       menuTestIDBase: "workspace-tab-menu-draft_123",
-      onCopyResumeCommand: vi.fn(),
       onCopyAgentId: vi.fn(),
       onCopyTerminalId: vi.fn(),
       onReloadAgent: vi.fn(),
       onRenameTab: vi.fn(),
-      onCloseTab: vi.fn(),
-      onCloseTabsBefore: vi.fn(),
-      onCloseTabsAfter: vi.fn(),
-      onCloseOtherTabs: vi.fn(),
     });
 
     expect(entries.some((entry) => entry.kind === "item" && entry.label === "Copy agent id")).toBe(
@@ -140,25 +94,17 @@ describe("buildWorkspaceTabMenuEntries", () => {
       false,
     );
     expect(entries.some((entry) => entry.kind === "item" && entry.label === "Rename")).toBe(false);
-    expect(entries.some((entry) => entry.kind === "separator")).toBe(false);
+    expect(entries).toEqual([]);
   });
 
   it("adds reload tooltip copy for agent tabs", () => {
     const entries = buildWorkspaceTabMenuEntries({
-      surface: "desktop",
       tab: createAgentTab(),
-      index: 0,
-      tabCount: 1,
       menuTestIDBase: "workspace-tab-context-agent_123",
-      onCopyResumeCommand: vi.fn(),
       onCopyAgentId: vi.fn(),
       onCopyTerminalId: vi.fn(),
       onReloadAgent: vi.fn(),
       onRenameTab: vi.fn(),
-      onCloseTab: vi.fn(),
-      onCloseTabsBefore: vi.fn(),
-      onCloseTabsAfter: vi.fn(),
-      onCloseOtherTabs: vi.fn(),
     });
 
     expect(entries).toContainEqual(
@@ -174,20 +120,12 @@ describe("buildWorkspaceTabMenuEntries", () => {
     const onRenameTab = vi.fn();
     const tab = createAgentTab();
     const entries = buildWorkspaceTabMenuEntries({
-      surface: "desktop",
       tab,
-      index: 0,
-      tabCount: 1,
       menuTestIDBase: "workspace-tab-context-agent_123",
-      onCopyResumeCommand: vi.fn(),
       onCopyAgentId: vi.fn(),
       onCopyTerminalId: vi.fn(),
       onReloadAgent: vi.fn(),
       onRenameTab,
-      onCloseTab: vi.fn(),
-      onCloseTabsBefore: vi.fn(),
-      onCloseTabsAfter: vi.fn(),
-      onCloseOtherTabs: vi.fn(),
     });
 
     const renameEntry = entries.find((entry) => entry.kind === "item" && entry.label === "Rename");
@@ -209,20 +147,12 @@ describe("buildWorkspaceTabMenuEntries", () => {
       target: { kind: "terminal", terminalId: "terminal-abc" },
     };
     const entries = buildWorkspaceTabMenuEntries({
-      surface: "desktop",
       tab: terminalTab,
-      index: 0,
-      tabCount: 1,
       menuTestIDBase: "workspace-tab-context-terminal_abc",
-      onCopyResumeCommand: vi.fn(),
       onCopyAgentId: vi.fn(),
       onCopyTerminalId,
       onReloadAgent: vi.fn(),
       onRenameTab,
-      onCloseTab: vi.fn(),
-      onCloseTabsBefore: vi.fn(),
-      onCloseTabsAfter: vi.fn(),
-      onCloseOtherTabs: vi.fn(),
     });
 
     const labels = entries.filter((entry) => entry.kind === "item").map((entry) => entry.label);
@@ -252,25 +182,17 @@ describe("buildWorkspaceTabMenuEntries", () => {
 
   it("keeps the file actions and Open with without a trailing separator or close actions", () => {
     const entries = buildWorkspaceTabMenuEntries({
-      surface: "desktop",
       tab: {
         key: "file_abc",
         tabId: "file_abc",
         kind: "file",
         target: { kind: "file", path: "/some/path.ts", lineStart: 1, lineEnd: 10 },
       },
-      index: 0,
-      tabCount: 1,
       menuTestIDBase: "workspace-tab-context-file_abc",
-      onCopyResumeCommand: vi.fn(),
       onCopyAgentId: vi.fn(),
       onCopyTerminalId: vi.fn(),
       onReloadAgent: vi.fn(),
       onRenameTab: vi.fn(),
-      onCloseTab: vi.fn(),
-      onCloseTabsBefore: vi.fn(),
-      onCloseTabsAfter: vi.fn(),
-      onCloseOtherTabs: vi.fn(),
     });
 
     expect(entries.map((entry) => entry.key)).toEqual(["file-actions", "file-panel-open-with"]);
@@ -288,17 +210,10 @@ describe("buildWorkspaceTabMenuEntries", () => {
           focusRequestId: 1,
         },
       },
-      index: 0,
-      tabCount: 1,
-      onCopyResumeCommand: vi.fn(),
       onCopyAgentId: vi.fn(),
       onCopyTerminalId: vi.fn(),
       onReloadAgent: vi.fn(),
       onRenameTab: vi.fn(),
-      onCloseTab: vi.fn(),
-      onCloseTabsToLeft: vi.fn(),
-      onCloseTabsToRight: vi.fn(),
-      onCloseOtherTabs: vi.fn(),
     });
 
     expect(actions.closeButtonTestId).toMatch(/^workspace-working-diff-close-/);
@@ -314,19 +229,11 @@ describe("buildWorkspaceTabMenuEntries", () => {
     };
     const menuTestIDBase = "workspace-tab-context";
     const sharedInput = {
-      surface: "desktop" as const,
-      index: 0,
-      tabCount: 1,
       menuTestIDBase,
-      onCopyResumeCommand: vi.fn(),
       onCopyAgentId: vi.fn(),
       onCopyTerminalId: vi.fn(),
       onReloadAgent: vi.fn(),
       onRenameTab: vi.fn(),
-      onCloseTab: vi.fn(),
-      onCloseTabsBefore: vi.fn(),
-      onCloseTabsAfter: vi.fn(),
-      onCloseOtherTabs: vi.fn(),
     };
 
     const agentEntries = buildWorkspaceTabMenuEntries({ ...sharedInput, tab: createAgentTab() });

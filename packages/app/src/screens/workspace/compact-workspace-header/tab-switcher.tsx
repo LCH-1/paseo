@@ -140,19 +140,17 @@ interface MobileWorkspaceTabSwitcherProps {
   createTerminalDisabled: boolean;
   onCreateDraftTab: (input?: { paneId?: string }) => void;
   onCreateTerminal: (input?: { paneId?: string }) => void;
-  onCopyResumeCommand: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
   onCloseTab: (tabId: string) => Promise<void> | void;
-  onCloseTabsAbove: (tabId: string) => Promise<void> | void;
-  onCloseTabsBelow: (tabId: string) => Promise<void> | void;
-  onCloseOtherTabs: (tabId: string) => Promise<void> | void;
 }
 
 function MobileWorkspaceTabOptionRow({
   presentation,
+  tabId,
+  onCloseTab,
   selected,
   active,
   onPress,
@@ -163,6 +161,8 @@ function MobileWorkspaceTabOptionRow({
   fileMenu,
 }: {
   presentation: WorkspaceTabPresentation;
+  tabId: string;
+  onCloseTab: (tabId: string) => Promise<void> | void;
   selected: boolean;
   active: boolean;
   onPress: () => void;
@@ -177,6 +177,8 @@ function MobileWorkspaceTabOptionRow({
   const trailingAccessory = useMemo(
     () => (
       <MobileTabTrailingAccessory
+        tabId={tabId}
+        onCloseTab={onCloseTab}
         menuTestIDBase={menuTestIDBase}
         presentationLabel={presentationLabel}
         menuEntries={menuEntries}
@@ -184,7 +186,7 @@ function MobileWorkspaceTabOptionRow({
         fileMenu={fileMenu}
       />
     ),
-    [fileMenu, menuEntries, menuTestIDBase, openWith, presentationLabel],
+    [fileMenu, menuEntries, menuTestIDBase, openWith, presentationLabel, tabId, onCloseTab],
   );
   return (
     <WorkspaceTabOptionRow
@@ -199,75 +201,50 @@ function MobileWorkspaceTabOptionRow({
 
 function MobileWorkspaceTabOption({
   tab,
-  tabIndex,
-  tabCount,
   normalizedServerId,
   normalizedWorkspaceId,
   selected,
   active,
   onPress,
-  onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
   onReloadAgent,
   onRenameTab,
   onCloseTab,
-  onCloseTabsAbove,
-  onCloseTabsBelow,
-  onCloseOtherTabs,
   onDismissSwitcher,
 }: {
   tab: WorkspaceTabDescriptor;
-  tabIndex: number;
-  tabCount: number;
   normalizedServerId: string;
   normalizedWorkspaceId: string;
   selected: boolean;
   active: boolean;
   onPress: () => void;
-  onCopyResumeCommand: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
   onCloseTab: (tabId: string) => Promise<void> | void;
-  onCloseTabsAbove: (tabId: string) => Promise<void> | void;
-  onCloseTabsBelow: (tabId: string) => Promise<void> | void;
-  onCloseOtherTabs: (tabId: string) => Promise<void> | void;
   onDismissSwitcher: () => void;
 }) {
   const { t } = useTranslation();
   const tabMenuLabels = useMemo<WorkspaceTabMenuLabels>(
     () => ({
-      copyResumeCommand: t("workspace.tabs.menu.copyResumeCommand"),
       copyAgentId: t("workspace.tabs.menu.copyAgentId"),
       copyTerminalId: t("workspace.tabs.menu.copyTerminalId"),
       rename: t("workspace.tabs.menu.rename"),
-      closeAbove: t("workspace.tabs.menu.closeAbove"),
-      closeBelow: t("workspace.tabs.menu.closeBelow"),
-      closeOthers: t("workspace.tabs.menu.closeOthers"),
       reloadAgent: t("workspace.tabs.menu.reloadAgent"),
       reloadAgentTooltip: t("workspace.tabs.menu.reloadAgentTooltip"),
-      close: t("workspace.tabs.menu.close"),
     }),
     [t],
   );
   const menuTestIDBase = `workspace-tab-menu-${tab.tabId}`;
   const menuEntries = buildWorkspaceTabMenuEntries({
-    surface: "mobile",
     tab,
-    index: tabIndex,
-    tabCount,
     menuTestIDBase,
-    onCopyResumeCommand,
     onCopyAgentId,
     onCopyTerminalId,
     onReloadAgent,
     onRenameTab,
-    onCloseTab,
-    onCloseTabsBefore: onCloseTabsAbove,
-    onCloseTabsAfter: onCloseTabsBelow,
-    onCloseOtherTabs,
     labels: tabMenuLabels,
   });
 
@@ -300,6 +277,8 @@ function MobileWorkspaceTabOption({
   const renderPresentation = useCallback(
     (presentation: WorkspaceTabPresentation) => (
       <MobileWorkspaceTabOptionRow
+        tabId={tab.tabId}
+        onCloseTab={onCloseTab}
         presentation={presentation}
         selected={selected}
         active={active}
@@ -311,7 +290,18 @@ function MobileWorkspaceTabOption({
         fileMenu={fileMenu}
       />
     ),
-    [selected, active, onPress, menuTestIDBase, fallbackLabel, menuEntries, openWith, fileMenu],
+    [
+      selected,
+      active,
+      onPress,
+      menuTestIDBase,
+      fallbackLabel,
+      menuEntries,
+      openWith,
+      fileMenu,
+      tab.tabId,
+      onCloseTab,
+    ],
   );
 
   return (
@@ -335,15 +325,11 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   onCreateDraftTab,
   onCreateTerminal,
   paneId,
-  onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
   onReloadAgent,
   onRenameTab,
   onCloseTab,
-  onCloseTabsAbove,
-  onCloseTabsBelow,
-  onCloseOtherTabs,
 }: MobileWorkspaceTabSwitcherProps) {
   const { t } = useTranslation();
   const tabFallbackLabels = useMemo(
@@ -385,13 +371,6 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   );
   const [isOpen, setIsOpen] = useState(false);
   const anchorRef = useRef<View>(null);
-  const tabIndexByKey = useMemo(() => {
-    const map = new Map<string, number>();
-    tabs.forEach((tab, index) => {
-      map.set(tab.key, index);
-    });
-    return map;
-  }, [tabs]);
 
   const handleOpenSwitcher = useCallback(() => {
     Keyboard.dismiss();
@@ -453,48 +432,32 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
       if (!tab) {
         return <View />;
       }
-      const tabIndex = tabIndexByKey.get(tab.key) ?? -1;
-      if (tabIndex < 0) {
-        return <View />;
-      }
       return (
         <MobileWorkspaceTabOption
           tab={tab}
-          tabIndex={tabIndex}
-          tabCount={tabs.length}
           normalizedServerId={normalizedServerId}
           normalizedWorkspaceId={normalizedWorkspaceId}
           selected={selected}
           active={active}
           onPress={onPress}
-          onCopyResumeCommand={onCopyResumeCommand}
           onCopyAgentId={onCopyAgentId}
           onCopyTerminalId={onCopyTerminalId}
           onReloadAgent={onReloadAgent}
           onRenameTab={onRenameTab}
           onCloseTab={onCloseTab}
-          onCloseTabsAbove={onCloseTabsAbove}
-          onCloseTabsBelow={onCloseTabsBelow}
-          onCloseOtherTabs={onCloseOtherTabs}
           onDismissSwitcher={dismissSwitcher}
         />
       );
     },
     [
       tabByKey,
-      tabIndexByKey,
-      tabs.length,
       normalizedServerId,
       normalizedWorkspaceId,
-      onCopyResumeCommand,
       onCopyAgentId,
       onCopyTerminalId,
       onReloadAgent,
       onRenameTab,
       onCloseTab,
-      onCloseTabsAbove,
-      onCloseTabsBelow,
-      onCloseOtherTabs,
       dismissSwitcher,
     ],
   );
