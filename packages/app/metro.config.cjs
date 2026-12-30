@@ -184,14 +184,24 @@ if (process.env.PASEO_SUITE_STABLE_IDS === "1") {
       3894,
     ],
     [path.resolve(appSrcRoot, "workspace-labels/picker.tsx"), 3895],
+    // The compact menu used to pull in CopyX just before the tab model. Its
+    // former slot must stay vacant even when no screen imports the icon.
+    [
+      path.resolve(appNodeModulesRoot, "lucide-react-native/dist/esm/icons/copy-x.mjs"),
+      customWebPlatform === "electron" ? 4337 : 4328,
+    ],
   ]);
+  const occupied = [...menuSlots.values()].sort((a, b) => a - b);
   config.serializer.createModuleIdFactory = () => {
     const next = createIds();
     return (file) => {
       const id = reserved.get(file) ?? menuSlots.get(file);
       if (id !== undefined) return id;
-      const sequential = next(file);
-      const original = sequential >= 3894 ? sequential + menuSlots.size : sequential;
+      let original = next(file);
+      for (const slot of occupied) {
+        if (original < slot) break;
+        original++;
+      }
       return original >= 6000 ? original + reserved.size : original;
     };
   };
