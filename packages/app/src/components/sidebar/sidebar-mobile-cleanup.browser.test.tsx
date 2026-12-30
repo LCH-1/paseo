@@ -9,6 +9,23 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { setStringAsync } from "expo-clipboard";
+import { agent as fixtureAgent } from "@/plugins/client-state/fixtures";
+// The browser test stub discards all sheet children. Mount the menu body without native animation.
+vi.mock("@/components/ui/isolated-bottom-sheet-modal", async (original) => ({
+  ...(await original<typeof import("@/components/ui/isolated-bottom-sheet-modal")>()),
+  IsolatedBottomSheetModal: ({
+    children,
+    contextBridge,
+  }: {
+    children: ReactNode;
+    contextBridge?: (body: ReactNode) => ReactNode;
+  }) => (contextBridge ? contextBridge(children) : children),
+}));
+vi.mock(import("expo-clipboard"), async (original) => ({
+  ...(await original()),
+  setStringAsync: vi.fn(async () => true),
+}));
 import { useSidebarWorkspaceGroups } from "./sidebar-workspace-groups";
 import { useSidebarWorkspaceSelection } from "./sidebar-workspace-selection";
 import { getProjectWindowScope } from "@/project-window/state";
@@ -388,6 +405,7 @@ describe("project sidebar upgrade compatibility", () => {
     await expect
       .poll(() => useSidebarWorkspaceGroups.getState().projects[PROJECT_ID]?.[0]?.workspaceKeys)
       .toEqual([main, other]);
+    await userEvent.hover(target);
     await userEvent.click(byId("sidebar-workspace-group-menu-target")!);
     await expect.poll(() => byId("sidebar-workspace-group-remove-target")).toBeTruthy();
     await userEvent.click(byId("sidebar-workspace-group-remove-target")!);
@@ -419,6 +437,43 @@ describe("project sidebar upgrade compatibility", () => {
       .poll(() => useSidebarWorkspaceGroups.getState().projects[PROJECT_ID]?.[0]?.workspaceKeys)
       .toEqual(ids);
   });
+  it.each(["context", "dots", "compact"])(
+    "copies only the clicked workspace's full agent id from %s",
+    async (via) => {
+      await mountSidebarList(via === "compact");
+      const a = {
+        ...fixtureAgent,
+        serverId: SERVER_ID,
+        id: "1234567-first",
+        workspaceId: "ws-main",
+      };
+      const b = { ...a, id: "abcdefg-other", workspaceId: "ws-feature" };
+      act(() => {
+        useSessionStore.getState().setAgents(
+          SERVER_ID,
+          new Map([
+            [a.id, a],
+            [b.id, b],
+          ]),
+        );
+      });
+      vi.mocked(setStringAsync).mockClear();
+      const row = byId("sidebar-workspace-row-" + other)!;
+      if (via === "context") {
+        await userEvent.click(row, { button: "right" });
+      } else {
+        if (via === "dots") await userEvent.hover(row);
+        const trigger = "sidebar-workspace-kebab-" + other;
+        await expect.poll(() => byId(trigger)).toBeTruthy();
+        await userEvent.click(byId(trigger)!);
+      }
+      const key = "sidebar-workspace-menu-copy-agent-id-" + other;
+      await expect.poll(() => byId(key)?.textContent).toContain("abcdefg");
+      expect(byId(key)?.textContent).not.toContain(b.id);
+      await userEvent.click(byId(key)!);
+      expect(setStringAsync).toHaveBeenCalledExactlyOnceWith(b.id);
+    },
+  );
   it("creates a group from the workspace menu without restoring removed entries", async () => {
     await mountSidebarList(false);
     const row = byId("sidebar-workspace-row-" + main)!;
@@ -428,7 +483,7 @@ describe("project sidebar upgrade compatibility", () => {
     await userEvent.click(byId(trigger)!);
     const groupId = "sidebar-workspace-menu-group-" + main;
     await expect.poll(() => byId(groupId)).toBeTruthy();
-    for (const item of ["copy-path", "mark-as-unread", "pin", "labels", "select"])
+    for (const item of ["copy-agent-id", "copy-path", "mark-as-unread", "pin", "labels", "select"])
       expect(byId("sidebar-workspace-menu-" + item + "-" + main)).toBeNull();
     await userEvent.click(byId(groupId)!);
     await expect.poll(() => byId("sidebar-workspace-group-create")).toBeTruthy();

@@ -1143,6 +1143,7 @@ function StatusWorkspaceActionSlot({
             {...kebab.menuProps}
             workspaceKey={workspace.workspaceKey}
             serverId={workspace.serverId}
+            workspaceId={workspace.workspaceId}
             onRename={onRename}
             onMarkAsRead={onMarkAsRead}
             onArchive={onArchive}

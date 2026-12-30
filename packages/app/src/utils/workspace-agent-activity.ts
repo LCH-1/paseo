@@ -8,23 +8,23 @@ export interface WorkspaceAgentActivity {
   enteredAt: Date | null;
 }
 
-export function resolveWorkspaceProvider(input: {
+export function resolveSidebarWorkspaceAgent(input: {
   serverId: string;
   workspaceId: string;
   selectedAgentId: string | null;
   agents: ReadonlyMap<string, Agent> | undefined;
   activity: WorkspaceAgentActivity | undefined;
-}): string | undefined {
-  const providerFor = (agentId: string | null | undefined) => {
+}): Agent | undefined {
+  const agentFor = (agentId: string | null | undefined) => {
     const agent = agentId ? input.agents?.get(agentId) : undefined;
     return agent &&
       agent.serverId === input.serverId &&
       agent.workspaceId === input.workspaceId &&
       !agent.archivedAt
-      ? agent.provider
+      ? agent
       : undefined;
   };
-  return providerFor(input.selectedAgentId) ?? providerFor(input.activity?.agentId);
+  return agentFor(input.selectedAgentId) ?? agentFor(input.activity?.agentId);
 }
 
 function workspaceAgentStatus(agent: Agent): Agent["status"] {

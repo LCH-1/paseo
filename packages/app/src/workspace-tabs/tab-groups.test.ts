@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as desktop from "@/desktop/host";
+import { useSidebarWorkspaceGroups } from "@/components/sidebar/sidebar-workspace-groups";
 import { getTabGroupWindow } from "./tab-groups-window";
 import { isTabGroupKeyVisible, useTabGroups } from "./tab-groups-store";
 import {
@@ -38,6 +39,56 @@ const projected = (state: TabGroupsState) =>
     "group" in item ? GROUP_HEADER_PREFIX + item.group.id : item.row.tab.key,
   );
 describe("tab groups", () => {
+  it("keeps identically named sidebar and strip groups independent across edits and reload", async () => {
+    const side = useSidebarWorkspaceGroups;
+    const top = useTabGroups;
+    const sideKey = side.persist.getOptions().name;
+    const topKey = top.persist.getOptions().name;
+    if (!sideKey || !topKey) throw new Error("Group storage is not configured");
+    expect(sideKey).not.toBe(topKey);
+    const previousSide = side.getState().projects;
+    const previousTop = top.getState().state;
+    const state = initial();
+    const sibling = { id: "one", name: "작업", collapsed: false, workspaceKeys: ["h:a"] };
+    try {
+      side.setState({ projects: { project: [sibling] } });
+      top.setState({ state });
+      side.getState().update("project", "one", { name: "사이드", collapsed: true, color: "red" });
+      side.getState().assign("project", "h:b", "one");
+      expect(top.getState().state).toEqual(initial());
+      top.getState().update((old) => assignToTabGroup(old, "two", [tab("b")]));
+      await Promise.all([side.persist.rehydrate(), top.persist.rehydrate()]);
+      const saved = side.getState().projects.project;
+      expect(saved).toEqual([
+        {
+          ...sibling,
+          name: "사이드",
+          collapsed: true,
+          color: "red",
+          workspaceKeys: ["h:a", "h:b"],
+        },
+      ]);
+      expect(top.getState().state.groups[0]).toEqual({ ...initial().groups[0], tabs: [tab("a")] });
+      top.getState().update((old) => removeFromTabGroups(old, ["a"]));
+      expect(side.getState().projects.project).toEqual(saved);
+      side.getState().remove("project", "one");
+      expect(top.getState().state.groups.map((g) => g.id)).toEqual(["two"]);
+    } finally {
+      side.setState({ projects: previousSide });
+      top.setState({ state: previousTop });
+      await Promise.all([AsyncStorage.removeItem(sideKey), AsyncStorage.removeItem(topKey)]);
+    }
+  });
+  it("ignores a sidebar-only or stale group id instead of silently ungrouping a tab", () => {
+    const state = initial();
+    expect(assignToTabGroup(state, "sidebar-only", [tab("a")])).toBe(state);
+    const moved = reorderTabGroups(state, ["b", "a", "c"], "a", {
+      tab: tab("a"),
+      overKey: "c",
+      groupId: "sidebar-only",
+    });
+    expect(moved.groups).toEqual(state.groups);
+  });
   it("restores detached group visibility from the desktop window after renderer storage is cleared", async () => {
     const state = initial();
     state.groups[0].windowKey = "detached";

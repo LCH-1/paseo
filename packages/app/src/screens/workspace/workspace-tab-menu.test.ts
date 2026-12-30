@@ -44,12 +44,12 @@ describe("buildWorkspaceTabMenuEntries", () => {
       )
         entry.onSelect();
     }
-    expect(onCopyResumeCommand).toHaveBeenCalledWith("agent-123", tab);
+    expect(onCopyResumeCommand).not.toHaveBeenCalled();
     expect(onCopyAgentId).toHaveBeenCalledWith("agent-123", tab);
     expect(onReloadAgent).toHaveBeenCalledWith("agent-123", tab);
   });
 
-  it("uses desktop tab ordering labels for desktop menus", () => {
+  it("keeps agent identity, rename and reload without resume or close commands on the top strip", () => {
     const onCopyResumeCommand = vi.fn();
     const onCopyAgentId = vi.fn();
     const onReloadAgent = vi.fn();
@@ -76,16 +76,8 @@ describe("buildWorkspaceTabMenuEntries", () => {
       onCloseOtherTabs,
     });
 
-    expect(entries.filter((entry) => entry.kind === "item").map((entry) => entry.label)).toEqual([
-      "Copy resume command",
-      "Copy agent id",
-      "Rename",
-      "Close to the left",
-      "Close to the right",
-      "Close other tabs",
-      "Reload agent",
-      "Close",
-    ]);
+    expect(entries.map((entry) => entry.key)).toEqual(["copy-agent-id", "rename", "reload-agent"]);
+    expect(entries[0]).toMatchObject({ label: "Copy agent id", hint: "agent-1" });
   });
 
   it("uses stacked ordering labels for mobile menus", () => {
@@ -258,7 +250,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
     expect(onRenameTab).toHaveBeenCalledWith(terminalTab);
   });
 
-  it("puts a file tab's file actions and Open with ahead of the close actions", () => {
+  it("keeps the file actions and Open with without a trailing separator or close actions", () => {
     const entries = buildWorkspaceTabMenuEntries({
       surface: "desktop",
       tab: {
@@ -281,15 +273,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
       onCloseOtherTabs: vi.fn(),
     });
 
-    expect(entries.map((entry) => entry.key)).toEqual([
-      "file-actions",
-      "file-panel-open-with",
-      "file-separator",
-      "close-before",
-      "close-after",
-      "close-others",
-      "close",
-    ]);
+    expect(entries.map((entry) => entry.key)).toEqual(["file-actions", "file-panel-open-with"]);
   });
 
   it("uses a Changes close id for the working diff tab", () => {
@@ -318,9 +302,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
     });
 
     expect(actions.closeButtonTestId).toMatch(/^workspace-working-diff-close-/);
-    expect(actions.menuEntries).not.toContainEqual(
-      expect.objectContaining({ kind: "file-actions" }),
-    );
+    expect(actions.menuEntries).toEqual([]);
   });
 
   it("uses the same rename entry shape for agent and terminal tabs", () => {
@@ -372,13 +354,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
       testID: terminalRename.testID,
     });
 
-    const agentSeparator = agentEntries
-      .slice(agentEntries.indexOf(agentRename) + 1)
-      .find((entry) => entry.kind === "separator");
-    const terminalSeparator = terminalEntries
-      .slice(terminalEntries.indexOf(terminalRename) + 1)
-      .find((entry) => entry.kind === "separator");
-    expect(agentSeparator?.key).toBe("rename-separator");
-    expect(terminalSeparator?.key).toBe("rename-separator");
+    expect(agentEntries.at(-1)?.key).toBe("reload-agent");
+    expect(terminalEntries.map((entry) => entry.key)).toEqual(["copy-terminal-id", "rename"]);
   });
 });

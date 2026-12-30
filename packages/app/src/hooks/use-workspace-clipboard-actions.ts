@@ -17,6 +17,26 @@ export interface WorkspaceClipboardActions {
   copyBranchName: (workspace: CopyableWorkspace) => void;
 }
 
+export function useCopyAgentId() {
+  const { t } = useTranslation();
+  const toast = useToast();
+  return useCallback(
+    async (agentId: string) => {
+      if (!agentId) return;
+      try {
+        if (await Clipboard.setStringAsync(agentId)) {
+          toast.copied(t("workspace.tabs.toasts.agentIdCopiedLabel"));
+          return;
+        }
+      } catch {
+        // The web clipboard can reject the write or resolve to false.
+      }
+      toast.error(t("workspace.tabs.toasts.copyFailed"));
+    },
+    [toast, t],
+  );
+}
+
 export function useWorkspaceClipboardActions(): WorkspaceClipboardActions {
   const { t } = useTranslation();
   const toast = useToast();

@@ -1,7 +1,16 @@
-import { useMemo, type ComponentProps, type PropsWithChildren, type ReactNode } from "react";
+import {
+  useCallback,
+  useMemo,
+  type ComponentProps,
+  type PropsWithChildren,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
-import type { GestureResponderEvent, PressableStateCallbackType } from "react-native";
+import { Text, type GestureResponderEvent, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import Copy from "lucide-react-native/icons/copy";
+import { useCopyAgentId } from "@/hooks/use-workspace-clipboard-actions";
+import { useSidebarWorkspaceAgentField } from "./use-sidebar-workspace-agent";
 import Folder from "lucide-react-native/icons/folder";
 import {
   WORKSPACE_GROUP_PAGE_ID,
@@ -56,6 +65,8 @@ const ThemedMoreVertical = withUnistyles(MoreVertical);
 const KEBAB_BOX = { touch: 32, pointer: 18 };
 /** Trimmed top slop prevents overlap with the touch project '+' button immediately above. */
 const KEBAB_HIT_SLOP = { top: 4, bottom: 8, left: 8, right: 8 } as const;
+const ThemedCopy = withUnistyles(Copy);
+const copyLeadingIcon = <ThemedCopy size={14} uniProps={foregroundMutedColorMapping} />;
 const ThemedFolder = withUnistyles(Folder);
 const groupLeadingIcon = <ThemedFolder size={14} uniProps={foregroundMutedColorMapping} />;
 const ThemedArchive = withUnistyles(Archive);
@@ -113,7 +124,8 @@ export function SidebarWorkspaceArchiveButton({
 
 export interface SidebarWorkspaceMenuProps {
   workspaceKey: string;
-  serverId?: string;
+  serverId: string;
+  workspaceId: string;
   onRename?: () => void;
   onMarkAsRead?: () => void;
   onArchive: () => void;
@@ -156,11 +168,45 @@ function WorkspaceMenuItem({
   return <DropdownMenuItem {...props}>{children}</DropdownMenuItem>;
 }
 
+// Only subscribe to the conversation while its menu is mounted.
+function CopyAgentIdMenuItem({
+  surface,
+  workspaceKey,
+  serverId,
+  workspaceId,
+}: Pick<SidebarWorkspaceMenuProps, "workspaceKey" | "serverId" | "workspaceId"> & {
+  surface: MenuSurface;
+}) {
+  const { t } = useTranslation();
+  const agentId = useSidebarWorkspaceAgentField(serverId, workspaceId, "id");
+  const copyAgentId = useCopyAgentId();
+  const onSelect = useCallback(() => {
+    if (agentId) void copyAgentId(agentId);
+  }, [agentId, copyAgentId]);
+  const hint = useMemo(
+    () => (agentId ? <Text style={styles.agentIdHint}>{agentId.slice(0, 7)}</Text> : null),
+    [agentId],
+  );
+  if (!agentId) return null;
+  return (
+    <WorkspaceMenuItem
+      surface={surface}
+      testID={`sidebar-workspace-menu-copy-agent-id-${workspaceKey}`}
+      leading={copyLeadingIcon}
+      trailing={hint}
+      onSelect={onSelect}
+    >
+      {t("workspace.tabs.menu.copyAgentId")}
+    </WorkspaceMenuItem>
+  );
+}
+
 function SidebarWorkspaceMenuItems({
   surface,
   allowGroups,
   workspaceKey,
   serverId,
+  workspaceId,
   onRename,
   onMarkAsRead,
   onArchive,
@@ -180,6 +226,12 @@ function SidebarWorkspaceMenuItems({
 
   return (
     <>
+      <CopyAgentIdMenuItem
+        surface={surface}
+        workspaceKey={workspaceKey}
+        serverId={serverId}
+        workspaceId={workspaceId}
+      />
       {onRename ? (
         <WorkspaceMenuItem
           surface={surface}
@@ -245,6 +297,7 @@ function SidebarWorkspaceMenuItems({
 export function SidebarWorkspaceMenu({
   workspaceKey,
   serverId,
+  workspaceId,
   onRename,
   onMarkAsRead,
   onArchive,
@@ -282,6 +335,7 @@ export function SidebarWorkspaceMenu({
           surface="dropdown"
           workspaceKey={workspaceKey}
           serverId={serverId}
+          workspaceId={workspaceId}
           onRename={onRename}
           onMarkAsRead={onMarkAsRead}
           onArchive={onArchive}
@@ -326,7 +380,7 @@ export function SidebarWorkspaceContextMenu({
   highlightStyle,
   ...triggerProps
 }: PropsWithChildren<
-  SidebarWorkspaceMenuItemsProps &
+  Omit<SidebarWorkspaceMenuItemsProps, "serverId" | "workspaceId"> &
     ContextTriggerProps & {
       contextMenuOpen: boolean;
       onContextMenuOpenChange: (open: boolean) => void;
@@ -414,6 +468,7 @@ export function SidebarWorkspaceContextMenu({
             surface="context"
             workspaceKey={workspaceKey}
             serverId={workspace.serverId}
+            workspaceId={workspace.workspaceId}
             onRename={onRename}
             onMarkAsRead={onMarkAsRead}
             onArchive={onArchive}
@@ -442,6 +497,10 @@ function archiveButtonStyle({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  agentIdHint: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
   trigger: {
     width: bySizing(KEBAB_BOX),
     height: bySizing(KEBAB_BOX),

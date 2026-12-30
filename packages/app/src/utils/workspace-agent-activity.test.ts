@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Agent } from "@/stores/session-store";
 import {
   buildWorkspaceAgentActivityIndex,
-  resolveWorkspaceProvider,
+  resolveSidebarWorkspaceAgent,
 } from "./workspace-agent-activity";
 
 function agent(input: {
@@ -478,7 +478,7 @@ describe("workspace agent activity index", () => {
   });
 });
 
-describe("workspace provider presentation", () => {
+describe("sidebar workspace agent identity", () => {
   const latest = agent({
     id: "codex-root",
     workspaceId: "workspace-a",
@@ -501,21 +501,21 @@ describe("workspace provider presentation", () => {
   it("shows the selected conversation's provider even when another provider was active later", () => {
     expect(activity?.agentId).toBe(latest.id);
     expect(
-      resolveWorkspaceProvider({
+      resolveSidebarWorkspaceAgent({
         serverId: "host-a",
         workspaceId: "workspace-a",
         selectedAgentId: selected.id,
         agents,
         activity,
       }),
-    ).toBe("claude");
+    ).toBe(selected);
     expect(agents.get(latest.id)?.provider).toBe("codex");
   });
 
   it("keeps window selections independent and does not change the shared activity representative", () => {
     const input = { serverId: "host-a", workspaceId: "workspace-a", agents, activity };
-    expect(resolveWorkspaceProvider({ ...input, selectedAgentId: latest.id })).toBe("codex");
-    expect(resolveWorkspaceProvider({ ...input, selectedAgentId: selected.id })).toBe("claude");
+    expect(resolveSidebarWorkspaceAgent({ ...input, selectedAgentId: latest.id })).toBe(latest);
+    expect(resolveSidebarWorkspaceAgent({ ...input, selectedAgentId: selected.id })).toBe(selected);
     expect(activity?.agentId).toBe(latest.id);
   });
 
@@ -526,7 +526,7 @@ describe("workspace provider presentation", () => {
   ])("ignores a selected conversation outside this active host/workspace: %j", (override) => {
     const invalid = { ...selected, ...override };
     expect(
-      resolveWorkspaceProvider({
+      resolveSidebarWorkspaceAgent({
         serverId: "host-a",
         workspaceId: "workspace-a",
         selectedAgentId: invalid.id,
@@ -536,27 +536,27 @@ describe("workspace provider presentation", () => {
         ]),
         activity,
       }),
-    ).toBe("codex");
+    ).toBe(latest);
   });
 
   it.each([null, "missing-agent"])(
     "uses the representative when a terminal/file or missing conversation is selected: %s",
     (selectedAgentId) => {
       expect(
-        resolveWorkspaceProvider({
+        resolveSidebarWorkspaceAgent({
           serverId: "host-a",
           workspaceId: "workspace-a",
           selectedAgentId,
           agents,
           activity,
         }),
-      ).toBe("codex");
+      ).toBe(latest);
     },
   );
 
   it("shows no provider when neither selection nor representative belongs to this workspace", () => {
     expect(
-      resolveWorkspaceProvider({
+      resolveSidebarWorkspaceAgent({
         serverId: "host-b",
         workspaceId: "workspace-a",
         selectedAgentId: selected.id,

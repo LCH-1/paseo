@@ -27,6 +27,8 @@ export function assignToTabGroup(
   id: string,
   tabs: WorkspaceTabDescriptor[],
 ): TabGroupsState {
+  // A stale destination is not an instruction to remove the old membership.
+  if (!state.groups.some((group) => group.id === id)) return state;
   const keys = new Set(tabs.map((tab) => tab.key));
   return {
     ...state,
@@ -119,6 +121,10 @@ export function reorderTabGroups(
   movedKey?: string,
   drop?: TabGroupDrop,
 ): TabGroupsState {
+  // A null drop deliberately leaves the group. Only accept explicit destinations from this strip.
+  if (drop?.groupId != null && !state.groups.some((group) => group.id === drop.groupId)) {
+    return state;
+  }
   const movingGroup = state.groups.find((group) => GROUP_HEADER_PREFIX + group.id === movedKey);
   const next =
     movedKey && !movingGroup ? applyTabGroupDrop(state, visibleKeys, movedKey, drop) : state;

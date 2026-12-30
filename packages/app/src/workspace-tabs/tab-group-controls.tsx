@@ -160,7 +160,6 @@ function TabGroupItemsInner({ tabKey }: { tabKey: string }) {
   const remove = useCallback(() => groups.remove(tabKey), [groups, tabKey]);
   return (
     <>
-      <ContextMenuSeparator />
       <ContextMenuItem onSelect={create}>새 그룹에 탭 추가</ContextMenuItem>
       {groups.state.groups
         .filter((group) => !group.closed && group.id !== current?.id)
