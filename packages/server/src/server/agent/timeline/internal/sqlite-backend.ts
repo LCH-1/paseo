@@ -1,3 +1,10 @@
+import {
+  TimelineSummaryBuilder,
+  messagePreview,
+  HISTORY_PAGE_SIZE,
+  TAB_PAGE_SIZE,
+  type TimelineSummary,
+} from "../../timeline-summary.js";
 import { randomUUID } from "node:crypto";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
@@ -479,6 +486,12 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
         selectPage: (page) => new StoredPageSelection(sql, record).select(page),
       });
     });
+  }
+
+  summary(scope: TimelineScope): TimelineSummary {
+    return this.database.read((sql) =>
+      new StoredPageSelection(sql, requireScope(sql, scope)).summary(),
+    );
   }
 
   readRows(scope: TimelineScope): ProjectedTimelineRow[] {
@@ -1102,6 +1115,72 @@ class StoredPageSelection {
     private readonly record: ScopeRecord,
   ) {
     this.scopeId = record.id;
+  }
+
+  /** Keep the page boundaries of fetch(), without projecting tool calls, provider
+   * context or the body of any message except the winning preview. */
+  summary(): TimelineSummary {
+    const summary = new TimelineSummaryBuilder();
+    if (!this.record.active_count) return summary.finish(null);
+    const tabStart = this.spanStartAtOrBefore(
+      this.nthActiveFromEnd(TAB_PAGE_SIZE) ?? this.firstActive(),
+    );
+    let start = this.spanStartAtOrBefore(
+      this.nthActiveFromEnd(HISTORY_PAGE_SIZE) ?? this.firstActive(),
+    );
+    let before = this.record.next_seq;
+    let hasReply = false;
+    for (;;) {
+      for (const row of this.sql.iterate<{
+        seq_start: number;
+        item_type: "user_message" | "assistant_message";
+        timestamp: string;
+      }>(
+        `SELECT seq_start,item_type,json_extract(row,'$.timestamp') AS timestamp FROM timeline_rows WHERE ${ACTIVE} ` +
+          "AND seq_start>=? AND seq_start<? AND item_type IN ('user_message','assistant_message') ORDER BY seq_start",
+        this.scopeId,
+        start,
+        before,
+      )) {
+        if (row.seq_start >= tabStart) hasReply = row.item_type === "assistant_message";
+        summary.message(row.item_type, row.timestamp, () =>
+          this.preview(row.seq_start, row.item_type),
+        );
+      }
+      if (summary.hasReply || !this.hasActiveAnchorIn(Number.MIN_SAFE_INTEGER, start)) break;
+      // Only tail expands to cover a long-lived tool span. The older pages
+      // are ordinary fixed-size windows, including ties across page edges.
+      before = start;
+      start = this.nthActiveFromEnd(HISTORY_PAGE_SIZE, before - 1) ?? this.firstActive();
+    }
+    const last = hasReply
+      ? this.sql.get<{ timestamp: string }>(
+          `SELECT json_extract(row,'$.timestamp') AS timestamp FROM timeline_rows WHERE ${ACTIVE} ORDER BY seq_start DESC LIMIT 1`,
+          this.scopeId,
+        )
+      : undefined;
+    return summary.finish(last ? Date.parse(last.timestamp) : null);
+  }
+
+  private preview(seq: number, kind: "user_message" | "assistant_message") {
+    if (kind === "user_message") {
+      const row = this.sql.get<{ text_json: string }>(
+        "SELECT row -> '$.item.text' AS text_json FROM timeline_rows WHERE scope_id=? AND seq_start=?",
+        this.scopeId,
+        seq,
+      );
+      return row ? messagePreview([JSON.parse(row.text_json) as string]) : "";
+    }
+    return messagePreview(this.chunks(seq));
+  }
+
+  private *chunks(seq: number) {
+    for (const row of this.sql.iterate<{ text_json: string }>(
+      "SELECT text_json FROM timeline_text WHERE scope_id=? AND seq_start=? ORDER BY seq",
+      this.scopeId,
+      seq,
+    ))
+      yield JSON.parse(row.text_json) as string;
   }
 
   select(input: ProjectedTimelinePageOptions): ProjectedTimelinePageSelection {

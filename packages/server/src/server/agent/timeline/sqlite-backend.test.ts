@@ -118,6 +118,82 @@ class CountingDatabase implements DaemonDatabase {
   }
 }
 
+describe("History list summaries", () => {
+  it("skips the payloads in a long tool span and stops reading the preview once full", () => {
+    const db = new CountingDatabase(openTestTimelineDatabase(":memory:"));
+    const backend = new SqliteTimelineBackend(db);
+    backend.create(scope, { epoch: "e" });
+    const last = "2026-11-25T10:23:00Z";
+    backend.append(scope, [
+      entry({ type: "user_message", text: "request" }),
+      entry(tool("wide", "running")),
+      ...Array.from({ length: 1400 }, (_, i) => entry(tool("nested" + i, "completed"))),
+      entry({ type: "assistant_message", text: " \n  한  \t" }),
+      entry({ type: "assistant_message", text: "  글\n🙂 " }),
+      ...Array.from({ length: 400 }, () =>
+        entry({ type: "assistant_message", text: "a".repeat(1024) }),
+      ),
+      entry(tool("wide", "completed")),
+      entry({ type: "reasoning", text: "private" }, { timestamp: last }),
+    ]);
+    db.rowsRead = 0;
+    const summary = backend.summary(scope);
+    expect(summary).toEqual({
+      lastRequestAt: null,
+      lastResponseAt: Date.parse(TIMESTAMP),
+      previewAt: Date.parse(TIMESTAMP),
+      preview: ("한 글 🙂 " + "a".repeat(240)).slice(0, 240),
+      completedAt: Date.parse(last),
+    });
+    expect(db.rowsRead).toBeLessThan(25);
+    db.close();
+  });
+
+  it("preserves page and timestamp order after retirement and misses no older reply", () => {
+    const db = openTestTimelineDatabase(":memory:");
+    const backend = new SqliteTimelineBackend(db);
+    backend.create(scope, { epoch: "e" });
+    const blank = {
+      lastRequestAt: null,
+      lastResponseAt: null,
+      previewAt: null,
+      preview: "",
+      completedAt: null,
+    };
+    expect(backend.summary(scope)).toEqual(blank);
+    backend.append(scope, [
+      entry({ type: "assistant_message", text: "early reply" }),
+      entry(
+        { type: "user_message", text: "earlier request" },
+        { timestamp: "2026-11-25T11:00:00+01:00" },
+      ),
+      ...Array.from({ length: 71 }, (_, i) => entry(tool("gap" + i, "completed"))),
+      entry({ type: "user_message", text: "current request" }),
+      entry(
+        { type: "assistant_message", text: "previous clock" },
+        { timestamp: "2026-11-25T09:00:00Z" },
+      ),
+    ]);
+    const now = Date.parse(TIMESTAMP);
+    expect(backend.summary(scope)).toMatchObject({
+      lastRequestAt: now,
+      preview: "current request",
+      lastResponseAt: now - 3600000,
+    });
+    backend.retire(scope, { retireFromSeq: 74, selectChildren: () => [] });
+    expect(backend.summary(scope)).toEqual({
+      lastRequestAt: now,
+      previewAt: now,
+      preview: "earlier request",
+      lastResponseAt: now,
+      completedAt: null,
+    });
+    backend.retire(scope, { retireFromSeq: 0, selectChildren: () => [] });
+    expect(backend.summary(scope)).toEqual(blank);
+    db.close();
+  });
+});
+
 describe("SQLite timeline backend against the memory backend", () => {
   it("stores the same history and serves the same pages on seeded randomized timelines", () => {
     const random = seededRandom(0x5eed_0001);
@@ -205,6 +281,7 @@ function expectSameHistory(
   target: TimelineScope = scope,
 ): void {
   expect(sqlite.head(target)).toEqual(memory.head(target));
+  expect(sqlite.summary(target)).toEqual(memory.summary(target));
   expect(sqlite.readRows(target)).toEqual(memory.readRows(target));
   expect(sqlite.retiredRows(target)).toEqual(memory.retiredRows(target));
   expect(sqlite.promptRows(target)).toEqual(memory.promptRows(target));

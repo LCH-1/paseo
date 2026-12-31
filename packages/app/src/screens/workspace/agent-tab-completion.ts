@@ -11,7 +11,8 @@ interface HistoryCompletion {
   lastUserAt: number | null;
   completedAt: number | null;
 }
-type TimelineClient = Pick<DaemonClient, "fetchAgentTimeline">;
+type TimelineClient = Pick<DaemonClient, "fetchAgentTimeline"> &
+  Partial<Pick<DaemonClient, "fetchAgentTimelineSummary">>;
 // Every new request time of every restored tab adds a key, so the per-connection cache
 // keeps only the most recently asked ones. A dropped key costs one repeated lookup.
 const HISTORY_REQUEST_LIMIT = 256;
@@ -59,43 +60,50 @@ export function fetchAgentTabCompletedAt(
     requests.set(key, previous);
     return previous;
   }
-  const request = client
-    .fetchAgentTimeline(agentId, {
+  async function readCompletion(): Promise<HistoryCompletion> {
+    if (client.fetchAgentTimelineSummary) {
+      const summary = await client.fetchAgentTimelineSummary(agentId);
+      if (summary)
+        return {
+          lastUserAt,
+          completedAt: summary.lastUserAt === lastUserAt ? summary.completedAt : null,
+        };
+    }
+    const page = await client.fetchAgentTimeline(agentId, {
       direction: "tail",
       limit: 10,
       projection: "canonical",
       mergeWindow: true,
-    })
-    .then((page) => {
-      const snapshot = page.agent;
-      const result: HistoryCompletion = { lastUserAt, completedAt: null };
-      if (
-        !snapshot ||
-        (snapshot.status !== "idle" && snapshot.status !== "closed") ||
-        snapshot.activeTurn ||
-        (snapshot.lastUserMessageAt ? Date.parse(snapshot.lastUserMessageAt) : null) !== lastUserAt
-      )
-        return result;
-      let hasResponse = false;
-      for (const entry of page.entries) {
-        if (entry.item.type === "user_message") hasResponse = false;
-        if (entry.item.type === "assistant_message") hasResponse = true;
-        result.completedAt = Date.parse(entry.timestamp);
-      }
-      if (
-        !hasResponse ||
-        (result.completedAt !== null && lastUserAt !== null && result.completedAt < lastUserAt)
-      )
-        result.completedAt = null;
-      return result;
-    })
-    .catch((error: unknown) => {
-      console.warn(
-        "[agent-tab-completion] Recent response lookup failed",
-        `agentId=${agentId} ${describeErrorForLog(error)}`,
-      );
-      return { lastUserAt, completedAt: null };
     });
+    const snapshot = page.agent;
+    const result: HistoryCompletion = { lastUserAt, completedAt: null };
+    if (
+      !snapshot ||
+      (snapshot.status !== "idle" && snapshot.status !== "closed") ||
+      snapshot.activeTurn ||
+      (snapshot.lastUserMessageAt ? Date.parse(snapshot.lastUserMessageAt) : null) !== lastUserAt
+    )
+      return result;
+    let hasResponse = false;
+    for (const entry of page.entries) {
+      if (entry.item.type === "user_message") hasResponse = false;
+      if (entry.item.type === "assistant_message") hasResponse = true;
+      result.completedAt = Date.parse(entry.timestamp);
+    }
+    if (
+      !hasResponse ||
+      (result.completedAt !== null && lastUserAt !== null && result.completedAt < lastUserAt)
+    )
+      result.completedAt = null;
+    return result;
+  }
+  const request = readCompletion().catch((error: unknown) => {
+    console.warn(
+      "[agent-tab-completion] Recent response lookup failed",
+      `agentId=${agentId} ${describeErrorForLog(error)}`,
+    );
+    return { lastUserAt, completedAt: null };
+  });
   requests.set(key, request);
   if (requests.size > HISTORY_REQUEST_LIMIT) {
     const oldest = requests.keys().next();

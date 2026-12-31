@@ -114,6 +114,7 @@ import {
   ensureUnarchivedAgentLoaded,
   loadAgentHistory,
 } from "./agent/agent-loading.js";
+import { projectTimelineSummary } from "./agent/timeline-summary.js";
 import {
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -3536,6 +3537,8 @@ export class Session {
         return this.handleFetchAgentTimelineRequest(msg, source);
       case "agent.timeline.append.request":
         return this.handleAgentTimelineAppendRequest(msg);
+      case "agent.timeline.summary.request":
+        return this.handleAgentTimelineSummaryRequest(msg, source);
       case "agent.timeline.search.request":
         return this.handleAgentTimelineSearchRequest(msg, source);
       case "agent.timeline.list_prompts.request":
@@ -9712,6 +9715,46 @@ export class Session {
       type: "agent.timeline.append.response",
       payload: { requestId: msg.requestId, seq, epoch: this.wireEpoch(epoch, retirementCount) },
     });
+  }
+
+  // A list preview never resumes a provider or subscribes to the agent's stream.
+  private async handleAgentTimelineSummaryRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.timeline.summary.request" }>,
+    source?: object,
+  ): Promise<void> {
+    const { agentId, requestId } = msg;
+    try {
+      const live = this.agentManager.getAgent(agentId);
+      const stored = live ? null : await this.agentStorage.get(agentId);
+      if (live?.internal || stored?.internal || (!live && !stored))
+        throw new Error("Unknown agent");
+      const snapshot = live
+        ? await this.buildAgentPayload(live)
+        : this.buildStoredAgentPayload(stored!);
+      if (!this.isProviderVisibleToClient(snapshot.provider)) throw new Error("Unknown agent");
+      const view = await this.agentManager.getTimelineSummary(agentId);
+      const summary = projectTimelineSummary(view, snapshot);
+      this.emitForSource(
+        {
+          type: "agent.timeline.summary.response",
+          payload: { requestId, agentId, summary, error: null },
+        },
+        source,
+      );
+    } catch (error) {
+      this.emitForSource(
+        {
+          type: "agent.timeline.summary.response",
+          payload: {
+            requestId,
+            agentId,
+            summary: null,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        },
+        source,
+      );
+    }
   }
 
   private async handleAgentTimelineSearchRequest(

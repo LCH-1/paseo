@@ -7,6 +7,7 @@ import type {
   ProviderSwitchContextSummary,
 } from "../../agent-sdk-types.js";
 import type { SerializableAgentConfig } from "../../agent-storage.js";
+import type { TimelineSummary } from "../../timeline-summary.js";
 import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
@@ -211,6 +212,7 @@ export interface AgentTimelineBackend {
     scope: TimelineScope,
     options: AgentTimelineFetchOptions,
   ): MaybePromise<AgentTimelineFetchResult>;
+  summary(scope: TimelineScope): MaybePromise<TimelineSummary>;
   readRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
   lastItem(scope: TimelineScope): MaybePromise<AgentTimelineItem | null>;
   /** The trailing run of assistant messages joined, skipping later non-assistant rows. */

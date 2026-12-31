@@ -2571,6 +2571,7 @@ export class VoiceAssistantWebSocketServer {
           ? { frameCodecs: this.frameCodecs.map((codec) => codec.id) }
           : {}),
         agentRequestReceipts: true,
+        agentTimelineSummary: true,
         workspaceRequestReceipts: true,
         creationLifecycle: true,
         hubAgentRpc: true,

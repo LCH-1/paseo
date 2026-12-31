@@ -10,6 +10,7 @@ function connection(
     workspaceMultiplicity?: boolean;
     broadcasts?: boolean;
     browserHost?: { hostKind: string; supportedCommands: string[] };
+    agentTimelineSummary?: boolean;
     acknowledgeTimelineReads?: boolean;
     timelineFreshnessCheck?: boolean;
   } = {},
@@ -47,6 +48,7 @@ function connection(
                   ...(options.ownedSubscriptions === false ? {} : { ownedSubscriptions: true }),
                   workspaceMultiplicity: options.workspaceMultiplicity ?? true,
                   selectiveAgentTimeline: !options.broadcasts,
+                  ...(options.agentTimelineSummary ? { agentTimelineSummary: true } : {}),
                   explicitEventSubscriptions: !options.broadcasts,
                   timelineFreshnessCheck: options.timelineFreshnessCheck === true,
                 },
@@ -136,6 +138,57 @@ function connection(
     receive: (message: unknown) => receive(JSON.stringify({ type: "session", message })),
   };
 }
+
+test.each([true, false])(
+  "only a capable daemon receives the summary RPC (support=%s)",
+  async (enabled) => {
+    const h = connection({ agentTimelineSummary: enabled });
+    try {
+      const ready = h.client.connect();
+      h.open();
+      await ready;
+      const data = {
+        lastUserAt: 10,
+        completedAt: 22,
+        preview: "ready",
+        lastRequestAt: 10,
+        lastResponseAt: 19,
+        previewAt: 19,
+      };
+      const answer = h.client.fetchAgentTimelineSummary("a", { timeout: 2000 });
+      if (enabled) {
+        const frame = h.sent.find((f) => f.message?.type === "agent.timeline.summary.request");
+        expect(frame?.message?.requestId).toBeTruthy();
+        for (const agentId of ["b", "a"])
+          h.receive({
+            type: "agent.timeline.summary.response",
+            payload: {
+              requestId: frame?.message?.requestId,
+              agentId,
+              summary: { ...data, preview: agentId === "a" ? "ready" : "different session" },
+              error: null,
+            },
+          });
+        expect(await answer).toEqual(data);
+      } else {
+        expect(await answer).toBeNull();
+        expect(h.sent.some((f) => f.message?.type === "agent.timeline.summary.request")).toBe(
+          false,
+        );
+      }
+      expect(h.sent.some((f) => f.message?.type === "fetch_agent_timeline_request")).toBe(false);
+      const cancel = new AbortController();
+      cancel.abort();
+      const before = h.sent.length;
+      await expect(
+        h.client.fetchAgentTimelineSummary("a", { signal: cancel.signal }),
+      ).rejects.toThrow(/cancelled/);
+      expect(h.sent).toHaveLength(before);
+    } finally {
+      await h.client.close();
+    }
+  },
+);
 
 test("a plain client advertises every protocol capability and no host-owned capabilities", async () => {
   const h = connection();

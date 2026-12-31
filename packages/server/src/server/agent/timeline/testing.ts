@@ -191,6 +191,9 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
   ): Promise<AgentTimelineFetchResult> {
     return this.defer(() => this.inner.fetch(scope, options));
   }
+  summary(scope: TimelineScope) {
+    return this.defer(() => this.inner.summary(scope));
+  }
   readRows(scope: TimelineScope): Promise<ProjectedTimelineRow[]> {
     this.readRowsCalls += 1;
     return this.defer(() => this.inner.readRows(scope));

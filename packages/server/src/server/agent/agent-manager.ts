@@ -2260,6 +2260,13 @@ export class AgentManager {
     return rows.map((row) => row.item);
   }
 
+  async getTimelineSummary(id: string) {
+    const agentId = validateAgentId(id, "getTimelineSummary");
+    this.requirePublicParent(agentId);
+    if (!(await this.hasStoredHistory(agentId))) return null;
+    return this.timeline.summary({ agentId });
+  }
+
   async getTimelineRows(id: string): Promise<AgentTimelineRow[]> {
     await this.requireHistory(id);
     return await this.timeline.readRows({ agentId: id });

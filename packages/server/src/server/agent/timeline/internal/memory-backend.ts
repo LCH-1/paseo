@@ -1,3 +1,4 @@
+import { summarizeTimeline } from "../../timeline-summary.js";
 import { randomUUID } from "node:crypto";
 import type { AgentMetric, AgentTimelineItem } from "../../agent-sdk-types.js";
 import type {
@@ -262,6 +263,10 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
       options,
       selectPage: (page) => state.projection.selectPage(page),
     });
+  }
+
+  summary(scope: TimelineScope) {
+    return summarizeTimeline((options) => this.fetch(scope, options));
   }
 
   readRows(scope: TimelineScope): ProjectedTimelineRow[] {

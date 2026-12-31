@@ -4643,6 +4643,38 @@ export class DaemonClientCore {
     return { seq: payload.seq, epoch: payload.epoch };
   }
 
+  /** Null only for older daemons. A failed summary must never trigger a body download. */
+  async fetchAgentTimelineSummary(
+    agentId: string,
+    options: { signal?: AbortSignal; timeout?: number } = {},
+  ): Promise<
+    Extract<
+      SessionOutboundMessage,
+      { type: "agent.timeline.summary.response" }
+    >["payload"]["summary"]
+  > {
+    if (options.signal?.aborted) throw new Error("History conversation lookup cancelled");
+    if (!this.lastServerInfoMessage) throw new Error("Transport not connected");
+    if (this.lastServerInfoMessage.features?.agentTimelineSummary !== true) return null;
+    const requestId = this.createRequestId();
+    const payload = await this.sendRequest({
+      requestId,
+      message: { type: "agent.timeline.summary.request", agentId, requestId },
+      timeout: options.timeout,
+      signal: options.signal,
+      options: { skipQueue: true },
+      select: (response) =>
+        response.type === "agent.timeline.summary.response" &&
+        response.payload.requestId === requestId &&
+        response.payload.agentId === agentId
+          ? response.payload
+          : null,
+    });
+    if (payload.error || !payload.summary)
+      throw new Error(payload.error ?? "Missing timeline summary");
+    return payload.summary;
+  }
+
   async searchAgentTimeline({
     agentId,
     query,

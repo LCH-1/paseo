@@ -8,6 +8,20 @@ import { describeCompletionTimeAgo } from "@/utils/time";
 
 const start = new Date("2026-10-26T00:00:00Z");
 const end = new Date("2026-10-26T00:00:10Z");
+it("uses the host's completion time only for the matching request and generation", async () => {
+  const fetchAgentTimelineSummary = vi
+    .fn()
+    .mockResolvedValue({ lastUserAt: start.getTime(), completedAt: end.getTime() });
+  const client = { fetchAgentTimelineSummary, fetchAgentTimeline: vi.fn() };
+  const now = start.getTime();
+  expect(await fetchAgentTabCompletedAt(client, "a", now, 1)).toEqual({
+    lastUserAt: now,
+    completedAt: end.getTime(),
+  });
+  expect((await fetchAgentTabCompletedAt(client, "a", now + 1, 2)).completedAt).toBeNull();
+  expect(client.fetchAgentTimeline).not.toHaveBeenCalled();
+});
+
 function fixture(): NonNullable<Parameters<typeof selectAgentTabCompletedAt>[0]> {
   const agent: Agent = {
     id: "a",

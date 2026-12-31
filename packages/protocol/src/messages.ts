@@ -2342,6 +2342,12 @@ export const FetchAgentTimelineRequestMessageSchema = z.object({
   mergeWindow: z.boolean().optional(),
 });
 
+export const AgentTimelineSummaryRequestMessageSchema = z.object({
+  type: z.literal("agent.timeline.summary.request"),
+  agentId: z.string(),
+  requestId: z.string(),
+});
+
 export const AgentTimelineSearchRequestMessageSchema = z.object({
   type: z.literal("agent.timeline.search.request"),
   agentId: z.string(),
@@ -4131,6 +4137,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   RestartServerRequestMessageSchema,
   DaemonUpdateRequestMessageSchema,
   FetchAgentTimelineRequestMessageSchema,
+  AgentTimelineSummaryRequestMessageSchema,
   AgentTimelineSearchRequestMessageSchema,
   AgentTimelineListPromptsRequestMessageSchema,
   ProviderSubagentListRequestMessageSchema,
@@ -4444,6 +4451,8 @@ export const ServerInfoStatusPayloadSchema = z
       .object({
         // COMPAT(agentRequestReceipts): added in v0.8.0; remove gate after 2027-03-05.
         agentRequestReceipts: z.boolean().optional(),
+        // A small, separate reply that never populates a conversation stream.
+        agentTimelineSummary: z.boolean().optional(),
         // COMPAT(workspaceRequestReceipts): added in v0.8.0; remove gate after 2027-03-07.
         workspaceRequestReceipts: z.boolean().optional(),
         creationLifecycle: z.boolean().optional(),
@@ -5772,6 +5781,25 @@ export const AgentTimelineRewindMessageSchema = z.object({
     epoch: z.string(),
     seq: z.number().int().nonnegative(),
     retireFromSeq: z.number().int().nonnegative(),
+  }),
+});
+
+export const AgentTimelineSummaryResponseMessageSchema = z.object({
+  type: z.literal("agent.timeline.summary.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    summary: z
+      .object({
+        lastRequestAt: z.number().nullable(),
+        lastResponseAt: z.number().nullable(),
+        previewAt: z.number().nullable(),
+        preview: z.string().max(240),
+        lastUserAt: z.number().nullable(),
+        completedAt: z.number().nullable(),
+      })
+      .nullable(),
+    error: z.string().nullable(),
   }),
 });
 
@@ -8610,6 +8638,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   FetchAgentTimelineResponseMessageSchema,
   AgentTimelineReplacementMessageSchema,
   AgentTimelineRewindMessageSchema,
+  AgentTimelineSummaryResponseMessageSchema,
   AgentTimelineSearchResponseMessageSchema,
   AgentTimelineListPromptsResponseMessageSchema,
   ProviderSubagentListResponseMessageSchema,

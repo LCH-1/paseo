@@ -430,6 +430,10 @@ export class AgentTimeline {
     return this.run(scope, () => this.backendFor(scope).fetch(scope, options));
   }
 
+  summary(scope: TimelineScope) {
+    return this.run(scope, () => this.backendFor(scope).summary(scope));
+  }
+
   readRows(scope: TimelineScope): Promise<ProjectedTimelineRow[]> {
     return this.run(scope, () => this.backendFor(scope).readRows(scope));
   }

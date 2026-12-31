@@ -9,6 +9,20 @@ import {
   summarizeStream,
 } from "./conversation-summary";
 
+it("reads only a summary even for a long conversation and never retries by fetching a body", async () => {
+  const data = { lastRequestAt: 1, lastResponseAt: 20, previewAt: 20, preview: "short" };
+  const signal = new AbortController().signal;
+  const fetchAgentTimelineSummary = vi
+    .fn()
+    .mockResolvedValueOnce({ ...data, completedAt: 29, lastUserAt: 1 })
+    .mockRejectedValueOnce(new Error("offline"));
+  const host = { fetchAgentTimeline: vi.fn(), fetchAgentTimelineSummary };
+  expect(await fetchConversationSummary(host, "long", signal)).toEqual(data);
+  expect(fetchAgentTimelineSummary).toHaveBeenCalledWith("long", { signal });
+  await expect(fetchConversationSummary(host, "long", signal)).rejects.toThrow("offline");
+  expect(host.fetchAgentTimeline).not.toHaveBeenCalled();
+});
+
 const request = "2026-10-26T00:00:00Z";
 const response = "2026-10-26T00:01:00Z";
 const nextRequest = "2026-10-26T00:02:00Z";
