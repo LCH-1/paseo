@@ -2480,12 +2480,18 @@ export const ko: TranslationResources = {
   rewind: {
     tooltip: "이 메시지로 되감기",
     warning: "이 작업은 되돌릴 수 없습니다",
+    scope: {
+      both: "이 시점의 대화와 이 세션이 기록한 파일을 함께 복원합니다.",
+      conversation: "이 세션은 대화만 복원합니다. 파일은 바뀌지 않습니다.",
+    },
     actions: {
       conversation: "대화 되감기",
       files: "파일 되감기",
       both: "대화와 파일 되감기",
     },
     errors: {
+      missingCheckpoint: "파일 복원 지점을 찾지 못해 대화를 유지했습니다.",
+      partialFiles: "일부 파일을 복원하지 못해 대화를 유지했습니다. 변경된 파일을 확인하세요.",
       failed: "에이전트를 되감지 못했습니다",
     },
   },

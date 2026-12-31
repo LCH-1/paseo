@@ -1,0 +1,115 @@
+import { constants } from "node:fs";
+import { copyFile, lstat, mkdir, rmdir, unlink } from "node:fs/promises";
+import path from "node:path";
+import type { SessionStoreEntry } from "@anthropic-ai/claude-agent-sdk";
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  if (value && typeof value === "object" && !Array.isArray(value))
+    return value as Record<string, unknown>;
+  return undefined;
+}
+
+export function forkSourceId(entry: SessionStoreEntry): string | undefined {
+  const id = object(entry.forkedFrom)?.messageUuid;
+  return typeof id === "string" ? id : undefined;
+}
+
+function backupNames(snapshot: Record<string, unknown>): string[] | undefined {
+  const files = object(snapshot.trackedFileBackups);
+  if (!files) return;
+  const names: string[] = [];
+  for (const backup of Object.values(files)) {
+    const name = object(backup)?.backupFileName;
+    // A null backup denotes a file created by the turn.
+    if (name === null) continue;
+    if (typeof name !== "string" || !/^[0-9a-f]{16}@v[0-9]+$/i.test(name)) return;
+    names.push(name);
+  }
+  return names;
+}
+
+async function inspect(file: string) {
+  try {
+    return await lstat(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+// SDK forks mint new message ids and omit file-history-snapshot entries. A later rewind
+// needs both the remapped snapshots and their matching, provider-local backup files.
+export async function copyForkCheckpoints(input: {
+  transcriptPath: string;
+  sessionId: string;
+  forkId: string;
+  snapshots: readonly SessionStoreEntry[];
+  entries: readonly SessionStoreEntry[];
+}) {
+  const retained = new Map<string, string>();
+  for (const entry of input.entries) {
+    const oldId = forkSourceId(entry);
+    if (entry.type === "user" && oldId && entry.uuid) retained.set(oldId, entry.uuid);
+  }
+
+  const projects = path.dirname(path.dirname(input.transcriptPath));
+  const history = path.join(path.dirname(projects), "file-history");
+  const from = path.join(history, input.sessionId);
+  const to = path.join(history, input.forkId);
+  const copies = new Set<string>();
+  const checkpoints: SessionStoreEntry[] = [];
+  let created = false;
+  async function copyAvailable(names: string[]) {
+    const needed = [...new Set(names)].filter((name) => !copies.has(name));
+    for (const name of needed) {
+      const info = await inspect(path.join(from, name));
+      if (!info?.isFile() || info.nlink !== 1) return false;
+    }
+    if (needed.length && !created) {
+      await mkdir(to, { mode: 0o700 });
+      created = true;
+    }
+    for (const name of needed) {
+      await copyFile(
+        path.join(from, name),
+        path.join(to, name),
+        constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE,
+      );
+      copies.add(name);
+    }
+    return true;
+  }
+
+  async function discard() {
+    if (!created) return;
+    for (const name of copies) await unlink(path.join(to, name));
+    await rmdir(to);
+  }
+  if (
+    !input.snapshots.length ||
+    path.basename(projects) !== "projects" ||
+    !(await inspect(history))?.isDirectory() ||
+    !(await inspect(from))?.isDirectory()
+  ) {
+    return { checkpoints, discard };
+  }
+
+  try {
+    for (const row of input.snapshots) {
+      if (typeof row.messageId !== "string") continue;
+      const messageId = retained.get(row.messageId);
+      const snapshot = object(row.snapshot);
+      if (!messageId || !snapshot || snapshot.messageId !== row.messageId) continue;
+      const names = backupNames(snapshot);
+      if (!names) continue;
+      // Old snapshots can have expired or belong to a previous profile. Never borrow
+      // another account's backup or publish a partially backed checkpoint.
+      if (await copyAvailable(names))
+        checkpoints.push({ ...row, messageId, snapshot: { ...snapshot, messageId } });
+    }
+    return { checkpoints, discard };
+  } catch (error) {
+    await discard();
+    throw error;
+  }
+}

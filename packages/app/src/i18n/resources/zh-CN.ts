@@ -2402,12 +2402,18 @@ export const zhCN: TranslationResources = {
   rewind: {
     tooltip: "回退到此消息",
     warning: "此操作无法撤销",
+    scope: {
+      both: "恢复对话和此会话跟踪的文件。",
+      conversation: "仅恢复对话，文件保持不变。",
+    },
     actions: {
       conversation: "回退对话",
       files: "回退文件",
       both: "回退对话和文件",
     },
     errors: {
+      missingCheckpoint: "未找到文件恢复点，已保留对话。",
+      partialFiles: "部分文件未能恢复，请检查文件。已保留对话。",
       failed: "回退 agent 失败",
     },
   },

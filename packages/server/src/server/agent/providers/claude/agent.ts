@@ -104,6 +104,7 @@ import {
 } from "./query.js";
 import {
   findSteeredMessageParent,
+  prepareClaudeFileRewind,
   realClaudeRewindSdk,
   revertClaudeConversation,
   revertClaudeFiles,
@@ -456,6 +457,7 @@ interface PersistedTimelineEntry {
 
 interface ClaudeRewindTurnAnchor {
   userMessageId: string;
+  originalMessageId?: string;
   assistantMessageId: string | null;
 }
 
@@ -3761,16 +3763,36 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
+    return this.rewindConversationTo(input.messageId, false);
+  }
+
+  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
+    return this.rewindConversationTo(input.messageId, true);
+  }
+
+  private async rewindConversationTo(
+    messageId: string,
+    includeFiles: boolean,
+  ): Promise<ConversationRewindCut> {
     let target: ClaudeConversationRewindTarget;
+    let restoreFiles: (() => Promise<void>) | undefined;
     try {
       await this.ensureHistoryReady();
-      target = await this.resolveConversationRewindTarget(input.messageId);
+      target = await this.resolveConversationRewindTarget(messageId);
+      // The checkpoint belongs to the selected prompt. The transcript fork ends at its predecessor.
+      if (includeFiles) {
+        restoreFiles = await prepareClaudeFileRewind(
+          await this.ensureQuery(),
+          this.resolveClaudeMessageId(messageId),
+        );
+      }
+      if (target.kind === "fresh-session") {
+        await restoreFiles?.();
+        this.startFreshConversationSession();
+        return { kind: "after", retainedMessageId: null };
+      }
     } catch (error) {
       throw RewindNotAppliedError.from(error);
-    }
-    if (target.kind === "fresh-session") {
-      this.startFreshConversationSession();
-      return { kind: "after", retainedMessageId: null };
     }
     // A fork leaves the original session as it was; the rewind happened once this session
     // continues the fork instead.
@@ -3782,8 +3804,9 @@ class ClaudeAgentSession implements AgentSession {
         sessionId: currentSessionId,
         transcriptPath: currentSessionId ? await this.resolveHistoryPath(currentSessionId) : null,
         messageId: target.messageId,
-        resolveMessageId: (messageId) => this.resolveClaudeMessageId(messageId),
-        setSessionId: (sessionId) => this.rebindConversationSession(sessionId),
+        resolveMessageId: (anchor) => this.resolveClaudeMessageId(anchor),
+        beforeSwitch: restoreFiles,
+        setSessionId: (sessionId) => this.rebindConversationSession(sessionId, includeFiles),
       });
     } catch (error) {
       failure = error;
@@ -3806,15 +3829,6 @@ class ClaudeAgentSession implements AgentSession {
       query: await this.ensureQuery(),
       messageId,
     });
-  }
-
-  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
-    try {
-      await this.revertFiles(input);
-    } catch (error) {
-      throw RewindNotAppliedError.from(error);
-    }
-    return this.revertConversation(input);
   }
 
   private resolveSlashCommandInvocation(prompt: AgentPromptInput): SlashCommandInvocation | null {
@@ -3979,11 +3993,18 @@ class ClaudeAgentSession implements AgentSession {
     return candidates;
   }
 
-  private rebindConversationSession(sessionId: string): Promise<void> {
+  private rebindConversationSession(sessionId: string, filesRestored: boolean): Promise<void> {
     const previousReady = this.ensureHistoryReady();
     const rebind = (async () => {
       await previousReady;
-      await this.retireQuery();
+      try {
+        await this.retireQuery();
+      } catch (error) {
+        // Once detached, a failure closing the old transport must not split a completed file
+        // rewind from its prepared conversation. Never switch over a still attached query.
+        if (!filesRestored || this.query) throw error;
+        this.logger.warn({ err: error }, "Claude query closed with an error after restoring files");
+      }
       if (this.closed) return;
       const oldSessionId = this.claudeSessionId;
       this.claudeSessionId = sessionId;
@@ -4074,7 +4095,10 @@ class ClaudeAgentSession implements AgentSession {
     this.emittedUserMessageIds.add(messageId);
   }
 
-  private rememberRewindUserAnchor(userMessageId: string | null | undefined): void {
+  private rememberRewindUserAnchor(
+    userMessageId: string | null | undefined,
+    originalMessageId?: unknown,
+  ): void {
     if (typeof userMessageId !== "string" || userMessageId.length === 0) {
       return;
     }
@@ -4083,6 +4107,7 @@ class ClaudeAgentSession implements AgentSession {
     }
     this.rewindTurnAnchors.push({
       userMessageId,
+      originalMessageId: typeof originalMessageId === "string" ? originalMessageId : undefined,
       assistantMessageId: null,
     });
   }
@@ -4135,7 +4160,11 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private resolveClaudeMessageId(messageId: string): string {
-    return messageId;
+    const anchors = this.rewindTurnAnchors;
+    if (anchors.some((anchor) => anchor.userMessageId === messageId)) return messageId;
+    return (
+      anchors.find((anchor) => anchor.originalMessageId === messageId)?.userMessageId ?? messageId
+    );
   }
 
   private async resolveConversationRewindTarget(
@@ -4174,7 +4203,10 @@ class ClaudeAgentSession implements AgentSession {
           cut:
             previous === index - 1
               ? { kind: "at_target" }
-              : { kind: "after", retainedMessageId: anchor.userMessageId },
+              : {
+                  kind: "after",
+                  retainedMessageId: anchor.originalMessageId ?? anchor.userMessageId,
+                },
         };
       }
     }
@@ -6882,7 +6914,7 @@ class ClaudeAgentSession implements AgentSession {
       !isToolResultUserEntry(entry);
     if (isVisibleUserEntry && typeof entry.uuid === "string") {
       this.rememberUserMessageId(entry.uuid);
-      this.rememberRewindUserAnchor(entry.uuid);
+      this.rememberRewindUserAnchor(entry.uuid, entry.paseoOriginalMessageId);
     }
     if (entry.type === "assistant" && typeof entry.uuid === "string") {
       this.rememberRewindAssistantAnchor(entry.uuid);

@@ -2486,12 +2486,20 @@ export const fr: TranslationResources = {
   rewind: {
     tooltip: "Revenir à ce message",
     warning: "Cette action est irréversible",
+    scope: {
+      both: "Restaure la conversation et les fichiers suivis dans cette session.",
+      conversation: "Seule la conversation sera restaurée. Les fichiers resteront inchangés.",
+    },
     actions: {
       conversation: "Revenir en arrière sur la conversation",
       files: "Revenir en arrière sur les fichiers",
       both: "Revenir en arrière sur la conversation et les fichiers",
     },
     errors: {
+      missingCheckpoint:
+        "Aucun point de restauration des fichiers trouvé. La conversation a été conservée.",
+      partialFiles:
+        "Certains fichiers n’ont pas pu être restaurés. Vérifiez vos fichiers. La conversation a été conservée.",
       failed: "Impossible de faire revenir l’agent en arrière",
     },
   },

@@ -5,21 +5,17 @@ import type { AgentCapabilityFlags } from "@getpaseo/protocol/agent-types";
 export type RewindMode = "conversation" | "files" | "both";
 
 export interface RewindMenuItem {
-  mode: RewindMode;
+  mode: Exclude<RewindMode, "files">;
   label: string;
   testID: string;
 }
 
 export interface RewindMenuLabels {
   conversation: string;
-  files: string;
-  both: string;
 }
 
 const DEFAULT_REWIND_MENU_LABELS: RewindMenuLabels = {
   conversation: "Rewind conversation",
-  files: "Rewind files",
-  both: "Rewind conversation and files",
 };
 
 export function isRewindableMessage(messageId: string | undefined, text: string): boolean {
@@ -50,33 +46,17 @@ export function resolveRewindMenuItems(
     | undefined,
   labelsInput?: Partial<RewindMenuLabels>,
 ): RewindMenuItem[] {
-  if (!capabilities) {
+  if (!capabilities?.supportsRewindBoth && !capabilities?.supportsRewindConversation) {
     return [];
   }
-  const labels = { ...DEFAULT_REWIND_MENU_LABELS, ...labelsInput };
-  const items: RewindMenuItem[] = [];
-  if (capabilities.supportsRewindConversation) {
-    items.push({
-      mode: "conversation",
-      label: labels.conversation,
+  // One user action. Never simulate a joint rewind with two independent RPCs.
+  return [
+    {
+      mode: capabilities.supportsRewindBoth ? "both" : "conversation",
+      label: labelsInput?.conversation ?? DEFAULT_REWIND_MENU_LABELS.conversation,
       testID: "rewind-menu-conversation",
-    });
-  }
-  if (capabilities.supportsRewindFiles) {
-    items.push({
-      mode: "files",
-      label: labels.files,
-      testID: "rewind-menu-files",
-    });
-  }
-  if (capabilities.supportsRewindBoth) {
-    items.push({
-      mode: "both",
-      label: labels.both,
-      testID: "rewind-menu-both",
-    });
-  }
-  return items;
+    },
+  ];
 }
 
 export function useRewindMenuItems(
@@ -87,8 +67,6 @@ export function useRewindMenuItems(
     () =>
       resolveRewindMenuItems(capabilities, {
         conversation: t("rewind.actions.conversation"),
-        files: t("rewind.actions.files"),
-        both: t("rewind.actions.both"),
       }),
     [capabilities, t],
   );

@@ -67,16 +67,19 @@ export function RewindCommandCenterRegistration({
   const actions = useMemo<CommandCenterContribution[]>(() => {
     if (!message || !isRewindableMessage(message.messageId, message.text)) return [];
     return items.map((item, rank) => ({
-      id: `rewind:${item.mode}`,
+      id: "rewind:conversation",
       group: "rewind",
       groupRank: 1.5,
       rank,
       visibility: "query",
-      keywords: ["rewind last turn", ...(item.mode === "files" ? [] : ["rewind chat"])],
+      keywords: ["rewind last turn", "rewind chat", "rewind files", t("rewind.actions.files")],
       presentation: {
         kind: "action",
         title: item.label,
-        subtitle: t("rewind.warning"),
+        subtitle: [
+          item.mode === "both" ? t("rewind.scope.both") : t("rewind.scope.conversation"),
+          t("rewind.warning"),
+        ].join(" "),
         icon: getCommandCenterIcon(Undo2),
       },
       run: async () => {

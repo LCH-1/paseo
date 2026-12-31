@@ -16,7 +16,7 @@ import type { Query } from "@anthropic-ai/claude-agent-sdk";
 import {
   findSteeredMessageParent,
   revertClaudeConversation,
-  revertClaudeConversationAndFiles,
+  prepareClaudeFileRewind,
   revertClaudeFiles,
   realClaudeRewindSdk,
 } from "./rewind.js";
@@ -88,9 +88,9 @@ describe("Claude rewind", () => {
     claude.setNextSessionId("forked-before-rehydrate");
     let sessionId = "original-session";
 
-    await revertClaudeConversationAndFiles({
+    await revertClaudeConversation({
       sdk: claude,
-      query: claude.createQuery() as Query,
+      beforeSwitch: await prepareClaudeFileRewind(claude.createQuery() as Query, "user-message-1"),
       sessionId,
       transcriptPath: "/claude/projects/repo/original-session.jsonl",
       messageId: "user-message-1",
@@ -99,7 +99,10 @@ describe("Claude rewind", () => {
       },
     });
 
-    expect(claude.recordedFileRewinds).toEqual([{ userMessageId: "user-message-1" }]);
+    expect(claude.recordedFileRewinds).toEqual([
+      { userMessageId: "user-message-1" },
+      { userMessageId: "user-message-1" },
+    ]);
     expect(claude.recordedForks).toEqual([{ upToMessageId: "user-message-1" }]);
     expect(sessionId).toBe("forked-before-rehydrate");
   });
@@ -153,6 +156,168 @@ describe("Claude rewind against the Claude SDK", () => {
     } else {
       process.env.CLAUDE_CONFIG_DIR = previousConfigDir;
     }
+  });
+
+  test("preserves deferred tool data and split Unicode lines and drops the unused suffix", async () => {
+    tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-lines-"));
+    const sessionId = randomUUID();
+    const transcriptPath = path.join(tempRoot, sessionId + ".jsonl");
+    const user = randomUUID(),
+      result = randomUUID(),
+      assistant = randomUUID();
+    const text = "한글😃".repeat(155000);
+    const lines = [
+      {
+        type: "user",
+        uuid: user,
+        parentUuid: null,
+        sessionId,
+        message: { role: "user", content: "first" },
+      },
+      { type: "api-request-blob", sessionId, trace: text },
+      {
+        type: "user",
+        uuid: result,
+        parentUuid: user,
+        sessionId,
+        message: { role: "user", content: [{ type: "tool_result", content: text }] },
+        toolUseResult: { stdout: text },
+        tool_use_result: { legacy: true },
+      },
+      {
+        type: "assistant",
+        uuid: assistant,
+        parentUuid: result,
+        sessionId,
+        message: { role: "assistant", content: text },
+      },
+      {
+        type: "user",
+        uuid: randomUUID(),
+        parentUuid: assistant,
+        sessionId,
+        message: { role: "user", content: "dropped" },
+      },
+    ];
+    const content = ["bad record", ...lines.map((row) => JSON.stringify(row))].join("\r\n");
+    writeFileSync(transcriptPath, content);
+    const fork = await realClaudeRewindSdk.forkSession(sessionId, {
+      transcriptPath,
+      upToMessageId: assistant,
+    });
+    const records = readFileSync(path.join(tempRoot, fork.sessionId + ".jsonl"), "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(records.map((r) => r.type)).toEqual(["user", "user", "assistant", "custom-title"]);
+    expect(records[1].message.content[0].content === text).toBe(true);
+    expect(records[1].toolUseResult.stdout === text).toBe(true);
+    expect(records[1].tool_use_result).toEqual({ legacy: true });
+    expect(records[2].message.content === text).toBe(true);
+    expect(records[2].parentUuid).toBe(records[1].uuid);
+    expect(records[2].forkedFrom.messageUuid).toBe(assistant);
+    expect(records[1].sessionId).toBe(fork.sessionId);
+    expect(readFileSync(transcriptPath, "utf8") === content).toBe(true);
+  });
+
+  test("retains only complete private checkpoints for the prompts the fork kept", async () => {
+    tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-checkpoints-"));
+    const project = path.join(tempRoot, "projects", "repo");
+    const sessionId = randomUUID();
+    const original = path.join(tempRoot, "file-history", sessionId);
+    mkdirSync(project, { recursive: true });
+    mkdirSync(original, { recursive: true });
+    const keep = "0011223344556677@v1",
+      drop = "0011223344556677@v2";
+    writeFileSync(path.join(original, keep), "before");
+    writeFileSync(path.join(original, drop), "after");
+    const user = randomUUID(),
+      other = randomUUID(),
+      reply = randomUUID(),
+      removed = randomUUID();
+    const file = path.join(project, sessionId + ".jsonl");
+    const snapshot = (id: string, name: string) =>
+      JSON.stringify({
+        type: "file-history-snapshot",
+        messageId: id,
+        isSnapshotUpdate: false,
+        snapshot: {
+          messageId: id,
+          trackedFileBackups: {
+            "file.txt": { backupFileName: name },
+            "new.txt": { backupFileName: null },
+          },
+        },
+      });
+    writeTranscript(file, sessionId, [
+      { type: "user", uuid: user, parentUuid: null, text: "kept" },
+      snapshot(user, keep),
+      { type: "user", uuid: other, parentUuid: user, text: "no backup" },
+      snapshot(other, "../" + sessionId + "/" + drop),
+      { type: "assistant", uuid: reply, parentUuid: other, text: "end" },
+      { type: "user", uuid: removed, parentUuid: reply, text: "removed" },
+      snapshot(removed, drop),
+    ]);
+    const fork = await realClaudeRewindSdk.forkSession(sessionId, {
+      upToMessageId: reply,
+      transcriptPath: file,
+    });
+    const output = path.join(project, fork.sessionId + ".jsonl");
+    const records = readFileSync(output, "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(records[0].paseoOriginalMessageId).toBe(user);
+    expect(records[0].uuid).not.toBe(user);
+    const kept = records.filter((r) => r.type === "file-history-snapshot");
+    expect(kept).toHaveLength(1);
+    expect(kept[0].messageId).toBe(records[0].uuid);
+    expect(kept[0].snapshot.messageId).toBe(records[0].uuid);
+    const copied = path.join(tempRoot, "file-history", fork.sessionId);
+    expect(readdirSync(copied)).toEqual([keep]);
+    expect(readFileSync(path.join(copied, keep), "utf8")).toBe("before");
+    await fork.discard!();
+    expect(readdirSync(project)).toEqual([sessionId + ".jsonl"]);
+    expect(readdirSync(path.join(tempRoot, "file-history"))).toEqual([sessionId]);
+    expect(readdirSync(original).sort()).toEqual([keep, drop]);
+  });
+
+  test("a partial link refusal cannot be reported as a successful combined rewind", async () => {
+    const query = {
+      rewindFiles: async () => ({ canRewind: true, skippedLinks: 1 }),
+    } as unknown as Query;
+    await expect(revertClaudeFiles({ query, messageId: "prompt" })).rejects.toThrow(
+      "skipped one or more tracked files",
+    );
+  });
+
+  test("discards the prepared fork when a file restore is refused", async () => {
+    tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-refused-"));
+    const sessionId = randomUUID(),
+      messageId = randomUUID();
+    const transcriptPath = path.join(tempRoot, sessionId + ".jsonl");
+    writeTranscript(transcriptPath, sessionId, [
+      { type: "user", uuid: messageId, parentUuid: null, text: "first" },
+    ]);
+    const before = readFileSync(transcriptPath, "utf8");
+    let switched = false;
+    await expect(
+      revertClaudeConversation({
+        sdk: realClaudeRewindSdk,
+        sessionId,
+        transcriptPath,
+        messageId,
+        beforeSwitch: async () => {
+          throw new Error("backup unavailable");
+        },
+        setSessionId: () => {
+          switched = true;
+        },
+      }),
+    ).rejects.toThrow("backup unavailable");
+    expect(switched).toBe(false);
+    expect(readdirSync(tempRoot)).toEqual([sessionId + ".jsonl"]);
+    expect(readFileSync(transcriptPath, "utf8")).toBe(before);
   });
 
   test("forks a session that lives in a provider's own CLAUDE_CONFIG_DIR", async () => {

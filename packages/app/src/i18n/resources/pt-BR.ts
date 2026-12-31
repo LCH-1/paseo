@@ -2472,12 +2472,20 @@ export const ptBR: TranslationResources = {
   rewind: {
     tooltip: "Voltar para esta mensagem",
     warning: "Esta ação não pode ser desfeita",
+    scope: {
+      both: "Restaura a conversa e os arquivos rastreados nesta sessão.",
+      conversation: "Somente a conversa será restaurada. Os arquivos não serão alterados.",
+    },
     actions: {
       conversation: "Reverter conversa",
       files: "Reverter arquivos",
       both: "Reverter conversa e arquivos",
     },
     errors: {
+      missingCheckpoint:
+        "Nenhum ponto de restauração de arquivos foi encontrado. A conversa foi mantida.",
+      partialFiles:
+        "Alguns arquivos não puderam ser restaurados. Verifique os arquivos. A conversa foi mantida.",
       failed: "Falha ao reverter agente",
     },
   },

@@ -1,7 +1,6 @@
 import { memo, useCallback, useMemo, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
-import FileText from "lucide-react-native/icons/file-text";
 import Layers from "lucide-react-native/icons/layers";
 import MessageSquare from "lucide-react-native/icons/message-square";
 import Undo2 from "lucide-react-native/icons/undo-2";
@@ -25,12 +24,10 @@ interface RewindMenuProps {
   testID?: string;
 }
 
-function getIcon(mode: RewindMode, color: string): ReactElement {
+function getIcon(mode: Exclude<RewindMode, "files">, color: string): ReactElement {
   switch (mode) {
     case "conversation":
       return <MessageSquare size={16} color={color} />;
-    case "files":
-      return <FileText size={16} color={color} />;
     case "both":
       return <Layers size={16} color={color} />;
   }
@@ -117,6 +114,11 @@ export const RewindMenu = memo(function RewindMenu({
       </Tooltip>
       <DropdownMenuContent align="end" minWidth={220} side="bottom" testID={`${testID}-content`}>
         <View style={styles.warningHeader}>
+          <Text style={styles.warningText}>
+            {capabilities.supportsRewindBoth
+              ? t("rewind.scope.both")
+              : t("rewind.scope.conversation")}
+          </Text>
           <Text style={styles.warningText}>{t("rewind.warning")}</Text>
         </View>
         <DropdownMenuSeparator />
@@ -124,7 +126,7 @@ export const RewindMenu = memo(function RewindMenu({
           <DropdownMenuItem
             key={item.mode}
             closeOnSelect={false}
-            disabled={isLocked && pendingMode !== item.mode}
+            disabled={isLocked}
             leading={getIcon(item.mode, theme.colors.foreground)}
             onSelect={handleSelect(item.mode)}
             status={pendingMode === item.mode ? "pending" : undefined}
@@ -157,6 +159,8 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
   },
   warningHeader: {
+    maxWidth: 300,
+    gap: theme.spacing[1],
     paddingHorizontal: theme.spacing[3],
     paddingTop: theme.spacing[2],
     paddingBottom: theme.spacing[2],

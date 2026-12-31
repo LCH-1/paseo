@@ -2490,12 +2490,20 @@ export const es: TranslationResources = {
   rewind: {
     tooltip: "Rebobinar a este mensaje",
     warning: "Esta acción no se puede deshacer.",
+    scope: {
+      both: "Se restauran la conversación y los archivos registrados en esta sesión.",
+      conversation: "Solo se restaura la conversación. Los archivos no cambian.",
+    },
     actions: {
       conversation: "Rebobinar conversación",
       files: "Rebobinar archivos",
       both: "Rebobinar conversaciones y archivos",
     },
     errors: {
+      missingCheckpoint:
+        "No se encontró un punto de restauración de archivos. Se conservó la conversación.",
+      partialFiles:
+        "No se pudieron restaurar algunos archivos. Revisa los archivos. Se conservó la conversación.",
       failed: "No se pudo rebobinar el agente",
     },
   },

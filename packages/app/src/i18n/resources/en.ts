@@ -2482,12 +2482,19 @@ export const en = {
   rewind: {
     tooltip: "Rewind to this message",
     warning: "This action cannot be undone",
+    scope: {
+      both: "Restores the conversation and files tracked by this session.",
+      conversation: "Only the conversation will be restored. Files will stay as they are.",
+    },
     actions: {
       conversation: "Rewind conversation",
       files: "Rewind files",
       both: "Rewind conversation and files",
     },
     errors: {
+      missingCheckpoint: "No file checkpoint was found. The conversation was kept.",
+      partialFiles:
+        "Some files could not be restored. Check your files. The conversation was kept.",
       failed: "Failed to rewind agent",
     },
   },

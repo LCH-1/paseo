@@ -263,6 +263,149 @@ describe("Claude rewind across a turn that produced no response", () => {
   });
 });
 
+describe("Claude rewind of both conversation and files", () => {
+  async function prepare() {
+    const conversation = createConversation([
+      { assistantMessageId: "assistant-1" },
+      { assistantMessageId: "assistant-2" },
+    ]);
+    const sdk = new FakeClaudeSdk();
+    const session = await createSession(conversation, sdk);
+    await runTurns(session, 2);
+    const files = conversation.queryFactory.mock.results[0]!.value.rewindFiles;
+    return {
+      session,
+      sdk,
+      files,
+      first: conversation.userMessageIds[0]!,
+      second: conversation.userMessageIds[1]!,
+    };
+  }
+
+  test("previews the selected user checkpoint and prepares the preceding assistant fork before changing files", async () => {
+    const { session, sdk, files, second } = await prepare();
+    try {
+      files.mockImplementation(async (_id: string, options: { dryRun: boolean }) => {
+        expect(sdk.recordedForks).toHaveLength(options.dryRun ? 0 : 1);
+        return { canRewind: true };
+      });
+      await session.revertBoth!({ messageId: second });
+      expect(files.mock.calls).toEqual([
+        [second, { dryRun: true }],
+        [second, { dryRun: false }],
+      ]);
+      expect(sdk.recordedForks).toEqual([{ upToMessageId: "assistant-1" }]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("resolves a retained Paseo prompt to the fork's own checkpoint when rewinding again", async () => {
+    const configDir = mkdtempSync(path.join(tmpdir(), "claude-rewind-repeat-"));
+    vi.stubEnv("CLAUDE_CONFIG_DIR", configDir);
+    const conversation = createConversation([
+      { assistantMessageId: "a1" },
+      { assistantMessageId: "a2" },
+      { assistantMessageId: "a3" },
+    ]);
+    const sdk = new FakeClaudeSdk();
+    sdk.setNextSessionId("first-fork");
+    const session = await createSession(conversation, sdk);
+    try {
+      await runTurns(session, 3);
+      const ids = conversation.userMessageIds;
+      const project = await claudeProjectDir(process.cwd(), { configDir });
+      mkdirSync(project, { recursive: true });
+      const entries = [
+        {
+          type: "user",
+          uuid: "fork-user-1",
+          paseoOriginalMessageId: ids[0],
+          message: { role: "user", content: "first" },
+        },
+        {
+          type: "assistant",
+          uuid: "fork-assistant-1",
+          message: { role: "assistant", content: "first reply" },
+        },
+        {
+          type: "user",
+          uuid: "fork-user-2",
+          paseoOriginalMessageId: ids[1],
+          message: { role: "user", content: "second" },
+        },
+        {
+          type: "assistant",
+          uuid: "fork-assistant-2",
+          message: { role: "assistant", content: "second reply" },
+        },
+      ];
+      writeFileSync(
+        path.join(project, "first-fork.jsonl"),
+        entries.map((r) => JSON.stringify(r)).join("\n") + "\n",
+      );
+      await session.revertBoth!({ messageId: ids[2]! });
+      sdk.setNextSessionId("second-fork");
+      await session.revertBoth!({ messageId: ids[1]! });
+      expect(sdk.recordedForks).toEqual([
+        { upToMessageId: "a2" },
+        { upToMessageId: "fork-assistant-1" },
+      ]);
+      const secondQuery = conversation.queryFactory.mock.results.at(-1)!.value;
+      expect(secondQuery.rewindFiles.mock.calls).toEqual([
+        ["fork-user-2", { dryRun: true }],
+        ["fork-user-2", { dryRun: false }],
+      ]);
+    } finally {
+      await session.close();
+      vi.unstubAllEnvs();
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a failed fork cannot apply the file rewind", async () => {
+    const { session, sdk, files, second } = await prepare();
+    try {
+      sdk.forkError = new Error("disk full");
+      await expect(session.revertBoth!({ messageId: second })).rejects.toThrow("disk full");
+      expect(files.mock.calls).toEqual([[second, { dryRun: true }]]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("a missing file checkpoint stops before forking or dropping the session", async () => {
+    const { session, sdk, files, first, second } = await prepare();
+    try {
+      files.mockResolvedValue({ canRewind: false, error: "missing checkpoint" });
+      for (const id of [second, first]) {
+        await expect(session.revertBoth!({ messageId: id })).rejects.toThrow("missing checkpoint");
+      }
+      expect(sdk.recordedForks).toEqual([]);
+      expect(files.mock.calls).toEqual([
+        [second, { dryRun: true }],
+        [first, { dryRun: true }],
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("the first prompt restores its own files before starting a fresh conversation", async () => {
+    const { session, sdk, files, first } = await prepare();
+    try {
+      await session.revertBoth!({ messageId: first });
+      expect(files.mock.calls).toEqual([
+        [first, { dryRun: true }],
+        [first, { dryRun: false }],
+      ]);
+      expect(sdk.recordedForks).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+});
+
 describe("Claude rewind outcome", () => {
   test("a failed fork leaves the session on its conversation and reports nothing applied", async () => {
     const conversation = createConversation([

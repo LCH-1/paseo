@@ -558,6 +558,9 @@ describe("translation resources", () => {
   it("includes shared utility chrome keys for the Batch 4F migration", () => {
     expect(en.realtimeVoice.actions.mute).toBe("Mute realtime voice");
     expect(en.rewind.actions.conversation).toBe("Rewind conversation");
+    expect(en.rewind.scope.both).toContain("files tracked by this session");
+    expect(en.rewind.scope.conversation).toContain("Files will stay as they are");
+    expect(en.rewind.errors.missingCheckpoint).toContain("conversation was kept");
     expect(en.rewind.warning).toBe("This action cannot be undone");
     expect(en.diffViewer.empty).toBe("No changes to display");
     expect(en.serviceUrl.title).toBe("Open service URL");

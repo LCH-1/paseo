@@ -72,7 +72,14 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
       composerRestore?.completeRewind(variables.rewoundText);
     },
     onError: (error) => {
-      toast.error(error instanceof Error ? error.message : t("rewind.errors.failed"));
+      const message = error instanceof Error ? error.message : t("rewind.errors.failed");
+      if (message.includes("No file checkpoint found")) {
+        toast.error(t("rewind.errors.missingCheckpoint"));
+      } else if (message.includes("Claude skipped one or more tracked files")) {
+        toast.error(t("rewind.errors.partialFiles"));
+      } else {
+        toast.error(message);
+      }
     },
   });
 

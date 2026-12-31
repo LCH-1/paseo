@@ -2454,12 +2454,19 @@ export const ja: TranslationResources = {
   rewind: {
     tooltip: "このメッセージに巻き戻す",
     warning: "この操作は元に戻せません",
+    scope: {
+      both: "会話と、このセッションで追跡したファイルを一緒に復元します。",
+      conversation: "会話のみ復元します。ファイルは変更されません。",
+    },
     actions: {
       conversation: "会話を巻き戻す",
       files: "ファイルを巻き戻す",
       both: "会話とファイルを巻き戻す",
     },
     errors: {
+      missingCheckpoint: "ファイルの復元ポイントが見つからなかったため、会話を保持しました。",
+      partialFiles:
+        "一部のファイルを復元できなかったため、会話を保持しました。ファイルを確認してください。",
       failed: "エージェントの巻き戻しに失敗しました",
     },
   },

@@ -1,5 +1,14 @@
 import { createReadStream } from "node:fs";
-import { appendFile, readFile } from "node:fs/promises";
+import { copyForkCheckpoints, forkSourceId } from "./rewind-checkpoints.js";
+import { randomUUID } from "node:crypto";
+import type { Stats } from "node:fs";
+import { link, open, stat, unlink, type FileHandle } from "node:fs/promises";
+import {
+  locatedRecords,
+  parseRecord,
+  readRecordWindow,
+  type RecordLocation,
+} from "./transcript-records.js";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import {
@@ -13,55 +22,176 @@ export interface ClaudeRewindSdk {
   forkSession(
     sessionId: string,
     options: { upToMessageId: string; transcriptPath: string },
-  ): Promise<{ sessionId: string }>;
+  ): Promise<{ sessionId: string; discard?: () => Promise<void> }>;
 }
 
-// On its own, the SDK looks for the session under the daemon's CLAUDE_CONFIG_DIR, while a
-// provider can point Claude Code at another one. Forking through a store rooted at the
-// transcript's folder reads the session where Claude Code wrote it and writes the fork beside it.
-export const realClaudeRewindSdk: ClaudeRewindSdk = {
-  forkSession: (sessionId, options) =>
-    claudeForkSession(sessionId, {
-      upToMessageId: options.upToMessageId,
-      sessionStore: projectFolderSessionStore(path.dirname(options.transcriptPath)),
-    }),
-};
+// The SDK needs the transcript graph in memory to resolve turns, branches and compactions.
+// Leave large message bodies on disk and bring back only the records the SDK actually kept.
+const sourceLocation = Symbol("Claude transcript source");
+type ForkEntry = SessionStoreEntry & { [sourceLocation]?: RecordLocation };
 
-function projectFolderSessionStore(projectFolder: string): SessionStore {
-  const transcriptPath = (sessionId: string) => path.join(projectFolder, `${sessionId}.jsonl`);
-  return {
-    async load({ sessionId }) {
-      let text: string;
-      try {
-        text = await readFile(transcriptPath(sessionId), "utf8");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-        throw error;
-      }
-      return parseTranscriptEntries(text);
-    },
-    async append({ sessionId }, entries) {
-      const lines = entries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
-      await appendFile(transcriptPath(sessionId), lines, "utf8");
-    },
-  };
-}
-
-function parseTranscriptEntries(text: string): SessionStoreEntry[] {
-  const entries: SessionStoreEntry[] = [];
-  for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      // Skip a line that is not JSON, as the SDK's own transcript reader does.
+async function loadForkIndex(
+  file: string,
+  source: FileHandle,
+  snapshots: SessionStoreEntry[],
+): Promise<ForkEntry[]> {
+  const entries: ForkEntry[] = [];
+  let hasPrompt = false;
+  for await (const { entry, location } of locatedRecords(file, source)) {
+    const content = entry.message?.content;
+    if (!isSessionStoreEntry(entry)) continue;
+    if (entry.type === "file-history-snapshot") {
+      snapshots.push(entry);
       continue;
     }
-    if (isSessionStoreEntry(parsed)) entries.push(parsed);
+    // Request traces can duplicate gigabytes of payload. They aren't SDK fork records.
+    if (entry.type.startsWith("api-request")) continue;
+    const isPrompt =
+      !hasPrompt &&
+      entry.type === "user" &&
+      !entry.isMeta &&
+      !entry.isCompactSummary &&
+      !(Array.isArray(content) && content.some((block) => block?.type === "tool_result"));
+    if (isPrompt) hasPrompt = true;
+    if ((entry.type === "user" || entry.type === "assistant") && location.length > 4096) {
+      const {
+        message,
+        toolUseResult: _result,
+        tool_use_result: _legacyResult,
+        ...metadata
+      } = entry;
+      // The SDK derives a title from the first human prompt, skipping tool results.
+      entries.push({ ...metadata, ...(isPrompt && { message }), [sourceLocation]: location });
+    } else {
+      entries.push(entry);
+    }
   }
   return entries;
 }
+
+async function* forkLines(source: FileHandle, entries: readonly ForkEntry[]) {
+  let batch = "";
+  for (const entry of entries) {
+    const location = entry[sourceLocation];
+    let record: SessionStoreEntry = entry;
+    if (location) {
+      const bytes = await readRecordWindow(source, Buffer.allocUnsafe(location.length), location);
+      const original = parseRecord(bytes.toString("utf8"));
+      if (!isSessionStoreEntry(original) || original.uuid !== forkSourceId(entry)) {
+        throw new Error("Claude transcript changed during rewind");
+      }
+      record = { ...original, ...entry };
+    }
+    if (record.type === "user" && !record.paseoOriginalMessageId) {
+      // Paseo keeps the submitted prompt id when Claude replaces all ids in a fork.
+      record = { ...record, paseoOriginalMessageId: forkSourceId(entry) };
+    }
+    batch += JSON.stringify(record) + "\n";
+    if (batch.length >= 128 * 1024) {
+      yield batch;
+      batch = "";
+    }
+  }
+  if (batch) yield batch;
+}
+
+async function writeFork(
+  file: string,
+  source: FileHandle,
+  entries: readonly ForkEntry[],
+  initial: Stats,
+) {
+  const temporary = file + "." + randomUUID() + ".tmp";
+  const output = await open(temporary, "wx", 0o600);
+  try {
+    try {
+      for await (const batch of forkLines(source, entries)) {
+        await output.writeFile(batch);
+      }
+      await output.sync();
+    } finally {
+      await output.close();
+    }
+    const current = await source.stat();
+    if (initial.size !== current.size || initial.mtimeMs !== current.mtimeMs) {
+      throw new Error("Claude transcript changed during rewind");
+    }
+    // Publishing with link cannot replace an existing transcript, even in a race.
+    const written = await stat(temporary);
+    await link(temporary, file);
+    return async () => {
+      // A rejected file rewind must not leave a second, unused session in the project.
+      const fork = await stat(file);
+      if (
+        fork.dev === written.dev &&
+        fork.ino === written.ino &&
+        fork.size === written.size &&
+        fork.mtimeMs === written.mtimeMs
+      ) {
+        await unlink(file);
+        return true;
+      }
+      return false;
+    };
+  } finally {
+    await unlink(temporary);
+  }
+}
+
+// Respect provider-specific CLAUDE_CONFIG_DIRs and keep the same source descriptor for both passes.
+export const realClaudeRewindSdk: ClaudeRewindSdk = {
+  async forkSession(sessionId, { transcriptPath, upToMessageId }) {
+    if (
+      !/^[a-f0-9-]+$/i.test(sessionId) ||
+      path.basename(transcriptPath) !== sessionId + ".jsonl"
+    ) {
+      throw new Error("Invalid Claude rewind transcript");
+    }
+    const source = await open(transcriptPath, "r");
+    try {
+      const initial = await source.stat();
+      const snapshots: SessionStoreEntry[] = [];
+      let discard: (() => Promise<void>) | undefined;
+      const sessionStore: SessionStore = {
+        async load(key) {
+          if (key.sessionId !== sessionId) return null;
+          return loadForkIndex(transcriptPath, source, snapshots);
+        },
+        async append(key, entries) {
+          if (key.sessionId === sessionId || !/^[a-f0-9-]+$/i.test(key.sessionId)) {
+            throw new Error("Invalid Claude fork id");
+          }
+          const file = path.join(path.dirname(transcriptPath), key.sessionId + ".jsonl");
+          const history = await copyForkCheckpoints({
+            sessionId,
+            transcriptPath,
+            forkId: key.sessionId,
+            snapshots,
+            entries,
+          });
+          try {
+            const removeFork = await writeFork(
+              file,
+              source,
+              [...entries, ...history.checkpoints],
+              initial,
+            );
+            discard = async () => {
+              if (await removeFork()) await history.discard();
+            };
+          } catch (error) {
+            await history.discard();
+            throw error;
+          }
+        },
+      };
+      const fork = await claudeForkSession(sessionId, { upToMessageId, sessionStore });
+      return { sessionId: fork.sessionId, discard };
+    } finally {
+      await source.close();
+    }
+  },
+};
 
 function isSessionStoreEntry(value: unknown): value is SessionStoreEntry {
   return (
@@ -126,6 +256,7 @@ export async function revertClaudeConversation(input: {
   transcriptPath: string | null;
   messageId: string;
   resolveMessageId?: (messageId: string) => string | Promise<string>;
+  beforeSwitch?: () => Promise<void>;
   setSessionId: (sessionId: string) => void | Promise<void>;
 }): Promise<void> {
   if (!input.sessionId || !input.transcriptPath) {
@@ -136,34 +267,46 @@ export async function revertClaudeConversation(input: {
     upToMessageId: messageId,
     transcriptPath: input.transcriptPath,
   });
+  try {
+    await input.beforeSwitch?.();
+  } catch (error) {
+    try {
+      await fork.discard?.();
+    } catch (cleanupError) {
+      throw new Error(
+        "File rewind failed and the unused fork could not be removed: " + String(error),
+        { cause: cleanupError },
+      );
+    }
+    throw error;
+  }
   await input.setSessionId(fork.sessionId);
 }
 
 export async function revertClaudeFiles(input: {
+  dryRun?: boolean;
   query: Query;
   messageId: string;
   resolveMessageId?: (messageId: string) => string | Promise<string>;
 }): Promise<void> {
   const messageId = (await input.resolveMessageId?.(input.messageId)) ?? input.messageId;
-  const result = await input.query.rewindFiles(messageId, { dryRun: false });
+  const result = await input.query.rewindFiles(messageId, { dryRun: input.dryRun ?? false });
   if (!result.canRewind) {
     throw new Error(result.error ?? `No file checkpoint found for message ${messageId}`);
   }
+  if (
+    "skippedLinks" in result &&
+    typeof result.skippedLinks === "number" &&
+    result.skippedLinks > 0
+  ) {
+    throw new Error("Claude skipped one or more tracked files. Check your files before retrying.");
+  }
 }
 
-export async function revertClaudeConversationAndFiles(input: {
-  sdk: ClaudeRewindSdk;
-  query: Query;
-  sessionId: string | null;
-  transcriptPath: string | null;
-  messageId: string;
-  resolveMessageId?: (messageId: string) => string | Promise<string>;
-  setSessionId: (sessionId: string) => void | Promise<void>;
-}): Promise<void> {
-  await revertClaudeFiles({
-    query: input.query,
-    messageId: input.messageId,
-    resolveMessageId: input.resolveMessageId,
-  });
-  await revertClaudeConversation(input);
+export async function prepareClaudeFileRewind(
+  query: Query,
+  messageId: string,
+): Promise<() => Promise<void>> {
+  await revertClaudeFiles({ query, messageId, dryRun: true });
+  return () => revertClaudeFiles({ query, messageId });
 }
