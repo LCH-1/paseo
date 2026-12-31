@@ -1,3 +1,4 @@
+import type { ClaudeRewindProfile } from "./rewind-profiles.js";
 import { createReadStream } from "node:fs";
 import {
   copyForkCheckpoints,
@@ -22,7 +23,7 @@ export interface ClaudeRewindSdk {
   verifyFileCheckpoint?: typeof verifyFileCheckpoint;
   forkSession(
     sessionId: string,
-    options: { upToMessageId: string; transcriptPath: string },
+    options: { upToMessageId: string; transcriptPath: string; profile?: ClaudeRewindProfile },
   ): Promise<{
     sessionId: string;
     snapshots?: readonly SessionStoreEntry[];
@@ -146,7 +147,7 @@ async function writeFork(
 // Respect provider-specific CLAUDE_CONFIG_DIRs and keep the same source descriptor for both passes.
 export const realClaudeRewindSdk: ClaudeRewindSdk = {
   verifyFileCheckpoint,
-  async forkSession(sessionId, { transcriptPath, upToMessageId }) {
+  async forkSession(sessionId, { transcriptPath, upToMessageId, profile }) {
     if (
       !/^[a-f0-9-]+$/i.test(sessionId) ||
       path.basename(transcriptPath) !== sessionId + ".jsonl"
@@ -169,6 +170,7 @@ export const realClaudeRewindSdk: ClaudeRewindSdk = {
           }
           const file = path.join(path.dirname(transcriptPath), key.sessionId + ".jsonl");
           const history = await copyForkCheckpoints({
+            profile,
             sessionId,
             transcriptPath,
             forkId: key.sessionId,
@@ -257,6 +259,7 @@ export async function findSteeredMessageParent(
 }
 
 export async function revertClaudeConversation(input: {
+  profile?: ClaudeRewindProfile;
   sdk: ClaudeRewindSdk;
   sessionId: string | null;
   transcriptPath: string | null;
@@ -272,6 +275,7 @@ export async function revertClaudeConversation(input: {
   const fork = await input.sdk.forkSession(input.sessionId, {
     upToMessageId: messageId,
     transcriptPath: input.transcriptPath,
+    ...(input.profile ? { profile: input.profile } : {}),
   });
   try {
     await input.beforeSwitch?.(fork.snapshots);
@@ -312,16 +316,29 @@ export async function revertClaudeFiles(input: {
 export async function prepareClaudeFileRewind(
   query: Query,
   messageId: string,
-  source: { sdk: ClaudeRewindSdk; sessionId: string | null; transcriptPath: string | null },
+  source: {
+    profile?: ClaudeRewindProfile;
+    sdk: ClaudeRewindSdk;
+    sessionId: string | null;
+    transcriptPath: string | null;
+  },
 ): Promise<(snapshots?: readonly SessionStoreEntry[]) => Promise<void>> {
-  await revertClaudeFiles({ query, messageId, dryRun: true });
+  const preview = () => revertClaudeFiles({ query, messageId, dryRun: true });
+  const verify = source.sdk.verifyFileCheckpoint;
+  if (!source.profile || !verify) await preview();
   return async (snapshots) => {
-    await source.sdk.verifyFileCheckpoint?.({
-      sessionId: source.sessionId,
-      transcriptPath: source.transcriptPath,
-      messageId,
-      snapshots,
-    });
-    await revertClaudeFiles({ query, messageId });
+    const apply = () => revertClaudeFiles({ query, messageId });
+    if (!verify) return apply();
+    await verify(
+      {
+        sessionId: source.sessionId,
+        transcriptPath: source.transcriptPath,
+        profile: source.profile,
+        messageId,
+        snapshots,
+      },
+      apply,
+      source.profile ? preview : undefined,
+    );
   };
 }

@@ -110,6 +110,7 @@ import {
   revertClaudeFiles,
   type ClaudeRewindSdk,
 } from "./rewind.js";
+import { claudeRewindProfile } from "./rewind-profiles.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
 import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
 import {
@@ -3786,6 +3787,7 @@ class ClaudeAgentSession implements AgentSession {
           this.resolveClaudeMessageId(messageId),
           {
             sdk: this.rewindSdk,
+            profile: claudeRewindProfile(this.harnessEnvironment),
             sessionId: this.claudeSessionId,
             transcriptPath: this.claudeSessionId
               ? await this.resolveHistoryPath(this.claudeSessionId)
@@ -3808,6 +3810,7 @@ class ClaudeAgentSession implements AgentSession {
     try {
       await revertClaudeConversation({
         sdk: this.rewindSdk,
+        profile: includeFiles ? claudeRewindProfile(this.harnessEnvironment) : undefined,
         sessionId: currentSessionId,
         transcriptPath: currentSessionId ? await this.resolveHistoryPath(currentSessionId) : null,
         messageId: target.messageId,
