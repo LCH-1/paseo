@@ -7,6 +7,7 @@ import { type HostProjectListItem } from "@/projects/host-project-model";
 import type { PendingCreateAttempt } from "@/stores/create-flow-store";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import { getRunningAgentFamilies } from "@/subagents/activity";
+import { isWorkspaceRootAgent } from "@/subagents/workspace-root-policy";
 import type {
   WorkspaceStructureHostPlacement,
   WorkspaceStructureProject,
@@ -95,6 +96,7 @@ interface SidebarWorkspaceSessionSource {
 }
 
 type ProviderSubagents = ReadonlyMap<string, ProviderSubagentDescriptorPayload>;
+const EMPTY_PROVIDER_SUBAGENTS: ProviderSubagents = new Map();
 const activityByRunningFamily = new WeakMap<
   ReadonlySet<string>,
   WeakMap<Map<string, WorkspaceAgentActivity>, Map<string, WorkspaceAgentActivity>>
@@ -106,8 +108,13 @@ function workspaceActivityWithRunningFamilies(
   descriptors: ProviderSubagents | undefined,
 ): Map<string, WorkspaceAgentActivity> {
   const { agents, workspaceAgentActivity } = session;
-  if (!agents || !descriptors?.size) return workspaceAgentActivity;
-  const running = getRunningAgentFamilies(agents, descriptors, serverId);
+  if (!agents?.size) return workspaceAgentActivity;
+  // The agent directory can report active children before the provider's first snapshot.
+  const running = getRunningAgentFamilies(
+    agents,
+    descriptors ?? EMPTY_PROVIDER_SUBAGENTS,
+    serverId,
+  );
   if (!running.size) return workspaceAgentActivity;
   let byActivity = activityByRunningFamily.get(running);
   if (!byActivity) {
@@ -119,8 +126,11 @@ function workspaceActivityWithRunningFamilies(
 
   let result = workspaceAgentActivity;
   for (const agentId of running) {
-    const workspaceId = agents.get(agentId)?.workspaceId;
-    if (!workspaceId) continue;
+    const agent = agents.get(agentId);
+    if (!agent?.workspaceId || agent.background) continue;
+    const parent = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;
+    if (!isWorkspaceRootAgent(agent, parent)) continue;
+    const workspaceId = agent.workspaceId;
     const activity = result.get(workspaceId);
     if (activity && aggregateSidebarStateBuckets([activity.status, "running"]) !== "running") {
       continue;

@@ -1043,6 +1043,69 @@ describe("workspace tab status", () => {
   );
 });
 
+describe("workspace activity without provider descriptors", () => {
+  const idleWorkspace = projectWorkspace("ws-1", "done");
+  const root = agent({ id: "root", workspaceId: idleWorkspace.id, status: "idle" });
+  const child = {
+    ...agent({
+      id: "child",
+      parentAgentId: root.id,
+      workspaceId: idleWorkspace.id,
+      status: "running",
+    }),
+    background: true,
+  };
+
+  function statuses(
+    members: Agent[],
+    providerSubagents?: Map<string, ProviderSubagentDescriptorPayload>,
+  ) {
+    const session = {
+      ...sessionWith({ workspaces: [idleWorkspace], agents: members }),
+      agents: new Map(members.map((member) => [member.id, member])),
+    };
+    const sessions = { srv: session };
+    const placements = [workspacePlacement({ workspaceId: idleWorkspace.id })];
+    const selected = selectSidebarWorkspaceSessions(sessions, ["srv"], providerSubagents);
+    const rows = buildSidebarWorkspaceEntries({ placements, sessions: selected });
+    return [
+      rows.get("srv:" + idleWorkspace.id)?.statusBucket,
+      selectSidebarWorkspaceStatus({
+        serverId: "srv",
+        workspaceId: idleWorkspace.id,
+        session,
+        providerSubagents,
+      }),
+      deriveProjectStatusBucket({ workspaces: placements, sessions, providerSubagents }),
+    ];
+  }
+
+  it("tracks the last live descendant before the provider directory arrives", () => {
+    const finished = { ...child, turn: root.turn, status: root.status };
+    const nested = { ...child, id: "grandchild", parentAgentId: child.id };
+    expect(statuses([root, child])).toEqual(["running", "running", "running"]);
+    expect(statuses([root, finished, nested], new Map())).toEqual([
+      "running",
+      "running",
+      "running",
+    ]);
+    expect(statuses([root, finished], new Map())).toEqual(["done", "done", "done"]);
+  });
+
+  it("does not promote archived, orphaned or unrelated work", () => {
+    const inactive = ["done", "done", "done"];
+    expect(statuses([root, { ...child, archivedAt: new Date(1) }])).toEqual(inactive);
+    expect(statuses([root, { ...child, parentAgentId: "missing", background: false }])).toEqual(
+      inactive,
+    );
+    expect(statuses([root, { ...child, workspaceId: "ws-2", background: false }])).toEqual(
+      inactive,
+    );
+    expect(statuses([root, { ...child, serverId: "other" }])).toEqual(inactive);
+    expect(statuses([root, { ...child, parentAgentId: null }])).toEqual(inactive);
+  });
+});
+
 describe("deriveProjectStatusBucket", () => {
   it("shows running Claude background work in default workspace rows and collapsed projects", () => {
     const idle = projectWorkspace("ws-1", "done");
