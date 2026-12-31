@@ -1,4 +1,4 @@
-import { constants as bufferConstants } from "node:buffer";
+import { constants as bufferConstants, isUtf8 } from "node:buffer";
 import type { FileHandle } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
@@ -23,6 +23,7 @@ export interface RecordLocation {
 export async function* locatedRecords(
   file: string,
   fd: FileHandle,
+  invalidRecordError?: Error,
 ): AsyncGenerator<{ entry: TranscriptEntry; location: RecordLocation }> {
   const stat = await fd.stat();
   // Opening a directory succeeds on some platforms; it must never look like empty history.
@@ -37,11 +38,13 @@ export async function* locatedRecords(
   let offset = 0;
   let pieces: Buffer[] = [];
   let length = 0;
-  let oversized = false;
   while (remaining > 0) {
     const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, remaining));
     const { bytesRead: count } = await fd.read(buffer, 0, buffer.length, null);
-    if (count === 0) break;
+    if (count === 0) {
+      if (invalidRecordError) throw invalidRecordError;
+      break;
+    }
     remaining -= count;
     let sliceStartedAt = performance.now();
     let start = 0;
@@ -52,9 +55,11 @@ export async function* locatedRecords(
         sliceStartedAt = performance.now();
       }
       length += end - start;
-      if (!oversized && length <= bufferConstants.MAX_STRING_LENGTH) {
+      if (invalidRecordError && length > bufferConstants.MAX_STRING_LENGTH)
+        throw invalidRecordError;
+      if (length <= bufferConstants.MAX_STRING_LENGTH) {
         pieces.push(buffer.subarray(start, end));
-        const entry = parseRecordBuffer({ pieces, length });
+        const entry = parseRecordBuffer({ pieces, length }, invalidRecordError);
         if (entry) {
           yield {
             entry,
@@ -66,27 +71,28 @@ export async function* locatedRecords(
             },
           };
         }
+      } else if (invalidRecordError) {
+        throw invalidRecordError;
       }
       offset += length + 1;
       pieces = [];
       length = 0;
-      oversized = false;
       start = end + 1;
     }
     if (start < count) {
       length += count - start;
       // A single JSONL line longer than V8's max string length can never be parsed; drop its
       // buffered slices immediately while tracking byte length so subsequent line offsets stay exact.
-      if (oversized || length > bufferConstants.MAX_STRING_LENGTH) {
-        oversized = true;
+      if (length > bufferConstants.MAX_STRING_LENGTH) {
+        if (invalidRecordError) throw invalidRecordError;
         pieces = [];
       } else {
         pieces.push(buffer.subarray(start, count));
       }
     }
   }
-  if (!oversized && length > 0 && length <= bufferConstants.MAX_STRING_LENGTH) {
-    const entry = parseRecordBuffer({ pieces, length });
+  if (length > 0 && length <= bufferConstants.MAX_STRING_LENGTH) {
+    const entry = parseRecordBuffer({ pieces, length }, invalidRecordError);
     if (entry) {
       yield {
         entry,
@@ -116,19 +122,24 @@ export async function readRecordWindow(
   return buffer.subarray(0, read);
 }
 
-function parseRecordBuffer(input: {
-  pieces: readonly Buffer[];
-  length: number;
-}): TranscriptEntry | null {
-  try {
-    const line =
-      input.pieces.length === 1
-        ? input.pieces[0]!.toString("utf8")
-        : Buffer.concat(input.pieces, input.length).toString("utf8");
-    return parseRecord(line);
-  } catch {
-    return null;
+function parseRecordBuffer(
+  input: { pieces: readonly Buffer[]; length: number },
+  invalidRecordError?: Error,
+): TranscriptEntry | null {
+  const bytes =
+    input.pieces.length === 1 ? input.pieces[0]! : Buffer.concat(input.pieces, input.length);
+  if (invalidRecordError && !isUtf8(bytes)) throw invalidRecordError;
+  const line = bytes.toString("utf8");
+  const entry = parseRecord(line);
+  // Replay tolerates damaged lines. A torn write can hide a newer checkpoint on rewind.
+  if (
+    invalidRecordError &&
+    !entry &&
+    (line.trimStart().startsWith("{") || line.includes('"file-history-snapshot"'))
+  ) {
+    throw invalidRecordError;
   }
+  return entry;
 }
 
 export function parseRecord(line: string): TranscriptEntry | null {

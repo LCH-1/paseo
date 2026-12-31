@@ -8,6 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -20,6 +21,7 @@ import {
   revertClaudeFiles,
   realClaudeRewindSdk,
 } from "./rewind.js";
+import { rewindRecords } from "./rewind-checkpoints.js";
 import { FakeClaudeSdk } from "./test-rewind-claude-sdk.js";
 
 describe("Claude rewind", () => {
@@ -356,6 +358,75 @@ describe("Claude rewind against the Claude SDK", () => {
       }
       await fork.discard!();
       expect(readdirSync(project)).toEqual([sessionId + ".jsonl"]);
+    },
+  );
+
+  test("refuses a checkpoint if Claude appends an update during verification", async () => {
+    tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-race-"));
+    const file = path.join(tempRoot, randomUUID() + ".jsonl");
+    const messageId = randomUUID();
+    const row = {
+      type: "file-history-snapshot",
+      messageId,
+      snapshot: { messageId, trackedFileBackups: {} },
+    };
+    writeFileSync(file, JSON.stringify(row) + "\n");
+    const source = await open(file, "r");
+    try {
+      const records = rewindRecords(file, source);
+      expect((await records.next()).done).toBe(false);
+      writeFileSync(file, JSON.stringify({ ...row, isSnapshotUpdate: true }) + "\n", { flag: "a" });
+      await expect(records.next()).rejects.toThrow("No file checkpoint found");
+    } finally {
+      await source.close();
+    }
+  });
+
+  test.each(["partial-tail", "partial-line", "invalid-utf8", "missing-id", "conflicting-id"])(
+    "refuses a damaged checkpoint before a first or repeated rewind (%s)",
+    async (damage) => {
+      tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-damaged-"));
+      const project = path.join(tempRoot, "projects", "repo");
+      const sessionId = randomUUID();
+      const messageId = randomUUID();
+      const reply = randomUUID();
+      const transcriptPath = path.join(project, sessionId + ".jsonl");
+      mkdirSync(project, { recursive: true });
+      const created = { backupFileName: null };
+      const original = {
+        type: "file-history-snapshot",
+        messageId,
+        snapshot: { messageId, trackedFileBackups: { "a.txt": created } },
+      };
+      let updatedId: string | undefined = messageId;
+      if (damage === "missing-id") updatedId = undefined;
+      if (damage === "conflicting-id") updatedId = reply;
+      let update = JSON.stringify({
+        ...original,
+        messageId: updatedId,
+        isSnapshotUpdate: true,
+        snapshot: { messageId, trackedFileBackups: { "a.txt": created, "b.txt": created } },
+      });
+      writeTranscript(transcriptPath, sessionId, [
+        { type: "user", uuid: messageId, parentUuid: null, text: "kept" },
+        JSON.stringify(original),
+        { type: "assistant", uuid: reply, parentUuid: messageId, text: "reply" },
+      ]);
+      if (damage === "partial-line") update = update.slice(0, -3) + "\r\n{}\n";
+      if (damage === "partial-tail") update = update.slice(0, -3);
+      const broken = Buffer.from(update);
+      if (damage === "invalid-utf8") broken[broken.indexOf("b.txt")] = 0xff;
+      const data = Buffer.concat([readFileSync(transcriptPath), Buffer.from("\n"), broken]);
+      writeFileSync(transcriptPath, data);
+
+      await expect(
+        realClaudeRewindSdk.verifyFileCheckpoint!({ transcriptPath, sessionId, messageId }),
+      ).rejects.toThrow("No file checkpoint found");
+      await expect(
+        realClaudeRewindSdk.forkSession(sessionId, { transcriptPath, upToMessageId: reply }),
+      ).rejects.toThrow("No file checkpoint found");
+      expect(readdirSync(project)).toEqual([sessionId + ".jsonl"]);
+      expect(readFileSync(transcriptPath).equals(data)).toBe(true);
     },
   );
 

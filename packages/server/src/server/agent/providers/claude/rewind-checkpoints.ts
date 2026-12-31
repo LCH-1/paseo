@@ -1,5 +1,14 @@
 import { constants } from "node:fs";
-import { access, copyFile, lstat, mkdir, open, rmdir, unlink } from "node:fs/promises";
+import {
+  access,
+  copyFile,
+  lstat,
+  mkdir,
+  open,
+  rmdir,
+  unlink,
+  type FileHandle,
+} from "node:fs/promises";
 import path from "node:path";
 import type { SessionStoreEntry } from "@anthropic-ai/claude-agent-sdk";
 import { locatedRecords } from "./transcript-records.js";
@@ -38,11 +47,30 @@ async function inspect(file: string) {
   }
 }
 
+// The materialized fork and the direct first-turn path must reject the same damage.
+// Otherwise an unreadable update makes an earlier, incomplete checkpoint look current.
+export async function* rewindRecords(file: string, source: FileHandle) {
+  const corrupt = new Error("No file checkpoint found in incomplete Claude history");
+  const initial = await source.stat();
+  for await (const record of locatedRecords(file, source, corrupt)) {
+    const { entry } = record;
+    if (entry.type === "file-history-snapshot") {
+      const id = entry.messageId;
+      if (typeof id !== "string" || !id.trim() || object(entry.snapshot)?.messageId !== id) {
+        throw corrupt;
+      }
+    }
+    yield record;
+  }
+  const current = await source.stat();
+  if (current.size !== initial.size || current.mtimeMs !== initial.mtimeMs) throw corrupt;
+}
+
 async function readCheckpoint(file: string, messageId: string) {
   const source = await open(file, "r");
   try {
     let latest: Record<string, unknown> | undefined;
-    for await (const { entry } of locatedRecords(file, source)) {
+    for await (const { entry } of rewindRecords(file, source)) {
       const row = object(entry);
       if (row?.type === "file-history-snapshot" && row.messageId === messageId) {
         latest = object(row.snapshot);

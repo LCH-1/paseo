@@ -1,14 +1,14 @@
 import { createReadStream } from "node:fs";
-import { copyForkCheckpoints, forkSourceId, verifyFileCheckpoint } from "./rewind-checkpoints.js";
+import {
+  copyForkCheckpoints,
+  forkSourceId,
+  rewindRecords,
+  verifyFileCheckpoint,
+} from "./rewind-checkpoints.js";
 import { randomUUID } from "node:crypto";
 import type { Stats } from "node:fs";
 import { link, open, stat, unlink, type FileHandle } from "node:fs/promises";
-import {
-  locatedRecords,
-  parseRecord,
-  readRecordWindow,
-  type RecordLocation,
-} from "./transcript-records.js";
+import { parseRecord, readRecordWindow, type RecordLocation } from "./transcript-records.js";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import {
@@ -42,7 +42,7 @@ async function loadForkIndex(
 ): Promise<ForkEntry[]> {
   const entries: ForkEntry[] = [];
   let hasPrompt = false;
-  for await (const { entry, location } of locatedRecords(file, source)) {
+  for await (const { entry, location } of rewindRecords(file, source)) {
     const content = entry.message?.content;
     if (!isSessionStoreEntry(entry)) continue;
     if (entry.type === "file-history-snapshot") {
