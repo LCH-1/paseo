@@ -40,11 +40,22 @@ export function useAggregatedAgents(options?: {
   );
   const serverIds = useMemo(() => daemons.map((daemon) => daemon.serverId), [daemons]);
   useAllDirectoryDemand({ serverIds, enabled: demand });
-  const runtimeVersion = useSyncExternalStore(
-    (onStoreChange) => runtime.subscribeAll(onStoreChange),
-    () => runtime.getVersion(),
-    () => runtime.getVersion(),
+  // Connection events only affect the loading flags. Keep them out of the
+  // directory projection so an unchanged fleet is never re-sorted on a ping.
+  const subscribe = useCallback(
+    (notify: () => void) => (demand ? runtime.subscribeAll(notify) : () => {}),
+    [demand, runtime],
   );
+  const loading = useCallback(
+    () =>
+      demand &&
+      serverIds.some((serverId) => {
+        const status = runtime.getSnapshot(serverId)?.agentDirectoryStatus ?? "initial_loading";
+        return status === "initial_loading" || status === "revalidating";
+      }),
+    [demand, runtime, serverIds],
+  );
+  const isLoading = useSyncExternalStore(subscribe, loading, loading);
 
   // The caller has said it does not need the directory, so stay off the agent maps entirely:
   // every map change otherwise re-renders this hook and rebuilds the whole list for a surface
@@ -74,18 +85,11 @@ export function useAggregatedAgents(options?: {
   // and order, so callers using reference equality skip re-renders entirely.
   const prevSortedRef = useRef<AggregatedAgent[]>([]);
 
-  const result = useMemo(() => {
-    // runtimeVersion is referenced so the memo recomputes when runtime state changes.
-    void runtimeVersion;
+  const sortedAgents = useMemo(() => {
     if (!demand) {
       prevAgentsRef.current = new Map();
       prevSortedRef.current = NO_AGENTS;
-      return {
-        agents: NO_AGENTS,
-        isLoading: false,
-        isInitialLoad: false,
-        isRevalidating: false,
-      };
+      return NO_AGENTS;
     }
     const allAgents: AggregatedAgent[] = [];
     const serverLabelById = new Map(
@@ -166,29 +170,14 @@ export function useAggregatedAgents(options?: {
         ? prevSorted
         : allAgents;
     prevSortedRef.current = stableAgents;
-
-    // Check if we have any cached data
-    const hasAnyData = stableAgents.length > 0;
-
-    // Align list loading with the runtime directory-sync machine.
-    const isLoading = daemons.some((daemon) => {
-      const status =
-        runtime.getSnapshot(daemon.serverId)?.agentDirectoryStatus ?? "initial_loading";
-      return status === "initial_loading" || status === "revalidating";
-    });
-    const isInitialLoad = isLoading && !hasAnyData;
-    const isRevalidating = isLoading && hasAnyData;
-
-    return {
-      agents: stableAgents,
-      isLoading,
-      isInitialLoad,
-      isRevalidating,
-    };
-  }, [daemons, demand, descriptors, includeArchived, runtime, runtimeVersion, sessionAgents]);
+    return stableAgents;
+  }, [daemons, demand, descriptors, includeArchived, sessionAgents]);
 
   return {
-    ...result,
+    agents: sortedAgents,
+    isLoading,
+    isInitialLoad: isLoading && sortedAgents.length === 0,
+    isRevalidating: isLoading && sortedAgents.length > 0,
     refreshAll,
   };
 }
