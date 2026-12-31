@@ -1,5 +1,6 @@
 import { constants as bufferConstants, isUtf8 } from "node:buffer";
 import type { FileHandle } from "node:fs/promises";
+import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
 import type { ClaudeReplayEntry } from "./subagents/replay-source.js";
@@ -59,18 +60,8 @@ export async function* locatedRecords(
         throw invalidRecordError;
       if (length <= bufferConstants.MAX_STRING_LENGTH) {
         pieces.push(buffer.subarray(start, end));
-        const entry = parseRecordBuffer({ pieces, length }, invalidRecordError);
-        if (entry) {
-          yield {
-            entry,
-            location: {
-              file,
-              offset,
-              length,
-              timestamp: normalizeProviderReplayTimestamp(entry.timestamp),
-            },
-          };
-        }
+        const record = parseRecordBuffer({ pieces, length }, file, offset, invalidRecordError);
+        if (record) yield record;
       } else if (invalidRecordError) {
         throw invalidRecordError;
       }
@@ -92,18 +83,8 @@ export async function* locatedRecords(
     }
   }
   if (length > 0 && length <= bufferConstants.MAX_STRING_LENGTH) {
-    const entry = parseRecordBuffer({ pieces, length }, invalidRecordError);
-    if (entry) {
-      yield {
-        entry,
-        location: {
-          file,
-          offset,
-          length,
-          timestamp: normalizeProviderReplayTimestamp(entry.timestamp),
-        },
-      };
-    }
+    const record = parseRecordBuffer({ pieces, length }, file, offset, invalidRecordError);
+    if (record) yield record;
   }
 }
 
@@ -122,24 +103,86 @@ export async function readRecordWindow(
   return buffer.subarray(0, read);
 }
 
+function isInterruptedSignature(prefix: string): boolean {
+  if (!/,"signature":"[a-zA-Z0-9+/_=-]+$/.test(prefix)) return false;
+
+  // Close the fragment only to verify its shape. Never import the partial record.
+  const partial = parseRecord(prefix + '"}]}}');
+  const blocks = partial?.message?.content;
+  return (
+    partial !== null &&
+    partial.type === undefined &&
+    partial.uuid === undefined &&
+    partial.sessionId === undefined &&
+    partial.message?.role === "assistant" &&
+    Array.isArray(blocks) &&
+    blocks.length === 1 &&
+    blocks[0]?.type === "thinking"
+  );
+}
+
+// An interrupted Claude write can leave a partial signature directly before a complete
+// assistant record on the same line. Recover only that record, never a checkpoint or
+// prompt. The SDK may reread it by byte offset when writing a large fork.
+function interruptedAssistant(line: string, file: string) {
+  const marker = '{"parentUuid":';
+  if (
+    !line.startsWith(marker) ||
+    line.includes("file-history-snapshot") ||
+    line.includes("trackedFileBackups")
+  )
+    return null;
+  const cut = line.indexOf(marker, marker.length);
+  if (cut < 0) return null;
+  const prefix = line.slice(0, cut);
+  if (!isInterruptedSignature(prefix)) return null;
+
+  const entry = parseRecord(line.slice(cut));
+  if (
+    entry?.type !== "assistant" ||
+    entry.message?.role !== "assistant" ||
+    !Array.isArray(entry.message.content) ||
+    entry.message.content.length === 0 ||
+    typeof entry.uuid !== "string" ||
+    !entry.uuid ||
+    entry.sessionId !== path.basename(file, ".jsonl")
+  )
+    return null;
+  return { entry, skipped: Buffer.byteLength(prefix) };
+}
+
 function parseRecordBuffer(
   input: { pieces: readonly Buffer[]; length: number },
+  file: string,
+  offset: number,
   invalidRecordError?: Error,
-): TranscriptEntry | null {
+): { entry: TranscriptEntry; location: RecordLocation } | null {
   const bytes =
     input.pieces.length === 1 ? input.pieces[0]! : Buffer.concat(input.pieces, input.length);
   if (invalidRecordError && !isUtf8(bytes)) throw invalidRecordError;
   const line = bytes.toString("utf8");
-  const entry = parseRecord(line);
+  let entry = parseRecord(line);
+  let skipped = 0;
   // Replay tolerates damaged lines. A torn write can hide a newer checkpoint on rewind.
   if (
     invalidRecordError &&
     !entry &&
     (line.trimStart().startsWith("{") || line.includes('"file-history-snapshot"'))
   ) {
-    throw invalidRecordError;
+    const recovered = interruptedAssistant(line, file);
+    if (!recovered) throw invalidRecordError;
+    ({ entry, skipped } = recovered);
   }
-  return entry;
+  if (!entry) return null;
+  return {
+    entry,
+    location: {
+      file,
+      offset: offset + skipped,
+      length: input.length - skipped,
+      timestamp: normalizeProviderReplayTimestamp(entry.timestamp),
+    },
+  };
 }
 
 export function parseRecord(line: string): TranscriptEntry | null {

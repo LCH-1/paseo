@@ -382,6 +382,76 @@ describe("Claude rewind against the Claude SDK", () => {
     }
   });
 
+  test.each(["normal", "foreign", "checkpoint", "user", "truncated", "unrelated"])(
+    "handles a Claude write interrupted inside a signature (%s)",
+    async (kind) => {
+      tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-joined-"));
+      const sessionId = randomUUID();
+      const transcriptPath = path.join(tempRoot, sessionId + ".jsonl");
+      const user = randomUUID();
+      const assistant = randomUUID();
+      const request = {
+        type: "user",
+        uuid: user,
+        parentUuid: null,
+        sessionId,
+        message: { role: "user", content: "before" },
+      };
+      const message = {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: "한글", signature: "a".repeat(5000) }],
+      };
+      const broken = JSON.stringify({
+        parentUuid: randomUUID(),
+        isSidechain: false,
+        message,
+      }).slice(0, -5);
+      const reply = {
+        parentUuid: user,
+        isSidechain: false,
+        message,
+        type: "assistant",
+        uuid: assistant,
+        sessionId: kind === "foreign" ? randomUUID() : sessionId,
+      };
+      let prefix = broken;
+      if (kind === "checkpoint") prefix = '{"type":"file-history-snapshot","snapshot":';
+      if (kind === "unrelated") prefix = '{"unknown":';
+      let suffix = JSON.stringify(reply);
+      if (kind === "user")
+        suffix = JSON.stringify({
+          parentUuid: user,
+          type: "user",
+          message: request.message,
+          sessionId,
+          uuid: assistant,
+        });
+      if (kind === "truncated") suffix = suffix.slice(0, -1);
+      const content = JSON.stringify(request) + "\n" + prefix + suffix;
+      writeFileSync(transcriptPath, content);
+
+      const fork = realClaudeRewindSdk.forkSession(sessionId, {
+        transcriptPath,
+        upToMessageId: assistant,
+      });
+      if (kind === "normal") {
+        const result = await fork;
+        const rows = readFileSync(path.join(tempRoot, result.sessionId + ".jsonl"), "utf8")
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        expect(rows.map((row) => row.type)).toEqual(["user", "assistant", "custom-title"]);
+        expect(rows[1].message).toEqual(message);
+        expect(rows[1].forkedFrom.messageUuid).toBe(assistant);
+        await result.discard?.();
+      } else {
+        await expect(fork).rejects.toThrow("No file checkpoint found");
+      }
+      expect(readFileSync(transcriptPath, "utf8")).toBe(content);
+      expect(readdirSync(tempRoot)).toEqual([sessionId + ".jsonl"]);
+    },
+  );
+
   test.each(["partial-tail", "partial-line", "invalid-utf8", "missing-id", "conflicting-id"])(
     "refuses a damaged checkpoint before a first or repeated rewind (%s)",
     async (damage) => {
