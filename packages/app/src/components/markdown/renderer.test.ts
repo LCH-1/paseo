@@ -52,6 +52,86 @@ it("treats only a parsed path or code span as a link the author did not write", 
 });
 
 describe("shared Markdown source adaptation", () => {
+  it("renders Codex output citations with only the filename and the original file target", async () => {
+    const paths = [
+      "C:/Users/QA/output/AIDA1-4_KO_Final.zip",
+      "C:\\output\\교정본 (1) [최종].pdf",
+      "/tmp/한글 100%20 #1 & 사본.pdf",
+      "./reports/a_b.csv",
+      "/tmp/_temp_/자료[v1](final).pdf",
+      "/tmp/_draft_.zip",
+    ];
+    const source = paths
+      .map((path) => ':codex-file-citation{path="' + path + '" purpose="output"}')
+      .join("\n\n");
+    const prepared = prepareMarkdownSource(source, "/repo");
+    const rendered = prepared.render();
+    expect(rendered).not.toContain(":codex-file-citation");
+    expect(prepared.render()).toBe(rendered);
+    expect(fromMarkdown(rendered).children).toMatchObject(
+      paths.map((path) => ({
+        type: "paragraph",
+        children: [
+          { type: "link", children: [{ type: "text", value: path.split(/[\\/]/).at(-1) }] },
+        ],
+      })),
+    );
+    const tree = recognizeTextLinks(
+      await parseMarkdown(rendered, { latexMath: false }),
+      prepared.linkRecognition.text,
+      prepared.linkRecognition.inlineCode,
+    );
+    const targets: string[] = [];
+    function collect(node: ASTNode) {
+      if (node.type === "Link") {
+        const file = classifyAssistantFileLink(String(node.attributes?.url), {
+          workspaceRoot: "/repo",
+          explicitLink: true,
+          decodeHref: true,
+        });
+        if (file?.kind === "directFile") targets.push(file.target.path);
+      }
+      node.children?.forEach(collect);
+    }
+    collect(tree);
+    expect(targets).toEqual([
+      paths[0],
+      "C:/output/교정본 (1) [최종].pdf",
+      paths[2],
+      "/repo/reports/a_b.csv",
+      paths[4],
+      paths[5],
+    ]);
+  });
+
+  it("only adapts complete file citations in prose, including lists and tables", () => {
+    const marker = ':codex-file-citation{path="/tmp/report.pdf" purpose="output"}';
+    const examples = [
+      "~~~\n" + marker + "\n~~~",
+      "`" + marker + "`",
+      "[" + marker + "](https://example.org)",
+      "\\" + marker,
+      marker.slice(0, -1),
+      marker.replace("output", "unknown"),
+      marker.replace("/tmp/", "https://example.org/"),
+      marker.replace("/tmp/", "//server/"),
+      marker.replace("/tmp/", "file:///tmp/"),
+      marker.replace("report.pdf", ""),
+    ].join("\n\n");
+    expect(prepareMarkdownSource(examples, "/repo").render()).toBe(examples);
+    const mixed =
+      "- **" + marker + "** and " + marker + "\n\n| 파일 |\n| --- |\n| " + marker + " |";
+    const rendered = prepareMarkdownSource(mixed).render();
+    expect(rendered).not.toContain(":codex-file-citation");
+    expect(rendered.match(/\/tmp\/report\.pdf/g)).toHaveLength(3);
+  });
+
+  it("keeps Codex file citations inert in restricted overviews and math", () => {
+    const marker = ':codex-file-citation{path="/tmp/a.zip" purpose="output"}';
+    expect(prepareMarkdownSource(marker, "/repo", { destinations: "https" }).render()).toBe(marker);
+    expect(prepareMarkdownSource("$$\n" + marker + "\n$$").render()).toContain(marker);
+  });
+
   it("keeps paragraphs, fences and quotes together for the library", () => {
     const source = "First paragraph.\n\nSecond paragraph.\n\n```ts\nconst n = 1;\n```\n\n> Quote";
     expect(prepareMarkdownSource(source).render()).toBe(source);

@@ -2,7 +2,7 @@ import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { classifyAssistantFileLink } from "@/assistant-file-links";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
 import { normalizeMarkdownHtml } from "./html";
-import { adaptMarkdownMath, isOffsetInRanges } from "./math";
+import { adaptMarkdownMath, isOffsetInRanges, scanMarkdownMath } from "./math";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import type { AssistantFileLinkSource } from "@/assistant-file-links";
@@ -213,6 +213,64 @@ function mayLinkIntoWorkspace(source: string, workspaceRoot?: string): boolean {
   return source.includes(`${workspaceRoot}/`) || source.includes("\\");
 }
 
+const CODEX_FILE_CITATION =
+  /(?<![\\!]):codex-file-citation\{[ \t]*path="([^"\r\n\t<>|]+)"(?:[ \t]+purpose="output")?[ \t]*\}/g;
+
+function renderCodexFileCitations(source: string, workspaceRoot?: string): string {
+  if (!source.includes(":codex-file-citation{")) return source;
+
+  // Keep offsets and Markdown boundaries intact while treating filenames such as
+  // _draft_.zip or [v1](final).pdf as literal text. Only prose can introduce a link.
+  const masked = source.replace(
+    CODEX_FILE_CITATION,
+    (marker) => ":".padEnd(marker.length - 1, "x") + "}",
+  );
+  if (masked === source) return source;
+  const math = scanMarkdownMath(masked);
+  const chunks: string[] = [];
+  let cursor = 0;
+  function visit(node: Nodes) {
+    if (node.type === "link" || node.type === "linkReference") return;
+    if ("children" in node) node.children.forEach(visit);
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (node.type !== "text" || start === undefined || end === undefined) return;
+    for (const match of source.slice(start, end).matchAll(CODEX_FILE_CITATION)) {
+      const offset = start + match.index;
+      if (isOffsetInRanges(offset, math)) continue;
+      const link = formatCodexFileCitation(match[0], match[1], workspaceRoot);
+      chunks.push(source.slice(cursor, offset), link);
+      cursor = offset + match[0].length;
+    }
+  }
+  visit(fromMarkdown(masked));
+  return chunks.length ? chunks.join("") + source.slice(cursor) : source;
+}
+
+// A Codex output path is a literal filename, not an already URL-encoded Markdown href.
+function formatCodexFileCitation(marker: string, rawPath: string, workspaceRoot?: string): string {
+  const path = rawPath.replace(/\\{1,2}/g, "/");
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  if (
+    !name ||
+    name === "." ||
+    name === ".." ||
+    path !== path.trim() ||
+    path.startsWith("//") ||
+    rawPath.startsWith("\\") ||
+    (/^[a-z][\w+.-]*:/i.test(path) && !/^[a-z]:\/(?!\/)/i.test(path))
+  )
+    return marker;
+  const href = path.replace(/[\s%#?&]/g, encodeURIComponent);
+  const file = classifyAssistantFileLink(href, {
+    workspaceRoot,
+    decodeHref: true,
+    explicitLink: true,
+  });
+  if (file?.kind !== "directFile") return marker;
+  return "[" + escapeMarkdownText(name) + "](<" + href + ">)";
+}
+
 /** Preserve source spelling; adapt workspace images, spoiler delimiters, and entity text. */
 export function prepareMarkdownSource(
   source: string,
@@ -255,6 +313,9 @@ export function prepareMarkdownSource(
         options.forgeReferencePattern,
       );
   const edits: { start: number; end: number; text: string }[] = [];
+  // Convert after the other source edits so escaped brackets in filenames cannot become math.
+  const finish = (text: string) =>
+    httpsOnly ? text : renderCodexFileCitations(text, workspaceRoot);
   if (
     !source.includes("![") &&
     !source.includes("||") &&
@@ -266,7 +327,8 @@ export function prepareMarkdownSource(
     !(!httpsOnly && mayLinkIntoWorkspace(source, workspaceRoot)) &&
     !(httpsOnly && /\]|<[a-z]+:/i.test(source))
   ) {
-    return { images, ...metadata, render: () => source };
+    const rendered = finish(source);
+    return { images, ...metadata, render: () => rendered };
   }
 
   const definitions = new Map<string, { url: string; title?: string | null }>();
@@ -439,7 +501,7 @@ export function prepareMarkdownSource(
       for (const edit of replacements.sort((a, b) => b.start - a.start)) {
         result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
       }
-      return result;
+      return finish(result);
     },
   };
 }
