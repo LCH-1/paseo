@@ -1,6 +1,15 @@
 import { describe, expect, test } from "vitest";
 
-import { resolveRewindMenuItems } from "./use-rewind-capabilities";
+import { needsRewindUpgrade, resolveRewindMenuItems } from "./use-rewind-capabilities";
+
+test("never send a file-first Claude rewind to a legacy or not-yet-identified host", () => {
+  expect(needsRewindUpgrade("both", "claude", undefined)).toBe(true);
+  expect(needsRewindUpgrade("both", "claude", false)).toBe(true);
+  expect(needsRewindUpgrade("both", undefined, undefined)).toBe(true);
+  expect(needsRewindUpgrade("both", "claude", true)).toBe(false);
+  expect(needsRewindUpgrade("both", "opencode", undefined)).toBe(false);
+  expect(needsRewindUpgrade("conversation", "codex", undefined)).toBe(false);
+});
 
 describe("resolveRewindMenuItems", () => {
   test.each([false, true])(

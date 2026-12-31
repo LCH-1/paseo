@@ -1,7 +1,8 @@
 import { constants } from "node:fs";
-import { copyFile, lstat, mkdir, rmdir, unlink } from "node:fs/promises";
+import { access, copyFile, lstat, mkdir, open, rmdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import type { SessionStoreEntry } from "@anthropic-ai/claude-agent-sdk";
+import { locatedRecords } from "./transcript-records.js";
 
 function object(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === "object" && !Array.isArray(value))
@@ -34,6 +35,61 @@ async function inspect(file: string) {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
+  }
+}
+
+async function readCheckpoint(file: string, messageId: string) {
+  const source = await open(file, "r");
+  try {
+    let latest: Record<string, unknown> | undefined;
+    for await (const { entry } of locatedRecords(file, source)) {
+      const row = object(entry);
+      if (row?.type === "file-history-snapshot" && row.messageId === messageId) {
+        latest = object(row.snapshot);
+      }
+    }
+    return latest;
+  } finally {
+    await source.close();
+  }
+}
+
+// Claude Code can report success even when it restored only one of several files.
+// Validate every referenced backup in the active profile before allowing the write.
+export async function verifyFileCheckpoint(input: {
+  transcriptPath: string | null;
+  sessionId: string | null;
+  messageId: string;
+  snapshots?: readonly SessionStoreEntry[];
+}): Promise<void> {
+  const { transcriptPath, sessionId, messageId, snapshots } = input;
+  const missing = new Error("No file checkpoint found with all required backups");
+  if (
+    !transcriptPath ||
+    !sessionId ||
+    !/^[a-f0-9-]+$/i.test(sessionId) ||
+    path.basename(transcriptPath) !== sessionId + ".jsonl"
+  )
+    throw missing;
+  const projects = path.dirname(path.dirname(transcriptPath));
+  if (path.basename(projects) !== "projects") throw missing;
+  const checkpoint = snapshots
+    ? object(snapshots.findLast((row) => row.messageId === messageId)?.snapshot)
+    : await readCheckpoint(transcriptPath, messageId);
+  const names = checkpoint?.messageId === messageId && backupNames(checkpoint);
+  if (!names) throw missing;
+  // A checkpoint with only newly created files has no backup directory.
+  if (!names.length) return;
+  const history = path.join(path.dirname(projects), "file-history");
+  const from = path.join(history, sessionId);
+  if (!(await inspect(history))?.isDirectory() || !(await inspect(from))?.isDirectory()) {
+    throw missing;
+  }
+  for (const name of new Set(names)) {
+    const file = path.join(from, name);
+    const info = await inspect(file);
+    if (!info?.isFile() || info.nlink !== 1) throw missing;
+    await access(file, constants.R_OK);
   }
 }
 

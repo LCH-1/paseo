@@ -2490,6 +2490,8 @@ export const ko: TranslationResources = {
       both: "대화와 파일 되감기",
     },
     errors: {
+      hostUpdate:
+        "이 호스트는 대화와 파일을 안전하게 함께 복원하려면 Paseo 업데이트가 필요합니다. 변경한 내용은 없습니다.",
       missingCheckpoint: "파일 복원 지점을 찾지 못해 대화를 유지했습니다.",
       partialFiles: "일부 파일을 복원하지 못해 대화를 유지했습니다. 변경된 파일을 확인하세요.",
       failed: "에이전트를 되감지 못했습니다",

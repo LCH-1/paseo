@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/contexts/toast-context";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { RewindMode } from "./use-rewind-capabilities";
+import { needsRewindUpgrade, type RewindMode } from "./use-rewind-capabilities";
 import { useRewindComposerRestore } from "./composer-restore";
 import { useSessionStore } from "@/stores/session-store";
 import { shouldRestoreComposerForRewindMode } from "./rewind-mode";
@@ -41,6 +41,19 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
     mutationFn: async ({ mode }: RewindAgentInput) => {
       if (!input.client || !input.agentId || !input.messageId) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
+      }
+      const session = input.serverId
+        ? useSessionStore.getState().sessions[input.serverId]
+        : undefined;
+      const agent = session?.agents.get(input.agentId) ?? session?.agentDetails.get(input.agentId);
+      if (
+        needsRewindUpgrade(
+          mode,
+          agent?.provider,
+          input.client.getLastServerInfoMessage()?.features?.preparedClaudeRewind,
+        )
+      ) {
+        throw new Error(t("rewind.errors.hostUpdate"));
       }
       await input.client.rewindAgent(input.agentId, input.messageId, mode);
       // COMPAT(timelineRewindOperations): added in v0.18.0, remove after 2027-05-25. A daemon with

@@ -2500,6 +2500,8 @@ export const es: TranslationResources = {
       both: "Rebobinar conversaciones y archivos",
     },
     errors: {
+      hostUpdate:
+        "Actualiza Paseo en este host para restaurar la conversación y los archivos de forma segura. No se ha cambiado nada.",
       missingCheckpoint:
         "No se encontró un punto de restauración de archivos. Se conservó la conversación.",
       partialFiles:

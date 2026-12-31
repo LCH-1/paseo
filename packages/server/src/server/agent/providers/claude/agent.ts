@@ -3775,7 +3775,7 @@ class ClaudeAgentSession implements AgentSession {
     includeFiles: boolean,
   ): Promise<ConversationRewindCut> {
     let target: ClaudeConversationRewindTarget;
-    let restoreFiles: (() => Promise<void>) | undefined;
+    let restoreFiles: Awaited<ReturnType<typeof prepareClaudeFileRewind>> | undefined;
     try {
       await this.ensureHistoryReady();
       target = await this.resolveConversationRewindTarget(messageId);
@@ -3784,6 +3784,13 @@ class ClaudeAgentSession implements AgentSession {
         restoreFiles = await prepareClaudeFileRewind(
           await this.ensureQuery(),
           this.resolveClaudeMessageId(messageId),
+          {
+            sdk: this.rewindSdk,
+            sessionId: this.claudeSessionId,
+            transcriptPath: this.claudeSessionId
+              ? await this.resolveHistoryPath(this.claudeSessionId)
+              : null,
+          },
         );
       }
       if (target.kind === "fresh-session") {
@@ -3825,6 +3832,13 @@ class ClaudeAgentSession implements AgentSession {
   async revertFiles(input: { messageId: string }): Promise<void> {
     await this.ensureHistoryReady();
     const messageId = await this.resolveClaudeMessageId(input.messageId);
+    await this.rewindSdk.verifyFileCheckpoint?.({
+      sessionId: this.claudeSessionId,
+      messageId,
+      transcriptPath: this.claudeSessionId
+        ? await this.resolveHistoryPath(this.claudeSessionId)
+        : null,
+    });
     await revertClaudeFiles({
       query: await this.ensureQuery(),
       messageId,

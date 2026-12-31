@@ -2492,6 +2492,8 @@ export const en = {
       both: "Rewind conversation and files",
     },
     errors: {
+      hostUpdate:
+        "Update Paseo on this host to safely rewind the conversation and files together. Nothing was changed.",
       missingCheckpoint: "No file checkpoint was found. The conversation was kept.",
       partialFiles:
         "Some files could not be restored. Check your files. The conversation was kept.",

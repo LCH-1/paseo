@@ -90,7 +90,11 @@ describe("Claude rewind", () => {
 
     await revertClaudeConversation({
       sdk: claude,
-      beforeSwitch: await prepareClaudeFileRewind(claude.createQuery() as Query, "user-message-1"),
+      beforeSwitch: await prepareClaudeFileRewind(claude.createQuery() as Query, "user-message-1", {
+        sdk: claude,
+        sessionId,
+        transcriptPath: "/claude/projects/repo/original-session.jsonl",
+      }),
       sessionId,
       transcriptPath: "/claude/projects/repo/original-session.jsonl",
       messageId: "user-message-1",
@@ -280,6 +284,51 @@ describe("Claude rewind against the Claude SDK", () => {
     expect(readdirSync(project)).toEqual([sessionId + ".jsonl"]);
     expect(readdirSync(path.join(tempRoot, "file-history"))).toEqual([sessionId]);
     expect(readdirSync(original).sort()).toEqual([keep, drop]);
+  });
+
+  test("rejects a partial checkpoint before applying any files, including on the first turn", async () => {
+    tempRoot = mkdtempSync(path.join(tmpdir(), "claude-partial-rewind-"));
+    const project = path.join(tempRoot, "projects", "repo");
+    const sessionId = randomUUID();
+    const messageId = randomUUID();
+    const backups = path.join(tempRoot, "file-history", sessionId);
+    const transcriptPath = path.join(project, sessionId + ".jsonl");
+    mkdirSync(backups, { recursive: true });
+    mkdirSync(project, { recursive: true });
+    const backup = "0123456789abcdef@v1";
+    const expired = "0123456789abcdef@v2";
+    writeFileSync(path.join(backups, backup), "first");
+    const snapshot = {
+      type: "file-history-snapshot",
+      messageId,
+      snapshot: {
+        messageId,
+        trackedFileBackups: {
+          "a.txt": { backupFileName: backup },
+          "b.txt": { backupFileName: expired },
+          "new.txt": { backupFileName: null },
+        },
+      },
+    };
+    writeFileSync(transcriptPath, JSON.stringify(snapshot) + "\n");
+    const calls: boolean[] = [];
+    const query = {
+      rewindFiles: async (_id: string, { dryRun }: { dryRun: boolean }) => {
+        calls.push(dryRun);
+        return { canRewind: true };
+      },
+    } as unknown as Query;
+    const apply = await prepareClaudeFileRewind(query, messageId, {
+      sdk: realClaudeRewindSdk,
+      sessionId,
+      transcriptPath,
+    });
+    await expect(apply()).rejects.toThrow("No file checkpoint found");
+    await expect(apply([snapshot])).rejects.toThrow("No file checkpoint found");
+    expect(calls).toEqual([true]);
+    writeFileSync(path.join(backups, expired), "second");
+    await apply([snapshot]);
+    expect(calls).toEqual([true, false]);
   });
 
   test("a partial link refusal cannot be reported as a successful combined rewind", async () => {

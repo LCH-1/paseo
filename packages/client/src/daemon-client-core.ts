@@ -5140,6 +5140,9 @@ export class DaemonClientCore {
       requestId,
       message,
       options: { skipQueue: true },
+      // Large local transcripts can take more than the default minute to index and fork.
+      // Timing out leaves the original rewind running and risks a duplicate submission.
+      timeout: 300_000,
       select: (msg) => {
         if (msg.type !== "agent.rewind.response") {
           return null;

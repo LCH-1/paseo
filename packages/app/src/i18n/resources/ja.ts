@@ -2464,6 +2464,8 @@ export const ja: TranslationResources = {
       both: "会話とファイルを巻き戻す",
     },
     errors: {
+      hostUpdate:
+        "会話とファイルを一緒に安全に復元するには、このホストの Paseo を更新してください。変更はありません。",
       missingCheckpoint: "ファイルの復元ポイントが見つからなかったため、会話を保持しました。",
       partialFiles:
         "一部のファイルを復元できなかったため、会話を保持しました。ファイルを確認してください。",

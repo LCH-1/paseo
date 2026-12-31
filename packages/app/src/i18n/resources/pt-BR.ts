@@ -2482,6 +2482,8 @@ export const ptBR: TranslationResources = {
       both: "Reverter conversa e arquivos",
     },
     errors: {
+      hostUpdate:
+        "Atualize o Paseo neste host para restaurar a conversa e os arquivos com segurança. Nada foi alterado.",
       missingCheckpoint:
         "Nenhum ponto de restauração de arquivos foi encontrado. A conversa foi mantida.",
       partialFiles:

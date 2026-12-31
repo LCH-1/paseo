@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { copyForkCheckpoints, forkSourceId } from "./rewind-checkpoints.js";
+import { copyForkCheckpoints, forkSourceId, verifyFileCheckpoint } from "./rewind-checkpoints.js";
 import { randomUUID } from "node:crypto";
 import type { Stats } from "node:fs";
 import { link, open, stat, unlink, type FileHandle } from "node:fs/promises";
@@ -19,10 +19,15 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 
 export interface ClaudeRewindSdk {
+  verifyFileCheckpoint?: typeof verifyFileCheckpoint;
   forkSession(
     sessionId: string,
     options: { upToMessageId: string; transcriptPath: string },
-  ): Promise<{ sessionId: string; discard?: () => Promise<void> }>;
+  ): Promise<{
+    sessionId: string;
+    snapshots?: readonly SessionStoreEntry[];
+    discard?: () => Promise<void>;
+  }>;
 }
 
 // The SDK needs the transcript graph in memory to resolve turns, branches and compactions.
@@ -140,6 +145,7 @@ async function writeFork(
 
 // Respect provider-specific CLAUDE_CONFIG_DIRs and keep the same source descriptor for both passes.
 export const realClaudeRewindSdk: ClaudeRewindSdk = {
+  verifyFileCheckpoint,
   async forkSession(sessionId, { transcriptPath, upToMessageId }) {
     if (
       !/^[a-f0-9-]+$/i.test(sessionId) ||
@@ -186,7 +192,7 @@ export const realClaudeRewindSdk: ClaudeRewindSdk = {
         },
       };
       const fork = await claudeForkSession(sessionId, { upToMessageId, sessionStore });
-      return { sessionId: fork.sessionId, discard };
+      return { sessionId: fork.sessionId, snapshots, discard };
     } finally {
       await source.close();
     }
@@ -256,7 +262,7 @@ export async function revertClaudeConversation(input: {
   transcriptPath: string | null;
   messageId: string;
   resolveMessageId?: (messageId: string) => string | Promise<string>;
-  beforeSwitch?: () => Promise<void>;
+  beforeSwitch?: (snapshots?: readonly SessionStoreEntry[]) => Promise<void>;
   setSessionId: (sessionId: string) => void | Promise<void>;
 }): Promise<void> {
   if (!input.sessionId || !input.transcriptPath) {
@@ -268,7 +274,7 @@ export async function revertClaudeConversation(input: {
     transcriptPath: input.transcriptPath,
   });
   try {
-    await input.beforeSwitch?.();
+    await input.beforeSwitch?.(fork.snapshots);
   } catch (error) {
     try {
       await fork.discard?.();
@@ -306,7 +312,16 @@ export async function revertClaudeFiles(input: {
 export async function prepareClaudeFileRewind(
   query: Query,
   messageId: string,
-): Promise<() => Promise<void>> {
+  source: { sdk: ClaudeRewindSdk; sessionId: string | null; transcriptPath: string | null },
+): Promise<(snapshots?: readonly SessionStoreEntry[]) => Promise<void>> {
   await revertClaudeFiles({ query, messageId, dryRun: true });
-  return () => revertClaudeFiles({ query, messageId });
+  return async (snapshots) => {
+    await source.sdk.verifyFileCheckpoint?.({
+      sessionId: source.sessionId,
+      transcriptPath: source.transcriptPath,
+      messageId,
+      snapshots,
+    });
+    await revertClaudeFiles({ query, messageId });
+  };
 }

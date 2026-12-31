@@ -2412,6 +2412,7 @@ export const zhCN: TranslationResources = {
       both: "回退对话和文件",
     },
     errors: {
+      hostUpdate: "请更新此主机上的 Paseo，以便安全地同时恢复对话和文件。未做任何更改。",
       missingCheckpoint: "未找到文件恢复点，已保留对话。",
       partialFiles: "部分文件未能恢复，请检查文件。已保留对话。",
       failed: "回退 agent 失败",

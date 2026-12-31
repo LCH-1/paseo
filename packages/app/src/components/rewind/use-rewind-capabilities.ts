@@ -4,6 +4,15 @@ import type { AgentCapabilityFlags } from "@getpaseo/protocol/agent-types";
 
 export type RewindMode = "conversation" | "files" | "both";
 
+// Older Claude hosts restore files first, even if the subsequent conversation fork fails.
+export function needsRewindUpgrade(
+  mode: RewindMode,
+  provider: string | undefined,
+  preparedClaudeRewind: boolean | undefined,
+): boolean {
+  return mode === "both" && (!provider || provider === "claude") && !preparedClaudeRewind;
+}
+
 export interface RewindMenuItem {
   mode: Exclude<RewindMode, "files">;
   label: string;
