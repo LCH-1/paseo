@@ -14,6 +14,8 @@ export function createMarkdownStyles(
   }: { compact?: boolean; muted?: boolean; blockGap: number },
 ): { markdownStyle: MarkdownStyle; selectionColor: string; containerStyle?: typeof WEB_CONTAINER } {
   const fontSize = compact ? theme.fontSize.base : theme.fontSize.content;
+  // Monochrome themes can use the body colour for accentBright.
+  const linkColor = theme.colors.palette.blue[theme.colorScheme === "dark" ? 300 : 700];
   // Every block is followed by the same gap; the library drops it after the last block.
   const block = { marginTop: 0, marginBottom: blockGap };
   const paragraph = {
@@ -64,12 +66,14 @@ export function createMarkdownStyles(
           caution: { color: theme.colors.statusDanger, backgroundColor: theme.colors.surface2 },
         },
       },
-      link: { color: theme.colors.accentBright, underline: false },
+      link: { color: linkColor, underline: true },
       linkVariants: {
         "^(?!https?://).+": {
-          color: theme.colors.accentBright,
+          color: linkColor,
         },
       },
+      // The web renderer otherwise paints emphasis inside a link in the paragraph colour.
+      ...(isWeb && { strong: { color: "inherit" }, em: { color: "inherit" } }),
       code: {
         fontFamily: theme.fontFamily.mono === "ui-monospace" && !isWeb ? "" : theme.fontFamily.mono,
         fontScale: theme.fontSize.code / fontSize,

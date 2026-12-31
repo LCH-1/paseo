@@ -36,7 +36,7 @@ const pinnedTheme = {
     borderAccent: "#a1a1aa",
     palette: {
       amber: { 500: "#f59e0b" },
-      blue: { 300: "#93c5fd", 400: "#60a5fa" },
+      blue: lightTheme.colors.palette.blue,
       green: { 400: "#4ade80", 500: "#22c55e" },
       yellow: { 400: "#facc15" },
       zinc: { 600: "#52525b" },

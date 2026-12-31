@@ -72,10 +72,10 @@ it("leaves an authored link wrapped", () => {
 const PENDING_LINK = { url: PENDING_MARKDOWN_LINK, sourceType: "markdown" as const };
 const PENDING_ANCHOR_PROPS = {
   href: PENDING_MARKDOWN_LINK,
-  style: { color: "rgb(56, 189, 248)" },
+  style: { color: "rgb(56, 189, 248)", textDecoration: "underline" },
 };
 
-it("renders a pending streaming link as a non-interactive link-styled span", () => {
+it("keeps a pending streaming link visually inert until its destination arrives", () => {
   if (!Link) {
     throw new Error("Expected a web link renderer");
   }
@@ -94,7 +94,8 @@ it("renders a pending streaming link as a non-interactive link-styled span", () 
   expect(container.querySelector("a")).toBeNull();
   const span = container.querySelector("span");
   expect(span?.textContent).toBe("Paseo docs");
-  expect(span?.style.color).toBe("rgb(56, 189, 248)");
+  expect(span?.style.color).toBe("");
+  expect(span?.style.textDecoration).toBe("");
   expect(span?.style.overflowWrap).toBe("anywhere");
 });
 
@@ -187,6 +188,40 @@ describe("web Markdown link tooltips", () => {
     await preloadMarkdownParser();
   });
 
+  it("distinguishes inline and table links even without a pointing device", () => {
+    renderMarkdownWithProviders(
+      [
+        "일반 글 [**보고서**](https://example.com/report) https://example.com `src/index.ts` `plain`",
+        "",
+        "| 항목 | 문서 |",
+        "| --- | --- |",
+        "| 파일 | [*설명*](/repo/guide.md) |",
+      ].join("\n"),
+      { workspaceRoot: "/repo" },
+    );
+    const links = container.querySelectorAll("a");
+    expect(Array.from(links, (link) => link.textContent)).toEqual([
+      "보고서",
+      "https://example.com",
+      "src/index.ts",
+      "설명",
+    ]);
+    const color = getComputedStyle(links[0]).color;
+    expect(color).not.toBe(getComputedStyle(container.querySelector("p")!).color);
+    for (const link of links) {
+      const style = getComputedStyle(link);
+      expect(style.textDecorationLine).toBe("underline");
+      expect(style.textDecorationThickness).toBe("1px");
+      expect(style.color).toBe(color);
+      for (const child of link.querySelectorAll("strong, em, code")) {
+        expect(getComputedStyle(child).color).toBe(color);
+      }
+    }
+    expect(container.querySelector("td a em")).toBeTruthy();
+    expect(container.querySelector("a code")).toBeTruthy();
+    expect(getComputedStyle(container.querySelector("p > code")!).color).not.toBe(color);
+  });
+
   it("shows destination URL tooltip on hover and keyboard focus for external aliased links", async () => {
     renderMarkdownWithProviders("Read [Paseo Docs](https://paseo.sh/docs).");
 
@@ -235,6 +270,9 @@ describe("web Markdown link tooltips", () => {
 
     expect(container.querySelector("a")).toBeNull();
     expect(container.textContent).toContain("bad");
+    const label = page.getByText("bad", { exact: true }).element();
+    expect(getComputedStyle(label).color).toBe(getComputedStyle(label.parentElement!).color);
+    expect(getComputedStyle(label).textDecorationLine).toBe("none");
 
     await page.getByText("bad", { exact: true }).hover();
     await new Promise((resolve) => setTimeout(resolve, 500));

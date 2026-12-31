@@ -16,7 +16,8 @@ import type { ASTNode } from "react-native-enriched-markdown/src/web/types";
 import { QueryClient } from "@tanstack/react-query";
 import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
 import { describe, expect, it } from "vitest";
-import { darkTheme, lightTheme } from "@/styles/theme";
+import { darkTheme, lightTheme, THEME_OPTIONS } from "@/styles/theme";
+import { contrastRatio } from "@/utils/color";
 import { createMarkdownStyles } from "./styles";
 import { isRecognizedLink, prepareMarkdownSource, PENDING_MARKDOWN_IMAGE } from "./source";
 import { normalizeMarkdownHtml } from "./html";
@@ -781,7 +782,7 @@ it.each([
   ["dark", darkTheme],
   ["light", lightTheme],
 ] as const)(
-  "uses %s theme colours for quotes, admonitions, code, links and dividers",
+  "uses %s theme colours for quotes, admonitions, inline code, dividers and math",
   (_name, theme) => {
     const { markdownStyle: style } = createMarkdownStyles(theme, { blockGap: 16 });
     expect(style.blockquote).toMatchObject({
@@ -800,10 +801,6 @@ it.each([
       color: theme.colors.foreground,
       backgroundColor: theme.colors.surface2,
       borderColor: "transparent",
-    });
-    expect(style.link?.color).toBe(theme.colors.accentBright);
-    expect(style.linkVariants?.["^(?!https?://).+"]).toEqual({
-      color: theme.colors.accentBright,
     });
     expect(style.thematicBreak?.color).toBe(theme.colors.border);
     expect(style.math).toMatchObject({
@@ -836,6 +833,24 @@ it("uses muted text colour for math when compact and muted", () => {
   });
   expect(style.inlineMath).toEqual({ color: darkTheme.colors.foregroundMuted });
 });
+
+it.each(THEME_OPTIONS.filter((option) => option.name !== "auto"))(
+  "distinguishes web and file links from prose on $name surfaces without hover",
+  ({ theme }) => {
+    const { markdownStyle } = createMarkdownStyles(theme, { blockGap: 16 });
+    const color = theme.colors.palette.blue[theme.colorScheme === "dark" ? 300 : 700];
+    expect(markdownStyle.link).toMatchObject({ color, underline: true });
+    expect(markdownStyle.linkVariants?.["^(?!https?://).+"]?.color).toBe(color);
+    expect(color).not.toBe(markdownStyle.paragraph?.color);
+    for (const background of [
+      theme.colors.surface0,
+      theme.colors.surface1,
+      theme.colors.surface2,
+    ]) {
+      expect(contrastRatio(color, background)).toBeGreaterThanOrEqual(4.5);
+    }
+  },
+);
 
 it.each([darkTheme, lightTheme])("supplies the theme selection colour to the renderer", (theme) => {
   expect(createMarkdownStyles(theme, { blockGap: 16 })).toHaveProperty(

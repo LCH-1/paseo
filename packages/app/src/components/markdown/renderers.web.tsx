@@ -1,13 +1,5 @@
 import { Text, View } from "react-native";
-import {
-  forwardRef,
-  useCallback,
-  useContext,
-  useMemo,
-  useState,
-  type ComponentProps,
-  type MouseEvent,
-} from "react";
+import { forwardRef, useContext, useMemo, type ComponentProps, type MouseEvent } from "react";
 import {
   registerKaTeXStyleLoader,
   type CodeBlockRendererProps,
@@ -50,24 +42,12 @@ function WebCodeBlock({ code, language }: CodeBlockRendererProps) {
   return <ThemedCodeBlock code={code} language={language} uniProps={codeStyle} />;
 }
 
-// The library styles links inline, so a stylesheet :hover rule cannot underline them.
-const LINK_HOVER_STYLE = { textDecoration: "underline" } as const;
-
-function PendingWebLink({
-  anchorProps,
-  children,
-}: Pick<LinkRendererProps, "anchorProps" | "children">) {
-  const style = useMemo(
-    () => ({ ...anchorProps.style, overflowWrap: "anywhere" as const }),
-    [anchorProps.style],
-  );
-  return <span style={style}>{children}</span>;
-}
+const WRAP_LINK_TEXT = { overflowWrap: "anywhere" } as const;
 
 function WebLink(props: LinkRendererProps) {
   const streaming = useContext(MarkdownStreamingContext);
   if (streaming && props.link.url === PENDING_MARKDOWN_LINK) {
-    return <PendingWebLink anchorProps={props.anchorProps}>{props.children}</PendingWebLink>;
+    return <span style={WRAP_LINK_TEXT}>{props.children}</span>;
   }
   return <InteractiveWebLink {...props} />;
 }
@@ -200,16 +180,14 @@ function InteractiveWebLink({ link, anchorProps, plainText, children }: LinkRend
   );
   const hasTooltipContent =
     !tooltipState.skipTooltip && (tooltipState.title !== null || tooltipState.destination !== null);
-  const [hovered, setHovered] = useState(false);
-  const handleMouseEnter = useCallback(() => setHovered(true), []);
-  const handleMouseLeave = useCallback(() => setHovered(false), []);
   const anchorStyle = useMemo(
     () => ({
       ...anchorProps.style,
-      overflowWrap: "anywhere" as const,
-      ...(hovered && resolvedHref !== undefined ? LINK_HOVER_STYLE : null),
+      ...WRAP_LINK_TEXT,
+      textDecorationThickness: "1px",
+      textUnderlineOffset: "0.16em",
     }),
-    [anchorProps.style, hovered, resolvedHref],
+    [anchorProps.style],
   );
   // Selection copy pastes a link Paseo recognized as the text the reply showed.
   const recognized = isRecognizedLink(link);
@@ -232,15 +210,13 @@ function InteractiveWebLink({ link, anchorProps, plainText, children }: LinkRend
     event.stopPropagation();
   });
   if (resolvedHref === undefined) {
-    return <span style={anchorStyle}>{children}</span>;
+    return <span style={WRAP_LINK_TEXT}>{children}</span>;
   }
   const anchor = (
     <a
       {...copyAnchorProps}
       href={resolvedHref}
       style={anchorStyle}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
       onContextMenu={handleContextMenu}
     >
       {children}
