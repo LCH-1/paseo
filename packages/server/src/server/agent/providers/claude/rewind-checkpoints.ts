@@ -93,6 +93,25 @@ export async function verifyFileCheckpoint(input: {
   }
 }
 
+// Each update replaces the full snapshot. Validate the last record for a prompt
+// before copying anything, so an incomplete update cannot revive an older subset.
+function latestForkCheckpoints(
+  entries: readonly SessionStoreEntry[],
+  snapshots: readonly SessionStoreEntry[],
+) {
+  const retained = new Map<string, string>();
+  for (const entry of entries) {
+    const oldId = forkSourceId(entry);
+    if (entry.type === "user" && oldId && entry.uuid) retained.set(oldId, entry.uuid);
+  }
+  const latest = new Map<string, SessionStoreEntry>();
+  for (const row of snapshots) {
+    const messageId = typeof row.messageId === "string" && retained.get(row.messageId);
+    if (messageId) latest.set(messageId, row);
+  }
+  return latest;
+}
+
 // SDK forks mint new message ids and omit file-history-snapshot entries. A later rewind
 // needs both the remapped snapshots and their matching, provider-local backup files.
 export async function copyForkCheckpoints(input: {
@@ -102,12 +121,7 @@ export async function copyForkCheckpoints(input: {
   snapshots: readonly SessionStoreEntry[];
   entries: readonly SessionStoreEntry[];
 }) {
-  const retained = new Map<string, string>();
-  for (const entry of input.entries) {
-    const oldId = forkSourceId(entry);
-    if (entry.type === "user" && oldId && entry.uuid) retained.set(oldId, entry.uuid);
-  }
-
+  const latest = latestForkCheckpoints(input.entries, input.snapshots);
   const projects = path.dirname(path.dirname(input.transcriptPath));
   const history = path.join(path.dirname(projects), "file-history");
   const from = path.join(history, input.sessionId);
@@ -141,27 +155,29 @@ export async function copyForkCheckpoints(input: {
     for (const name of copies) await unlink(path.join(to, name));
     await rmdir(to);
   }
-  if (
-    !input.snapshots.length ||
-    path.basename(projects) !== "projects" ||
-    !(await inspect(history))?.isDirectory() ||
-    !(await inspect(from))?.isDirectory()
-  ) {
+  if (!latest.size || path.basename(projects) !== "projects") {
     return { checkpoints, discard };
   }
 
+  // Prompts that only created files have null backups and need no history directory.
+  const hasBackups =
+    (await inspect(history))?.isDirectory() && (await inspect(from))?.isDirectory();
   try {
-    for (const row of input.snapshots) {
-      if (typeof row.messageId !== "string") continue;
-      const messageId = retained.get(row.messageId);
+    for (const [messageId, row] of latest) {
       const snapshot = object(row.snapshot);
-      if (!messageId || !snapshot || snapshot.messageId !== row.messageId) continue;
+      if (!snapshot || snapshot.messageId !== row.messageId) continue;
       const names = backupNames(snapshot);
       if (!names) continue;
       // Old snapshots can have expired or belong to a previous profile. Never borrow
       // another account's backup or publish a partially backed checkpoint.
-      if (await copyAvailable(names))
-        checkpoints.push({ ...row, messageId, snapshot: { ...snapshot, messageId } });
+      if (!names.length || (hasBackups && (await copyAvailable(names)))) {
+        checkpoints.push({
+          ...row,
+          messageId,
+          isSnapshotUpdate: false,
+          snapshot: { ...snapshot, messageId },
+        });
+      }
     }
     return { checkpoints, discard };
   } catch (error) {

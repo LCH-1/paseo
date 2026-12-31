@@ -286,6 +286,79 @@ describe("Claude rewind against the Claude SDK", () => {
     expect(readdirSync(original).sort()).toEqual([keep, drop]);
   });
 
+  test.each(["complete", "missing", "malformed", "only-new"])(
+    "a repeated rewind only sees the final checkpoint for a retained prompt (%s)",
+    async (state) => {
+      tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-update-"));
+      const project = path.join(tempRoot, "projects", "repo");
+      const sessionId = randomUUID();
+      const original = path.join(tempRoot, "file-history", sessionId);
+      const user = randomUUID();
+      const reply = randomUUID();
+      const file = path.join(project, sessionId + ".jsonl");
+      const first = "0011223344556677@v1";
+      const last = "8899aabbccddeeff@v1";
+      const updated = state === "malformed" ? "../bad" : last;
+      mkdirSync(project, { recursive: true });
+      if (state !== "only-new") {
+        mkdirSync(original, { recursive: true });
+        writeFileSync(path.join(original, first), "old");
+        if (state === "complete") writeFileSync(path.join(original, last), "latest");
+      }
+      const snapshot = (update: boolean) =>
+        JSON.stringify({
+          type: "file-history-snapshot",
+          messageId: user,
+          isSnapshotUpdate: update,
+          snapshot: {
+            messageId: user,
+            trackedFileBackups: {
+              "a.txt": { backupFileName: state === "only-new" ? null : first },
+              ...(update && {
+                "b.txt": {
+                  backupFileName: state === "only-new" ? null : updated,
+                },
+              }),
+            },
+          },
+        });
+      writeTranscript(file, sessionId, [
+        { type: "user", uuid: user, parentUuid: null, text: "kept" },
+        snapshot(false),
+        snapshot(true),
+        { type: "assistant", uuid: reply, parentUuid: user, text: "end" },
+      ]);
+
+      const fork = await realClaudeRewindSdk.forkSession(sessionId, {
+        upToMessageId: reply,
+        transcriptPath: file,
+      });
+      const output = path.join(project, fork.sessionId + ".jsonl");
+      const records = readFileSync(output, "utf8")
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const kept = records.filter((r) => r.type === "file-history-snapshot");
+      const available = state === "complete" || state === "only-new";
+      expect(kept).toHaveLength(available ? 1 : 0);
+      const check = realClaudeRewindSdk.verifyFileCheckpoint!({
+        transcriptPath: output,
+        sessionId: fork.sessionId,
+        messageId: records[0].uuid,
+      });
+      if (available) {
+        await expect(check).resolves.toBeUndefined();
+        expect(kept[0].isSnapshotUpdate).toBe(false);
+        expect(Object.keys(kept[0].snapshot.trackedFileBackups)).toEqual(["a.txt", "b.txt"]);
+      } else {
+        await expect(check).rejects.toThrow("No file checkpoint found");
+        expect(readdirSync(path.dirname(original))).toEqual([sessionId]);
+      }
+      await fork.discard!();
+      expect(readdirSync(project)).toEqual([sessionId + ".jsonl"]);
+    },
+  );
+
   test("rejects a partial checkpoint before applying any files, including on the first turn", async () => {
     tempRoot = mkdtempSync(path.join(tmpdir(), "claude-partial-rewind-"));
     const project = path.join(tempRoot, "projects", "repo");
