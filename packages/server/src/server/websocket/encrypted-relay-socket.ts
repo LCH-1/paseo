@@ -23,11 +23,15 @@ export interface EncryptedRelaySocket {
 export function createEncryptedRelaySocket(params: {
   channel: EncryptedRelayChannel;
   emitter: EventEmitter;
+  getTransportReadyState: () => number;
   getTransportBufferedAmount: () => number | undefined;
   terminateTransport: () => void;
 }): EncryptedRelaySocket {
   const { channel, emitter, getTransportBufferedAmount, terminateTransport } = params;
   let readyState = 1;
+  // A peer close changes the transport to CLOSING before the close event arrives.
+  // Stop admitting frames immediately, but let writes already in flight settle.
+  const currentState = () => (readyState === 1 ? params.getTransportReadyState() : readyState);
 
   const terminate = () => {
     if (readyState === 3) return;
@@ -48,13 +52,13 @@ export function createEncryptedRelaySocket(params: {
   return {
     maxFrameBytes: maxSecuredPlaintextByteLength(MAX_RELAY_WEBSOCKET_MESSAGE_BYTES),
     get readyState() {
-      return readyState;
+      return currentState();
     },
     get bufferedAmount() {
       return getTransportBufferedAmount() ?? 0;
     },
     send: (data) => {
-      if (readyState !== 1) {
+      if (currentState() !== 1) {
         return Promise.reject(new Error("Encrypted relay socket is not open"));
       }
       const outbound = normalizeRelaySendPayload(data);

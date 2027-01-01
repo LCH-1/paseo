@@ -33,6 +33,50 @@ class BlockingChannel implements EncryptedRelayChannel {
   }
 }
 
+test("no new writes enter a closing transport while the last callback drains", async () => {
+  const channel = new BlockingChannel();
+  const emitter = new EventEmitter();
+  let state = 1;
+  const socket = createEncryptedRelaySocket({
+    channel,
+    emitter,
+    getTransportReadyState: () => state,
+    getTransportBufferedAmount: () => 0,
+    terminateTransport: () => {
+      throw new Error("The closing socket should not be forcibly terminated");
+    },
+  });
+  const first = socket.send("accepted");
+  state = 2;
+  expect(socket.readyState).toBe(2);
+  await expect(socket.send("late")).rejects.toThrow("not open");
+  expect(channel.sent).toEqual(["accepted"]);
+  channel.drain();
+  await first;
+  emitter.emit("close", 1000, "");
+  expect(socket.readyState).toBe(3);
+  state = 1;
+  expect(socket.readyState).toBe(3);
+});
+
+test("a write failure on an open transport still reaches both the caller and listener", async () => {
+  const emitter = new EventEmitter();
+  const error = new Error("write failed");
+  const errors: Error[] = [];
+  emitter.on("error", (err) => errors.push(err));
+  const channel = new BlockingChannel();
+  channel.send = () => Promise.reject(error);
+  const socket = createEncryptedRelaySocket({
+    channel,
+    emitter,
+    getTransportReadyState: () => 1,
+    getTransportBufferedAmount: () => 0,
+    terminateTransport: () => undefined,
+  });
+  await expect(socket.send("attempt")).rejects.toBe(error);
+  expect(errors).toEqual([error]);
+});
+
 test("negotiated binary ciphertext accepts the exact hard bound and rejects one byte over", async () => {
   const channel = new BlockingChannel();
   let terminations = 0;
@@ -40,6 +84,7 @@ test("negotiated binary ciphertext accepts the exact hard bound and rejects one 
   const socket = createEncryptedRelaySocket({
     channel,
     emitter: new EventEmitter(),
+    getTransportReadyState: () => 1,
     getTransportBufferedAmount: () => transportBufferedAmount,
     terminateTransport: () => {
       terminations += 1;
@@ -69,6 +114,7 @@ test("underlying relay backpressure rejects binary before encryption and termina
   const socket = createEncryptedRelaySocket({
     channel,
     emitter: new EventEmitter(),
+    getTransportReadyState: () => 1,
     getTransportBufferedAmount: () => MAX_PHYSICAL_SOCKET_BUFFERED_BYTES - 1,
     terminateTransport: () => {
       terminations += 1;
@@ -89,6 +135,7 @@ test("explicit encrypted-socket termination forcibly terminates the relay transp
   const socket = createEncryptedRelaySocket({
     channel,
     emitter: new EventEmitter(),
+    getTransportReadyState: () => 1,
     getTransportBufferedAmount: () => 0,
     terminateTransport: () => {
       terminations += 1;
@@ -107,6 +154,7 @@ test("encrypted sends report physical completion through the returned promise", 
   const socket = createEncryptedRelaySocket({
     channel,
     emitter: new EventEmitter(),
+    getTransportReadyState: () => 1,
     getTransportBufferedAmount: () => 0,
     terminateTransport: () => undefined,
   });
@@ -130,6 +178,7 @@ test("encrypted sockets do not double-count bytes already buffered by the transp
   const socket = createEncryptedRelaySocket({
     channel,
     emitter: new EventEmitter(),
+    getTransportReadyState: () => 1,
     getTransportBufferedAmount: () => transportBufferedAmount,
     terminateTransport: () => undefined,
   });

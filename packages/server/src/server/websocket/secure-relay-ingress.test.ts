@@ -7,6 +7,7 @@ import {
   openClientSecureChannel,
 } from "@getpaseo/relay/e2ee";
 import type { Transport } from "@getpaseo/relay/e2ee";
+import { sendBoundedPhysicalFrameAndWait } from "./physical-socket.js";
 import { admitSecuredRelaySocket, type SecuredRelaySocket } from "./secure-relay-ingress.js";
 
 type Listener = (...args: unknown[]) => void;
@@ -226,6 +227,38 @@ test("delivers records received before admission completes, in order, after atta
   releaseAttach?.();
   await admitted;
   expect(received).toEqual(["first", "second"]);
+});
+
+test("the transport can start closing before the close event reaches the relay", async () => {
+  const raw = new FakeIngressSocket();
+  const daemonKeyPair = generateKeyPair();
+  const attached: SecuredRelaySocket[] = [];
+  const admitted = admitSecuredRelaySocket(
+    raw,
+    { daemonKeyPair, logger, ...allowLegacy },
+    async (next) => {
+      attached.push(next);
+    },
+  );
+  const client = await openClientAgainst(raw, exportPublicKey(daemonKeyPair.publicKey));
+  await admitted;
+  const { socket } = attached[0]!;
+  expect(socket.readyState).toBe(1);
+  const write = vi.spyOn(raw, "send");
+  const highWater = vi.fn();
+  raw.readyState = 2;
+
+  expect(
+    await sendBoundedPhysicalFrameAndWait({ socket, frame: "late", onHighWater: highWater }),
+  ).toBe(false);
+  expect(socket.readyState).toBe(2);
+  await expect(socket.send("direct")).rejects.toThrow("not open");
+  expect(write).not.toHaveBeenCalled();
+  expect(highWater).not.toHaveBeenCalled();
+  expect(raw.terminateCalls).toBe(0);
+  raw.readyState = 3;
+  expect(socket.readyState).toBe(3);
+  client.close();
 });
 
 test("encrypted sends wait for the physical socket send callback", async () => {

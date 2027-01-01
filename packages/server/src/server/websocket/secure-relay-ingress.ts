@@ -89,6 +89,7 @@ export async function admitSecuredRelaySocket(
     const encryptedSocket = createEncryptedRelaySocket({
       channel,
       emitter,
+      getTransportReadyState: () => socket.readyState,
       getTransportBufferedAmount: () => socket.bufferedAmount,
       terminateTransport: () => socket.terminate(),
     });
