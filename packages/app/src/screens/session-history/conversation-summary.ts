@@ -6,6 +6,8 @@ export interface ConversationSummary {
   lastResponseAt: number | null;
   previewAt: number | null;
   preview: string;
+  /** An older daemon cannot supply an authoritative preview. */
+  metadataOnly?: true;
 }
 
 export const EMPTY_CONVERSATION: ConversationSummary = {
@@ -38,6 +40,7 @@ export function mergeConversationSummaries(
       result.preview = summary.preview;
     }
   }
+  if (!result.preview && summaries.some((item) => item.metadataOnly)) result.metadataOnly = true;
   return result;
 }
 
@@ -142,15 +145,16 @@ export async function fetchConversationSummary(
       client.fetchAgentTimelineSummary!(agentId, { signal }),
     );
     if (signal?.aborted) throw new Error("History conversation lookup cancelled");
-    if (summary) {
-      const { lastRequestAt, lastResponseAt, previewAt, preview } = summary;
-      return { lastRequestAt, lastResponseAt, previewAt, preview };
-    }
+    // A limit of one row can still expand to a whole tool span. Use local information
+    // until the user opens the conversation or the daemon starts offering summaries.
+    if (!summary) return { ...EMPTY_CONVERSATION, metadataOnly: true };
+    const { lastRequestAt, lastResponseAt, previewAt, preview } = summary;
+    return { lastRequestAt, lastResponseAt, previewAt, preview };
   }
   return fetchLegacySummary(client, agentId, signal);
 }
 
-// Compatibility with a previous daemon still finishing work during a rolling update.
+// Only older client adapters lack the method. A current client never fetches pages for a list.
 async function fetchLegacySummary(
   client: Pick<DaemonClient, "fetchAgentTimeline">,
   agentId: string,

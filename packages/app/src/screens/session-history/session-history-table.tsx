@@ -149,7 +149,7 @@ function HistoryRow({
     ],
     [compact],
   );
-  let preview = summary.preview || "대화 없음";
+  let preview = summary.preview || (summary.metadataOnly ? "" : "대화 없음");
   if (!summary.preview && row.isLoading) preview = "불러오는 중…";
   else if (!summary.preview && row.isError) preview = "대화 내용을 불러오지 못했습니다";
   return (

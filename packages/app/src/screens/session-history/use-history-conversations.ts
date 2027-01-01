@@ -63,6 +63,7 @@ type SessionStoreSnapshot = ReturnType<typeof useSessionStore.getState>;
 /** What one listed conversation reads from the session store. */
 export interface HistoryLiveConversation {
   clientGeneration: number | undefined;
+  supportsSummary?: boolean;
   lastUserMessageAt: number | undefined;
   turnPhase: Agent["turn"]["phase"] | undefined;
   /** The open turn's id; null when the host does not identify its turns. */
@@ -88,6 +89,10 @@ type HistoryConversationQuery = Pick<
   "data" | "isPending" | "fetchStatus" | "isError"
 >;
 
+function supportsHistorySummary(session: SessionState | undefined): boolean {
+  return session?.serverInfo?.features?.agentTimelineSummary === true;
+}
+
 function selectLiveConversation(
   session: SessionState | undefined,
   agent: AggregatedAgent,
@@ -97,6 +102,7 @@ function selectLiveConversation(
   const workspace = workspaceId ? session?.workspaces.get(workspaceId) : undefined;
   return {
     clientGeneration: session?.clientGeneration,
+    supportsSummary: supportsHistorySummary(session),
     lastUserMessageAt: live?.lastUserMessageAt?.getTime(),
     turnPhase: live?.turn.phase,
     turnId: live?.turn.phase === "open" ? live.turn.turnId : undefined,
@@ -115,6 +121,7 @@ function readsSameSession(
   if (!before || !after) return false;
   return (
     before.clientGeneration === after.clientGeneration &&
+    supportsHistorySummary(before) === supportsHistorySummary(after) &&
     before.agents === after.agents &&
     before.agentDetails === after.agentDetails &&
     before.workspaces === after.workspaces &&
@@ -233,6 +240,7 @@ export function useHistoryConversations(agents: AggregatedAgent[]) {
           agent.serverId,
           agent.id,
           conversation.clientGeneration,
+          conversation.supportsSummary,
           // Every agent_update of a running turn moves lastActivityAt, and a changed key drops
           // the cached summary and fetches the timeline again. A running row keys on its turn
           // and catches up on a timer instead, so a turn that resumes without a new request

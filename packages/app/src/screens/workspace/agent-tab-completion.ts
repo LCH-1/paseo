@@ -47,13 +47,14 @@ export function fetchAgentTabCompletedAt(
   agentId: string,
   lastUserAt: number | null,
   generation: number,
+  supportsSummary?: boolean,
 ): Promise<HistoryCompletion> {
   let requests = historyRequests.get(client);
   if (!requests) {
     requests = new Map();
     historyRequests.set(client, requests);
   }
-  const key = JSON.stringify([agentId, lastUserAt, generation]);
+  const key = JSON.stringify([agentId, lastUserAt, generation, supportsSummary]);
   const previous = requests.get(key);
   if (previous) {
     requests.delete(key);
@@ -63,11 +64,11 @@ export function fetchAgentTabCompletedAt(
   async function readCompletion(): Promise<HistoryCompletion> {
     if (client.fetchAgentTimelineSummary) {
       const summary = await client.fetchAgentTimelineSummary(agentId);
-      if (summary)
-        return {
-          lastUserAt,
-          completedAt: summary.lastUserAt === lastUserAt ? summary.completedAt : null,
-        };
+      // Until the daemon is upgraded use only completion times already in the stream.
+      return {
+        lastUserAt,
+        completedAt: summary && summary.lastUserAt === lastUserAt ? summary.completedAt : null,
+      };
     }
     const page = await client.fetchAgentTimeline(agentId, {
       direction: "tail",
@@ -115,7 +116,10 @@ export function fetchAgentTabCompletedAt(
 export function useAgentTabCompletedAt(serverId: string, agentId: string | null): number | null {
   const [history, setHistory] = useState<{ key: string; value: HistoryCompletion } | null>(null);
   const generation = useSessionStore((state) => state.sessions[serverId]?.clientGeneration ?? 0);
-  const historyKey = JSON.stringify([serverId, agentId, generation]);
+  const supportsSummary = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.agentTimelineSummary === true,
+  );
+  const historyKey = JSON.stringify([serverId, agentId, generation, supportsSummary]);
   const completedAt = useSessionStore((state) =>
     agentId
       ? selectAgentTabCompletedAt(
@@ -143,13 +147,19 @@ export function useAgentTabCompletedAt(serverId: string, agentId: string | null)
     if (!agentId || !client || completedAt !== null || !eligible) return;
     let cancelled = false;
     void (async () => {
-      const value = await fetchAgentTabCompletedAt(client, agentId, lastUserAt, generation);
+      const value = await fetchAgentTabCompletedAt(
+        client,
+        agentId,
+        lastUserAt,
+        generation,
+        supportsSummary,
+      );
       if (!cancelled) setHistory({ key: historyKey, value });
     })();
     return () => {
       cancelled = true;
     };
-  }, [agentId, client, completedAt, eligible, generation, historyKey, lastUserAt]);
+  }, [agentId, client, completedAt, eligible, generation, historyKey, lastUserAt, supportsSummary]);
   return completedAt;
 }
 

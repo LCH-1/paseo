@@ -163,6 +163,43 @@ afterEach(() => {
   useSessionStore.getState().clearSession(OTHER_HOST);
 });
 
+it("keeps a cached preview and refreshes it after the same connection gains summary support", async () => {
+  const host = {
+    fetchAgentTimelineSummary: vi.fn().mockResolvedValue(null),
+    fetchAgentTimeline: vi.fn(),
+  };
+  runtime.client = host;
+  const agents = seed([makeAgent({ id: "one" }), makeAgent({ id: "two" })]);
+  const handshake = (enabled: boolean) =>
+    useSessionStore.getState().updateSessionServerInfo(HOST, {
+      serverId: HOST,
+      hostname: null,
+      version: "0.21.6",
+      features: { agentTimelineSummary: enabled },
+    });
+  handshake(false);
+  streamTick(HOST, "one", [assistantMessage("existing")]);
+  const { result } = renderConversations(agents);
+  const row = (id: string) => result.current.rows.find((r) => r.agent.id === id)!;
+  await waitFor(() => expect(row("two").summary.metadataOnly).toBe(true));
+  expect(row("one").summary.preview).toBe("existing");
+  expect(row("one").summary.lastResponseAt).toBe(RESPONDED_AT.getTime());
+  expect(row("two").summary.lastRequestAt).toBe(REQUESTED_AT.getTime());
+  expect(row("two").summary.lastResponseAt).toBeNull();
+  expect(row("two").isError).toBe(false);
+  host.fetchAgentTimelineSummary.mockResolvedValue({
+    ...EMPTY_CONVERSATION,
+    lastRequestAt: REQUESTED_AT.getTime(),
+    lastResponseAt: RESPONDED_AT.getTime(),
+    previewAt: RESPONDED_AT.getTime(),
+    preview: "confirmed",
+  });
+  act(() => handshake(true));
+  await waitFor(() => expect(row("two").summary.preview).toBe("confirmed"));
+  expect(row("two").summary.metadataOnly).toBeUndefined();
+  expect(host.fetchAgentTimeline).not.toHaveBeenCalled();
+});
+
 describe("createHistoryLiveSelector", () => {
   class LookupCountingMap<K, V> extends Map<K, V> {
     lookups = 0;

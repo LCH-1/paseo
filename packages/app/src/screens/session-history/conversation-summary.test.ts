@@ -9,6 +9,16 @@ import {
   summarizeStream,
 } from "./conversation-summary";
 
+it("does not load a conversation body for a host without the summary feature", async () => {
+  const host = {
+    fetchAgentTimelineSummary: vi.fn().mockResolvedValue(null),
+    fetchAgentTimeline: vi.fn(),
+  };
+  const unready = await fetchConversationSummary(host, "unsupported");
+  expect(unready).toEqual({ ...EMPTY_CONVERSATION, metadataOnly: true });
+  expect(host.fetchAgentTimeline).not.toHaveBeenCalled();
+});
+
 it("reads only a summary even for a long conversation and never retries by fetching a body", async () => {
   const data = { lastRequestAt: 1, lastResponseAt: 20, previewAt: 20, preview: "short" };
   const signal = new AbortController().signal;

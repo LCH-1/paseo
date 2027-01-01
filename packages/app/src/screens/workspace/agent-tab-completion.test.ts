@@ -8,6 +8,21 @@ import { describeCompletionTimeAgo } from "@/utils/time";
 
 const start = new Date("2026-10-26T00:00:00Z");
 const end = new Date("2026-10-26T00:00:10Z");
+it("does not load a timeline on older daemons and retries when the handshake changes", async () => {
+  const client = {
+    fetchAgentTimelineSummary: vi.fn().mockResolvedValueOnce(null).mockResolvedValue({
+      lastUserAt: start.getTime(),
+      completedAt: end.getTime(),
+    }),
+    fetchAgentTimeline: vi.fn(),
+  };
+  const before = await fetchAgentTabCompletedAt(client, "same", start.getTime(), 9, false);
+  expect(before.completedAt).toBeNull();
+  const after = await fetchAgentTabCompletedAt(client, "same", start.getTime(), 9, true);
+  expect(after.completedAt).toBe(end.getTime());
+  expect(client.fetchAgentTimeline).not.toHaveBeenCalled();
+});
+
 it("uses the host's completion time only for the matching request and generation", async () => {
   const fetchAgentTimelineSummary = vi
     .fn()
