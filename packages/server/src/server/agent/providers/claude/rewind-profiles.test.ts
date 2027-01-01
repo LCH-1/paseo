@@ -231,6 +231,28 @@ test.each([
     expect(readFileSync(path.join(t.active, t.backup), "utf8")).toBe("never replace");
 });
 
+test("waits for Claude resume metadata before capturing the checkpoint and fork", async () => {
+  const t = fixture();
+  writeFileSync(path.join(t.register("secondary"), t.backup), "saved");
+  const events: string[] = [];
+  const query = {
+    async initializationResult() {
+      events.push("initialized");
+      const row = { type: "atis-latch", atis: "", sessionId: t.source.sessionId };
+      writeFileSync(t.transcriptPath, JSON.stringify(row) + "\n", { flag: "a" });
+    },
+    async rewindFiles(_: string, { dryRun }: { dryRun: boolean }) {
+      events.push(dryRun ? "preview" : "apply");
+      return { canRewind: true };
+    },
+  } as unknown as Query;
+  const restore = await prepareClaudeFileRewind(query, t.messageId, t.source);
+  expect(events).toEqual(["initialized"]);
+  await restore();
+  expect(events).toEqual(["initialized", "preview", "apply"]);
+  expect(existsSync(t.active)).toBe(false);
+});
+
 test("a private profile can use its own backup without a default Claude projects directory", async () => {
   const t = fixture();
   const folder = t.register("private", false);

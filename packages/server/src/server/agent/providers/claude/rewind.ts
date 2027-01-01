@@ -325,7 +325,14 @@ export async function prepareClaudeFileRewind(
 ): Promise<(snapshots?: readonly SessionStoreEntry[]) => Promise<void>> {
   const preview = () => revertClaudeFiles({ query, messageId, dryRun: true });
   const verify = source.sdk.verifyFileCheckpoint;
-  if (!source.profile || !verify) await preview();
+  if (source.profile && verify) {
+    // The SDK writes resume metadata during initialization. Normally dryRun
+    // waits for it. With a borrowed backup the preview must wait for staging,
+    // so finish initialization before the fork takes its transcript snapshot.
+    await query.initializationResult?.();
+  } else {
+    await preview();
+  }
   return async (snapshots) => {
     const apply = () => revertClaudeFiles({ query, messageId });
     if (!verify) return apply();
