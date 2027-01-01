@@ -80,16 +80,28 @@ export function summarizeStream(items: readonly StreamItem[] | undefined): Conve
   return result;
 }
 
-// Share the budget per page. A long trace goes behind rows still waiting for their first page.
-const pendingPages = new Set<() => void>();
-let activePages = 0;
+// Limit each client separately. A slow or retiring connection must not occupy
+// another host's slots. A long trace rejoins the queue after each page.
+interface HistoryQueue {
+  active: number;
+  pending: Set<() => void>;
+}
+const historyQueues = new WeakMap<object, HistoryQueue>();
+
 async function withHistorySlot<T>(
+  client: object,
   signal: AbortSignal | undefined,
   run: () => Promise<T>,
 ): Promise<T> {
   if (signal?.aborted) throw new Error("History conversation lookup cancelled");
-  if (activePages < 4) {
-    activePages++;
+  let queue = historyQueues.get(client);
+  if (!queue) {
+    queue = { active: 0, pending: new Set() };
+    historyQueues.set(client, queue);
+  }
+  const { pending } = queue;
+  if (queue.active < 4) {
+    queue.active++;
   } else {
     await new Promise<void>((resolve, reject) => {
       function resume() {
@@ -97,10 +109,10 @@ async function withHistorySlot<T>(
         resolve();
       }
       function cancel() {
-        pendingPages.delete(resume);
+        pending.delete(resume);
         reject(new Error("History conversation lookup cancelled"));
       }
-      pendingPages.add(resume);
+      pending.add(resume);
       signal?.addEventListener("abort", cancel, { once: true });
     });
   }
@@ -108,12 +120,12 @@ async function withHistorySlot<T>(
     if (signal?.aborted) throw new Error("History conversation lookup cancelled");
     return await run();
   } finally {
-    const next = pendingPages.values().next().value;
+    const next = pending.values().next().value;
     if (next) {
-      pendingPages.delete(next);
+      pending.delete(next);
       next();
     } else {
-      activePages--;
+      queue.active--;
     }
   }
 }
@@ -126,7 +138,7 @@ export async function fetchConversationSummary(
 ): Promise<ConversationSummary> {
   if (client.fetchAgentTimelineSummary) {
     if (signal?.aborted) throw new Error("History conversation lookup cancelled");
-    const summary = await withHistorySlot(signal, () =>
+    const summary = await withHistorySlot(client, signal, () =>
       client.fetchAgentTimelineSummary!(agentId, { signal }),
     );
     if (signal?.aborted) throw new Error("History conversation lookup cancelled");
@@ -148,7 +160,7 @@ async function fetchLegacySummary(
   let cursor: { epoch: string; seq: number } | undefined;
   const visited = new Set<string>();
   for (;;) {
-    const page = await withHistorySlot(signal, () =>
+    const page = await withHistorySlot(client, signal, () =>
       client.fetchAgentTimeline(agentId, {
         signal,
         direction: cursor ? "before" : "tail",

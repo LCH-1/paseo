@@ -23,6 +23,68 @@ it("reads only a summary even for a long conversation and never retries by fetch
   expect(host.fetchAgentTimeline).not.toHaveBeenCalled();
 });
 
+it("lets a second host read a summary while four legacy pages on the first host wait", async () => {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const first = {
+    fetchAgentTimeline: vi.fn(async () => {
+      await wait;
+      return page([]);
+    }),
+  };
+  const jobs = Array.from({ length: 5 }, (_, n) =>
+    fetchConversationSummary(
+      first as unknown as Pick<DaemonClient, "fetchAgentTimeline">,
+      String(n),
+    ),
+  );
+  const summary = { lastRequestAt: 1, lastResponseAt: 2, previewAt: 2, preview: "ready" };
+  const second = {
+    fetchAgentTimelineSummary: vi.fn().mockResolvedValue(summary),
+    fetchAgentTimeline: vi.fn(),
+  };
+  const next = fetchConversationSummary(second, "second");
+  try {
+    expect(first.fetchAgentTimeline).toHaveBeenCalledTimes(4);
+    expect(second.fetchAgentTimelineSummary).toHaveBeenCalledTimes(1);
+    expect(await next).toEqual(summary);
+    expect(second.fetchAgentTimeline).not.toHaveBeenCalled();
+  } finally {
+    release();
+    await Promise.all([...jobs, next]);
+  }
+  expect(first.fetchAgentTimeline).toHaveBeenCalledTimes(5);
+});
+
+it("drops cancelled waiters and returns all four slots after transport failures", async () => {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const host = {
+    fetchAgentTimelineSummary: vi.fn(async () => {
+      await wait;
+      throw new Error("offline");
+    }),
+    fetchAgentTimeline: vi.fn(),
+  };
+  const jobs = Array.from({ length: 4 }, (_, n) => fetchConversationSummary(host, String(n)));
+  const controller = new AbortController();
+  const cancelled = fetchConversationSummary(host, "cancelled", controller.signal);
+  controller.abort();
+  await expect(cancelled).rejects.toThrow("cancelled");
+  const queued = fetchConversationSummary(host, "next");
+  expect(host.fetchAgentTimelineSummary).toHaveBeenCalledTimes(4);
+  release();
+  const outcomes = await Promise.allSettled([...jobs, queued]);
+  expect(outcomes.every((result) => result.status === "rejected")).toBe(true);
+  expect(host.fetchAgentTimelineSummary).toHaveBeenCalledTimes(5);
+  expect(host.fetchAgentTimelineSummary).toHaveBeenLastCalledWith("next", { signal: undefined });
+  expect(host.fetchAgentTimeline).not.toHaveBeenCalled();
+});
+
 const request = "2026-10-26T00:00:00Z";
 const response = "2026-10-26T00:01:00Z";
 const nextRequest = "2026-10-26T00:02:00Z";
